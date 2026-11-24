@@ -81,9 +81,8 @@ public abstract class AbstractNode implements Node
     {
         if (this == o)
             return true;
-        if (!(o instanceof Node))
+        if (!(o instanceof Node that))
             return false;
-        Node that = (Node) o;
         return this.getUid().equals(that.getUid());
     }
 
