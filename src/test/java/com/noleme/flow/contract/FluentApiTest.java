@@ -3,6 +3,7 @@ package com.noleme.flow.contract;
 import com.noleme.flow.Flow;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
+import com.noleme.flow.io.input.Input;
 import com.noleme.flow.node.Node;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -142,6 +143,20 @@ public class FluentApiTest
 
         Assertions.assertEquals(3, trace.size());
         Assertions.assertEquals("c", new ArrayList<>(trace).get(2));
+    }
+
+    @Test
+    void testRunAsEntryPoints() throws Exception
+    {
+        var input = Input.of("value", 4);
+        var fromInput = Flow.<Integer>from("value").pipe(i -> i * 2).collect();
+        Queue<Integer> sunk = new ConcurrentLinkedQueue<>();
+        var sink = Flow.sink(Flow.from(() -> 3), sunk::add);
+
+        Assertions.assertEquals(8, Flow.runAsPipeline(input, fromInput).get(fromInput));
+        Assertions.assertEquals(8, Flow.runAsParallel(input, fromInput).get(fromInput));
+        Flow.runAsParallel(sink);
+        Assertions.assertEquals(List.of(3), new ArrayList<>(sunk));
     }
 
     @Test

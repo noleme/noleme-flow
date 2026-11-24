@@ -1,4 +1,4 @@
-package com.noleme.flow.impl.pipeline;
+package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.compiler.CompilationException;
@@ -8,16 +8,17 @@ import com.noleme.flow.slice.TestPipe;
 import com.noleme.flow.slice.TestSource;
 import com.noleme.flow.slice.TestStreamSource;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
-
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
- * @author Pierre Lecerf (pierre.lecerf@illuin.tech)
+ * Ported from PipelineSliceTest.
  */
-public class PipelineSliceTest
+public class SliceContractTest
 {
-    @Test
-    public void testTypedFlow_asLead() throws CompilationException, RunException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testTypedFlow_asLead(Runtimes runtime) throws CompilationException, RunException
     {
         Recipient<String> f0 = Flow
             .from(new TestSource())
@@ -25,13 +26,14 @@ public class PipelineSliceTest
             .collect()
         ;
 
-        var output = Flow.runAsPipeline(f0);
+        var output = runtime.run(f0);
 
         Assertions.assertEquals("abc_def_ghi_klm", output.get(f0));
     }
 
-    @Test
-    public void testTypedFlow_asStream() throws CompilationException, RunException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testTypedFlow_asStream(Runtimes runtime) throws CompilationException, RunException
     {
         Recipient<String> f0 = Flow
             .from(new TestStreamSource())
@@ -40,7 +42,7 @@ public class PipelineSliceTest
             .collect()
         ;
 
-        var output = Flow.runAsPipeline(f0);
+        var output = runtime.run(f0);
 
         Assertions.assertEquals("[abc:_ghi_klm, def:_ghi_klm, ghi:_ghi_klm, klm:_ghi_klm, nop:_ghi_klm]", output.get(f0));
     }

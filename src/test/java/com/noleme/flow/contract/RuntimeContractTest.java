@@ -1,4 +1,4 @@
-package com.noleme.flow.impl.parallel;
+package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowAssertion;
@@ -6,19 +6,18 @@ import com.noleme.flow.FlowDealer;
 import com.noleme.flow.FlowState;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.RunException;
-import com.noleme.flow.impl.parallel.runtime.executor.Executors;
-import com.noleme.flow.io.input.Input;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
- * @author Pierre Lecerf (plecerf@lumiomedical.com)
- * Created on 2020/03/10
+ * Ported from PipelineRuntimeTest and ParallelRuntimeTest.
  */
-public class ParallelRuntimeTest
+public class RuntimeContractTest
 {
-    @Test
-    void testSimpleStringEdit() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSimpleStringEdit(Runtimes runtime) throws RunException, CompilationException
     {
         var pipeAssertion = new FlowAssertion();
 
@@ -31,38 +30,14 @@ public class ParallelRuntimeTest
                 pipeAssertion.activate();
             });
 
-        Flow.runAsParallel(pipe);
+        runtime.run(pipe);
+
         Assertions.assertTrue(pipeAssertion.isActivated());
     }
 
-    @Test
-    void test_parallelArg() throws RunException, CompilationException
-    {
-        var pipeAssertion = new FlowAssertion();
-        var flow = Flow
-            .from(() -> "This is my string.")
-            .sink(str -> pipeAssertion.activate())
-        ;
-
-        Flow.runAsParallel(2, flow);
-        Assertions.assertTrue(pipeAssertion.isActivated());
-    }
-
-    @Test
-    void test_executorArg() throws RunException, CompilationException
-    {
-        var pipeAssertion = new FlowAssertion();
-        var flow = Flow
-            .from(() -> "This is my string.")
-            .sink(str -> pipeAssertion.activate())
-        ;
-
-        Flow.runAsParallel(() -> Executors.newFixedThreadPool(2), Input.emptyInput, flow);
-        Assertions.assertTrue(pipeAssertion.isActivated());
-    }
-
-    @Test
-    void testSimpleArithmetic1() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSimpleArithmetic1(Runtimes runtime) throws RunException, CompilationException
     {
         var pipeAssertion = new FlowAssertion();
 
@@ -71,12 +46,14 @@ public class ParallelRuntimeTest
             pipeAssertion.activate();
         });
 
-        Flow.runAsParallel(pipe);
+        runtime.run(pipe);
+
         Assertions.assertTrue(pipeAssertion.isActivated());
     }
 
-    @Test
-    void testSimpleArithmetic2() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSimpleArithmetic2(Runtimes runtime) throws RunException, CompilationException
     {
         var pipeAssertion = new FlowAssertion();
 
@@ -85,12 +62,14 @@ public class ParallelRuntimeTest
             pipeAssertion.activate();
         });
 
-        Flow.runAsParallel(pipe);
+        runtime.run(pipe);
+
         Assertions.assertTrue(pipeAssertion.isActivated());
     }
 
-    @Test
-    void testSimpleArithmetic3() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSimpleArithmetic3(Runtimes runtime) throws RunException, CompilationException
     {
         var pipeAssertion = new FlowAssertion();
 
@@ -99,12 +78,13 @@ public class ParallelRuntimeTest
             pipeAssertion.activate();
         });
 
-        Flow.runAsParallel(pipe);
+        runtime.run(pipe);
         Assertions.assertTrue(pipeAssertion.isActivated());
     }
 
-    @Test
-    void testSimpleArithmetic4() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSimpleArithmetic4(Runtimes runtime) throws RunException, CompilationException
     {
         var pipeAssertion1 = new FlowAssertion();
         var pipeAssertion2 = new FlowAssertion();
@@ -122,13 +102,15 @@ public class ParallelRuntimeTest
                 pipeAssertion2.activate();
             });
 
-        Flow.runAsParallel(sink1, sink2);
+        runtime.run(sink1, sink2);
+
         Assertions.assertTrue(pipeAssertion1.isActivated());
         Assertions.assertTrue(pipeAssertion2.isActivated());
     }
 
-    @Test
-    void testSimpleArithmetic5() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSimpleArithmetic5(Runtimes runtime) throws RunException, CompilationException
     {
         var pipeAssertion1 = new FlowAssertion();
         var pipeAssertion2 = new FlowAssertion();
@@ -149,12 +131,14 @@ public class ParallelRuntimeTest
 
         sink1.after(sink2);
 
-        Flow.runAsParallel(sink1, sink2);
+        runtime.run(sink1, sink2);
+
         Assertions.assertTrue(pipeAssertion2.isActivated());
     }
 
-    @Test
-    void testSimpleJoin1() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSimpleJoin1(Runtimes runtime) throws RunException, CompilationException
     {
         var pipeAssertion = new FlowAssertion();
 
@@ -166,12 +150,14 @@ public class ParallelRuntimeTest
             pipeAssertion.activate();
         });
 
-        Flow.runAsParallel(pipe);
+        runtime.run(pipe);
+
         Assertions.assertTrue(pipeAssertion.isActivated());
     }
 
-    @Test
-    void testSimpleJoin2() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSimpleJoin2(Runtimes runtime) throws RunException, CompilationException
     {
         var pipeAssertion = new FlowAssertion();
 
@@ -186,12 +172,14 @@ public class ParallelRuntimeTest
             pipeAssertion.activate();
         });
 
-        Flow.runAsParallel(pipe);
+        runtime.run(pipe);
+
         Assertions.assertTrue(pipeAssertion.isActivated());
     }
 
-    @Test
-    void testDrift1() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testDrift1(Runtimes runtime) throws RunException, CompilationException
     {
         FlowState<Integer> stateA = new FlowState<>();
         FlowState<Integer> stateB = new FlowState<>();
@@ -203,10 +191,9 @@ public class ParallelRuntimeTest
             .into(i -> i / 4)
             .driftSink(stateB::setValue)
             .into(i -> i * 2)
-            .into(stateC::setValue)
-        ;
+            .into(stateC::setValue);
 
-        Flow.runAsParallel(flow);
+        runtime.run(flow);
 
         Assertions.assertEquals(20, stateA.getValue());
         Assertions.assertEquals(5, stateB.getValue());

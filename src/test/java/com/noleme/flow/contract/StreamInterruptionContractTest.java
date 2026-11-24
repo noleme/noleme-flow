@@ -1,4 +1,4 @@
-package com.noleme.flow.impl.parallel;
+package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowAssertion;
@@ -6,19 +6,20 @@ import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Collection;
 import java.util.List;
 
 /**
- * @author Pierre Lecerf (plecerf@lumiomedical.com)
- * Created on 2020/12/02
+ * Ported from PipelineStreamInterruptionTest and ParallelStreamInterruptionTest.
  */
-public class ParallelStreamInterruptionTest
+public class StreamInterruptionContractTest
 {
-    @Test
-    void testStreamInterruptAlways() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamInterruptAlways(Runtimes runtime) throws RunException, CompilationException
     {
         var assertion = new FlowAssertion();
 
@@ -30,14 +31,14 @@ public class ParallelStreamInterruptionTest
             .sink(i -> assertion.activate())
         ;
 
-        Flow.runAsParallel(flow);
-
+        runtime.run(flow);
         Assertions.assertFalse(assertion.isActivated());
         Assertions.assertEquals(0, assertion.getActivationCount());
     }
 
-    @Test
-    void testStreamInterruptIf() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamInterruptIf(Runtimes runtime) throws RunException, CompilationException
     {
         var assertion = new FlowAssertion();
 
@@ -49,14 +50,32 @@ public class ParallelStreamInterruptionTest
             .sink(i -> assertion.activate())
         ;
 
-        Flow.runAsParallel(flow);
-
+        runtime.run(flow);
         Assertions.assertTrue(assertion.isActivated());
         Assertions.assertEquals(3, assertion.getActivationCount());
     }
 
-    @Test
-    void testStreamInterruptIfAccumulate() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamInterruptIfAccumulate(Runtimes runtime) throws RunException, CompilationException
+    {
+        var flow = Flow
+            .from(() -> List.of(1, 2, 3, 4, 5))
+            .stream(IterableGenerator::new)
+            .into(i -> i + 1)
+            .interruptIf(i -> i <= 3)
+            .accumulate(Collection::size)
+            .collect()
+        ;
+
+        var output = runtime.run(flow);
+
+        Assertions.assertEquals(3, output.get(flow));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamInterruptIfAccumulateVariant(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = Flow
             .from(() -> List.of(1, 2, 3, 4, 5))
@@ -67,7 +86,7 @@ public class ParallelStreamInterruptionTest
             .collect()
         ;
 
-        var output = Flow.runAsParallel(flow);
+        var output = runtime.run(flow);
 
         Assertions.assertEquals(3, output.get(flow));
     }
