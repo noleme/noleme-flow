@@ -1,4 +1,4 @@
-package com.noleme.flow.impl.pipeline;
+package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowAssertion;
@@ -8,19 +8,20 @@ import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Collection;
 import java.util.List;
 
 /**
- * @author Pierre Lecerf (plecerf@lumiomedical.com)
- * Created on 2020/12/02
+ * Ported from PipelineStreamTest and ParallelStreamTest.
  */
-public class PipelineStreamTest
+public class StreamScenarioContractTest
 {
-    @Test
-    void testStream() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStream(Runtimes runtime) throws RunException, CompilationException
     {
         var assertion = new FlowAssertion();
 
@@ -31,14 +32,15 @@ public class PipelineStreamTest
             .sink(i -> assertion.activate())
         ;
 
-        Flow.runAsPipeline(flow);
+        runtime.run(flow);
 
         Assertions.assertTrue(assertion.isActivated());
         Assertions.assertEquals(5, assertion.getActivationCount());
     }
 
-    @Test
-    void testSingleItemStream() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSingleItemStream(Runtimes runtime) throws RunException, CompilationException
     {
         var assertion = new FlowAssertion();
 
@@ -52,14 +54,15 @@ public class PipelineStreamTest
             })
         ;
 
-        Flow.runAsPipeline(flow);
+        runtime.run(flow);
 
         Assertions.assertTrue(assertion.isActivated());
         Assertions.assertEquals(1, assertion.getActivationCount());
     }
 
-    @Test
-    void testAccumulation() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAccumulation(Runtimes runtime) throws RunException, CompilationException
     {
         var assertion = new FlowAssertion();
 
@@ -75,15 +78,16 @@ public class PipelineStreamTest
             .collect()
         ;
 
-        var output = Flow.runAsPipeline(flow);
+        var output = runtime.run(flow);
 
         Assertions.assertEquals(20, output.get(flow));
         Assertions.assertTrue(assertion.isActivated());
         Assertions.assertEquals(1, assertion.getActivationCount());
     }
 
-    @Test
-    void testStreamJoinSmall() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamJoinSmall(Runtimes runtime) throws RunException, CompilationException
     {
         var flowA = Flow
             .from(() -> 3).name("source_a")
@@ -102,13 +106,40 @@ public class PipelineStreamTest
             .collect()
         ;
 
-        var output = Flow.runAsPipeline(flow);
+        var output = runtime.run(flow);
 
         Assertions.assertEquals(100, output.get(flow));
     }
 
-    @Test
-    void testStreamJoinLarge() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamJoinSmallVariant(Runtimes runtime) throws RunException, CompilationException
+    {
+        var flowA = Flow
+            .from(() -> 3)
+            .into(i -> i + 2)
+        ;
+
+        var flow = Flow
+            .from(() -> List.of(1, 2, 3, 4, 5))
+            .stream(IterableGenerator::new)
+            .into(i -> i + 1)
+            .join(flowA, (current, a) -> current * a)
+            .accumulate(ls -> ls.stream()
+                .reduce(Integer::sum)
+                .orElseThrow(() -> new AccumulationException("Could not sum stream data."))
+            )
+            .collect()
+        ;
+
+        var output = runtime.run(flow);
+
+        Assertions.assertEquals(100, output.get(flow));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamJoinLarge(Runtimes runtime) throws RunException, CompilationException
     {
         var flowA = Flow
             .from(() -> 3)
@@ -134,13 +165,14 @@ public class PipelineStreamTest
             .collect()
         ;
 
-        var output = Flow.runAsPipeline(flow);
+        var output = runtime.run(flow);
 
         Assertions.assertEquals(570, output.get(flow));
     }
 
-    @Test
-    void testStreamGenerator() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamGenerator(Runtimes runtime) throws RunException, CompilationException
     {
         /* We generate integers starting from 1 and multiplying the output by 3 until we reach 100M */
         var flow = Flow
@@ -150,13 +182,14 @@ public class PipelineStreamTest
             .collect()
         ;
 
-        var output = Flow.runAsPipeline(flow);
+        var output = runtime.run(flow);
 
         Assertions.assertEquals(17, output.get(flow));
     }
 
-    @Test
-    void testStreamGeneratorWithJoin() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamGeneratorWithJoin(Runtimes runtime) throws RunException, CompilationException
     {
         var flowA = Flow
             .stream(() -> new IntegerGenerator(1, 500_000_000, i -> i * 3))
@@ -174,13 +207,39 @@ public class PipelineStreamTest
             .collect()
         ;
 
-        var output = Flow.runAsPipeline(flow);
+        var output = runtime.run(flow);
 
         Assertions.assertEquals(48, output.get(flow));
     }
 
-    @Test
-    void testStreamAfterFlow() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamGeneratorWithJoinVariant(Runtimes runtime) throws RunException, CompilationException
+    {
+        var flowA = Flow
+            .stream(() -> new IntegerGenerator(1, 500_000_000, i -> i * 3))
+            .into(i -> i + 1)
+            .accumulate(Collection::size)
+        ;
+
+        var flowB = Flow
+            .stream(() -> new IntegerGenerator(1, 500_000_000, i -> i * 2)).setMaxParallelism(2)
+            .into(i -> i + 2)
+            .accumulate(Collection::size)
+        ;
+
+        var flow = flowA.join(flowB, Integer::sum)
+            .collect()
+        ;
+
+        var output = runtime.run(flow);
+
+        Assertions.assertEquals(48, output.get(flow));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamAfterFlow(Runtimes runtime) throws RunException, CompilationException
     {
         var assertion = new FlowAssertion();
 
@@ -201,15 +260,46 @@ public class PipelineStreamTest
 
         Flow.sources(flowB).forEach(s -> s.after(flowA));
 
-        var output = Flow.runAsPipeline(flowB);
+        var output = runtime.run(flowB);
 
         Assertions.assertEquals(4, output.get(flowB));
         Assertions.assertTrue(assertion.isActivated());
         Assertions.assertEquals(5, assertion.getActivationCount());
     }
 
-    @Test
-    void testStreamAfterStream() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamAfterFlowVariant(Runtimes runtime) throws RunException, CompilationException
+    {
+        var assertion = new FlowAssertion();
+
+        var flowA = Flow
+            .from(() -> 3)
+            .into(i -> i * 4)
+            .driftSink(i -> assertion.activate())
+        ;
+
+        var flowB = Flow
+            .from(() -> List.of(6, 7, 8, 9))
+            .stream(IterableGenerator::new)
+            .into(i -> i + 2)
+            .driftSink(i -> assertion.activate())
+            .accumulate(Collection::size)
+            .collect()
+        ;
+
+        Flow.sources(flowB).forEach(s -> s.after(flowA));
+
+        var output = runtime.run(flowA, flowB);
+
+        Assertions.assertEquals(4, output.get(flowB));
+        Assertions.assertTrue(assertion.isActivated());
+        Assertions.assertEquals(5, assertion.getActivationCount());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamAfterStream(Runtimes runtime) throws RunException, CompilationException
     {
         var assertion = new FlowAssertion();
 
@@ -242,10 +332,29 @@ public class PipelineStreamTest
 
         Flow.sources(flowB).forEach(s -> s.after(flowA));
 
-        var output = Flow.runAsPipeline(flow);
+        var output = runtime.run(flow);
         
         Assertions.assertEquals(58, output.get(flow));
         Assertions.assertTrue(assertion.isActivated());
         Assertions.assertEquals(9, assertion.getActivationCount());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testGeneratorFeedingAnAccumulatorDirectly(Runtimes runtime) throws RunException, CompilationException
+    {
+        var flow = Flow
+            .from(() -> List.of(1, 2, 3, 4, 5))
+            .stream(IterableGenerator::new)
+            .accumulate(ls -> ls.stream()
+                .reduce(Integer::sum)
+                .orElseThrow(() -> new AccumulationException("Could not sum stream data."))
+            )
+            .collect()
+        ;
+
+        var output = runtime.run(flow);
+
+        Assertions.assertEquals(15, output.get(flow));
     }
 }

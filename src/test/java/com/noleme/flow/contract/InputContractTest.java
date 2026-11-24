@@ -1,4 +1,4 @@
-package com.noleme.flow.impl.pipeline;
+package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowAssertion;
@@ -8,18 +8,19 @@ import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.List;
 
 /**
- * @author Pierre Lecerf (plecerf@lumiomedical.com)
- * Created on 2020/12/02
+ * Ported from PipelineInputTest and ParallelInputTest.
  */
-public class PipelineInputTest
+public class InputContractTest
 {
-    @Test
-    void testInputInteger() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testInputInteger(Runtimes runtime) throws RunException, CompilationException
     {
         var assertion = new FlowAssertion();
 
@@ -32,13 +33,14 @@ public class PipelineInputTest
             })
         ;
 
-        Flow.runAsPipeline(Input.of("my_input", 3), flow);
+        runtime.run(Input.of("my_input", 3), flow);
 
         Assertions.assertTrue(assertion.isActivated());
     }
 
-    @Test
-    void testInputIntegerTyped() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testInputIntegerTyped(Runtimes runtime) throws RunException, CompilationException
     {
         var assertion = new FlowAssertion();
 
@@ -52,13 +54,14 @@ public class PipelineInputTest
             })
         ;
 
-        Flow.runAsPipeline(Input.of(input, 3), flow);
+        runtime.run(Input.of(input, 3), flow);
 
         Assertions.assertTrue(assertion.isActivated());
     }
 
-    @Test
-    void testInputArray() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testInputArray(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = Flow
             .<Integer[]>from("my_input")
@@ -66,12 +69,13 @@ public class PipelineInputTest
             .collect()
         ;
 
-        var output = Flow.runAsPipeline(Input.of("my_input", new Integer[]{1, 3, 4}), flow);
+        var output = runtime.run(Input.of("my_input", new Integer[]{1, 3, 4}), flow);
         Assertions.assertEquals(3, output.get(flow));
     }
 
-    @Test
-    void testInputGeneric() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testInputGeneric(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = Flow
             .<List<Integer>>from("my_input")
@@ -79,12 +83,13 @@ public class PipelineInputTest
             .collect()
         ;
 
-        var output = Flow.runAsPipeline(Input.of("my_input", List.of(234, 244)), flow);
+        var output = runtime.run(Input.of("my_input", List.of(234, 244)), flow);
         Assertions.assertEquals(2, output.get(flow));
     }
 
-    @Test
-    void testInputRepeat() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testInputRepeat(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = Flow
             .<List<Integer>>from("my_input")
@@ -92,20 +97,21 @@ public class PipelineInputTest
             .collect()
         ;
 
-        var runtime = new PipelineCompiler().compile(flow);
+        var compiled = runtime.compiler().compile(flow);
 
-        var output1 = runtime.run(Input.of("my_input", List.of(234, 244)));
+        var output1 = compiled.run(Input.of("my_input", List.of(234, 244)));
         Assertions.assertEquals(2, output1.get(flow));
 
-        var output2 = runtime.run(Input.of("my_input", List.of(234, 94, 12, 2, 244)));
+        var output2 = compiled.run(Input.of("my_input", List.of(234, 94, 12, 2, 244)));
         Assertions.assertEquals(5, output2.get(flow));
 
-        var output3 = runtime.run(Input.of("my_input", List.of(234, 244, 2)));
+        var output3 = compiled.run(Input.of("my_input", List.of(234, 244, 2)));
         Assertions.assertEquals(3, output3.get(flow));
     }
 
-    @Test
-    void testInputStreamRepeat() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testInputStreamRepeat(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = Flow
             .<List<Integer>>from("my_input")
@@ -115,19 +121,15 @@ public class PipelineInputTest
             .collect()
         ;
 
-        var runtime = new PipelineCompiler().compile(flow);
+        var compiled = runtime.compiler().compile(flow);
 
-        var output1 = runtime.run(Input.of("my_input", List.of(234, 244)));
+        var output1 = compiled.run(Input.of("my_input", List.of(234, 244)));
         Assertions.assertEquals(482, output1.get(flow));
 
-        var output2 = runtime.run(Input.of("my_input", List.of(234, 94, 12, 2, 244)));
+        var output2 = compiled.run(Input.of("my_input", List.of(234, 94, 12, 2, 244)));
         Assertions.assertEquals(596, output2.get(flow));
 
-        var output3 = runtime.run(Input.of("my_input", List.of(234, 244, 2)));
+        var output3 = compiled.run(Input.of("my_input", List.of(234, 244, 2)));
         Assertions.assertEquals(486, output3.get(flow));
     }
-
-    private interface A {}
-    private static class B implements A {}
-    private static class C implements A {}
 }

@@ -1,20 +1,21 @@
-package com.noleme.flow.impl.parallel;
+package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowDealer;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.RunException;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
- * @author Pierre Lecerf (plecerf@lumiomedical.com)
- * Created on 2020/12/02
+ * Ported from PipelineInterruptionTest and ParallelInterruptionTest.
  */
-public class ParallelInterruptionTest
+public class BasicInterruptionContractTest
 {
-    @Test
-    void testInterruptAlways() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testInterruptAlways(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = FlowDealer.sourceReturns8()
             .into(i -> i * 3)
@@ -25,13 +26,15 @@ public class ParallelInterruptionTest
             .collect()
         ;
 
-        var output = Flow.runAsParallel(flow);
+        var output = runtime.run(flow);
+
         Assertions.assertEquals(15, output.get("before_interruption", Integer.class));
         Assertions.assertNull(output.get(flow));
     }
 
-    @Test
-    void testInterruptNotPassing() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testInterruptNotPassing(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = FlowDealer.sourceReturns8()
             .into(i -> i * 3)
@@ -41,12 +44,14 @@ public class ParallelInterruptionTest
             .collect()
         ;
 
-        var output = Flow.runAsParallel(flow);
+        var output = runtime.run(flow);
+
         Assertions.assertEquals(45, output.get(flow));
     }
 
-    @Test
-    void testInterruptPassing() throws RunException, CompilationException
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testInterruptPassing(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = FlowDealer.sourceReturns8()
             .into(i -> i * 3)
@@ -56,7 +61,8 @@ public class ParallelInterruptionTest
             .collect()
         ;
 
-        var output = Flow.runAsParallel(flow);
+        var output = runtime.run(flow);
+
         Assertions.assertNull(output.get(flow));
     }
 }

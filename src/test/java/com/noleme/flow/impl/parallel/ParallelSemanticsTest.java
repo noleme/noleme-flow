@@ -1,6 +1,7 @@
 package com.noleme.flow.impl.parallel;
 
 import com.noleme.flow.Flow;
+import com.noleme.flow.FlowAssertion;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
@@ -13,6 +14,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -133,6 +135,28 @@ public class ParallelSemanticsTest
 
         Assertions.assertEquals(3, runtime.run(Input.empty()).get(result));
         runtime.shutdownThreadPool();
+    }
+
+    @Test
+    void testRunAsParallelWithAThreadCount() throws Exception
+    {
+        var assertion = new FlowAssertion();
+        var flow = Flow.from(() -> "This is my string.").sink(str -> assertion.activate());
+
+        Flow.runAsParallel(2, flow);
+
+        Assertions.assertTrue(assertion.isActivated());
+    }
+
+    @Test
+    void testRunAsParallelWithAProvidedExecutor() throws Exception
+    {
+        var assertion = new FlowAssertion();
+        var flow = Flow.from(() -> "This is my string.").sink(str -> assertion.activate());
+
+        Flow.runAsParallel(() -> Executors.newFixedThreadPool(2), Input.empty(), flow);
+
+        Assertions.assertTrue(assertion.isActivated());
     }
 
     private static boolean meet(CountDownLatch latch) throws InterruptedException
