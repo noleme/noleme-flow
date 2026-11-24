@@ -564,7 +564,7 @@ public final class Flow
     {
         Set<Node> roots = new HashSet<>();
         Set<Node> visited = new HashSet<>();
-        Queue<Node> queue = new LinkedList<>();
+        Queue<Node> queue = new ArrayDeque<>();
 
         queue.add(node);
         while (!queue.isEmpty())

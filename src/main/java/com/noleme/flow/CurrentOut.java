@@ -86,19 +86,19 @@ public interface CurrentOut<O> extends Node
     @Experimental
     default StreamOut<O> asStream()
     {
-        if (!(this instanceof StreamOut))
-            throw new RuntimeException("Current non-specific flow is not of StreamOut type, observed type is "+this.getClass().getName());
+        if (this instanceof StreamOut<O> stream)
+            return stream;
 
-        return (StreamOut<O>) this;
+        throw new RuntimeException("Current non-specific flow is not of StreamOut type, observed type is "+this.getClass().getName());
     }
 
     @Experimental
     default FlowOut<O> asFlow()
     {
-        if (!(this instanceof FlowOut))
-            throw new RuntimeException("Current non-specific flow is not of FlowOut type, observed type is "+this.getClass().getName());
+        if (this instanceof FlowOut<O> flow)
+            return flow;
 
-        return (FlowOut<O>) this;
+        throw new RuntimeException("Current non-specific flow is not of FlowOut type, observed type is "+this.getClass().getName());
     }
 
     /**

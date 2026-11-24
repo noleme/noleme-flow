@@ -1,7 +1,5 @@
 package com.noleme.flow.annotation;
 
-import jdk.jfr.Label;
-
 import java.lang.annotation.*;
 
 /**
@@ -9,7 +7,6 @@ import java.lang.annotation.*;
  */
 @Documented
 @Inherited
-@Label("Experimental")
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.TYPE, ElementType.METHOD, ElementType.CONSTRUCTOR, ElementType.FIELD})
 public @interface Experimental
