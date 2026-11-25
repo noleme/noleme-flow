@@ -1,0 +1,85 @@
+package com.noleme.flow.internal;
+
+import com.noleme.flow.actor.extractor.ExtractionException;
+import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.interruption.InterruptionException;
+import com.noleme.flow.io.input.Input;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Executes one step in one slot, given everything it needs. It never touches runtime state, so any runtime can call it
+ * from any thread.
+ */
+public final class StepExecution
+{
+    private StepExecution() {}
+
+    /**
+     * Total: every step kind, and every way its actor can end, maps to an outcome. An actor's {@link Error} isn't caught,
+     * and propagates as is.
+     *
+     * @param inputs the values of the step's inputs, in the order of {@link Step#inputs()}; for an accumulator, the
+     *               collection of its stream's items
+     * @param input the run's input, read by {@link Step.ReadInput}
+     * @param generator for a {@link Step.Generate}, the generator a previous activation created, if any
+     */
+    public static Outcome execute(Step step, Slot slot, List<Object> inputs, Input input, Optional<Generator<?>> generator)
+    {
+        try {
+            return switch (step) {
+                case Step.ReadInput(_, var key) -> input.has(key)
+                    ? new Outcome.Completed(slot, input.get(key))
+                    : new Outcome.Failed(slot, new ExtractionException("No input was provided for key " + key + ", expected by node " + step.id()))
+                ;
+                case Step.Extract(_, var actor) -> new Outcome.Completed(slot, actor.extract());
+                case Step.Transform(_, var actor, _) -> new Outcome.Completed(slot, actor.transform(inputs.getFirst()));
+                case Step.Combine(_, var actor, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
+                case Step.Load(_, var actor, _) -> {
+                    actor.load(inputs.getFirst());
+                    yield new Outcome.Completed(slot, null);
+                }
+                case Step.Collect _ -> new Outcome.Completed(slot, inputs.getFirst());
+                case Step.Accumulate(_, var actor, _) -> new Outcome.Completed(slot, actor.accumulate(items(inputs.getFirst())));
+                case Step.Generate generate -> generate(generate, slot, inputs, generator);
+            };
+        }
+        catch (InterruptionException _) {
+            return new Outcome.Interrupted(slot);
+        }
+        catch (Exception e) {
+            return new Outcome.Failed(slot, e);
+        }
+    }
+
+    /**
+     * The first activation creates the generator, so that a supplier failure is an outcome like any other. A new
+     * generator with nothing to generate yields no item. Otherwise, one call to {@code generate()}, then one to
+     * {@code hasNext()}, on this thread.
+     */
+    private static Outcome generate(Step.Generate step, Slot slot, List<Object> inputs, Optional<Generator<?>> existing) throws Exception
+    {
+        /* A generator without an upstream gets a null input, as its supplier ignores it */
+        Generator<?> generator = existing.isPresent() ? existing.get() : step.supplier().apply(inputs.isEmpty() ? null : inputs.getFirst());
+
+        if (existing.isEmpty() && !generator.hasNext())
+            return new Outcome.Generated(slot, generator, Optional.empty(), false);
+
+        Outcome item;
+        try {
+            item = new Outcome.Completed(slot, generator.generate());
+        }
+        catch (InterruptionException _) {
+            item = new Outcome.Interrupted(slot);
+        }
+        return new Outcome.Generated(slot, generator, Optional.of(item), generator.hasNext());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Collection<Object> items(Object value)
+    {
+        return (Collection<Object>) value;
+    }
+}
