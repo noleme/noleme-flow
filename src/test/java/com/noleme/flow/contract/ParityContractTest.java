@@ -25,7 +25,7 @@ import java.util.stream.Collectors;
 /**
  * Scenarios that used to be tested on one runtime only.
  */
-public class ParityContractTest
+class ParityContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)

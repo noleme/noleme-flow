@@ -16,7 +16,7 @@ import java.util.List;
 /**
  * Ported from PipelineInputTest and ParallelInputTest.
  */
-public class InputContractTest
+class InputContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)

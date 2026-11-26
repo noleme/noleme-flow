@@ -37,6 +37,9 @@ public sealed interface Step
 
     /**
      * Provides the value the flow's {@code Input} holds under {@code key}.
+     *
+     * @param id the step's id
+     * @param key the input's key
      */
     record ReadInput(NodeId id, Key<?> key) implements Step {}
 
@@ -50,18 +53,29 @@ public sealed interface Step
 
     /**
      * Stores its input in the run's {@code Output} under {@code identifier}.
+     *
+     * @param id the step's id
+     * @param identifier the name the value is collected under
+     * @param input the step whose value is collected
      */
     record Collect(NodeId id, String identifier, NodeId input) implements Step {}
 
     /**
      * Creates a generator from its input on first activation, then produces one stream item per activation.
      *
+     * @param id the step's id
+     * @param supplier creates the generator from the step's input
+     * @param input the step whose value the supplier receives, if any
      * @param maxParallelism how many of the stream's items may be in flight at once
      */
     record Generate(NodeId id, Function<Object, Generator<?>> supplier, Optional<NodeId> input, int maxParallelism) implements Step {}
 
     /**
      * Receives every item of its stream that completed the branch leading to it.
+     *
+     * @param id the step's id
+     * @param actor the accumulator
+     * @param input the stream step whose items it receives
      */
     record Accumulate(NodeId id, Accumulator<Object, Object> actor, NodeId input) implements Step {}
 }

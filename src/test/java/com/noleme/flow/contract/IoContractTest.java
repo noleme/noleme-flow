@@ -16,7 +16,7 @@ import java.time.Instant;
 /**
  * Inputs read by sources, and outputs collected by recipients.
  */
-public class IoContractTest
+class IoContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)

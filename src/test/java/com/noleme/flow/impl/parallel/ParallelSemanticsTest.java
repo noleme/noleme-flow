@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * What the parallel runtime guarantees about concurrency, which a rewrite has to keep.
  * Actors meet on barriers and latches with timeouts: a runtime that serializes them makes the test fail, not hang.
  */
-public class ParallelSemanticsTest
+class ParallelSemanticsTest
 {
     @Test
     void testIndependentBranchesOverlap() throws Exception

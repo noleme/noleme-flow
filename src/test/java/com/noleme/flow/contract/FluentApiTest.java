@@ -20,7 +20,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 /**
  * The fluent helpers of the DAG definition API.
  */
-public class FluentApiTest
+class FluentApiTest
 {
     @Test
     void testDecoratorsReturnTheSameNode()

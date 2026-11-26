@@ -17,7 +17,7 @@ import java.util.List;
 /**
  * Ported from PipelineStreamTest and ParallelStreamTest.
  */
-public class StreamScenarioContractTest
+class StreamScenarioContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)

@@ -19,7 +19,7 @@ import static com.noleme.flow.interruption.InterruptionException.interrupt;
 /**
  * Stream behaviours every runtime shares, at stream parallelism 1 and 4. Accumulation order isn't specified, so results are sorted.
  */
-public class StreamContractTest
+class StreamContractTest
 {
     static Stream<Arguments> runtimes()
     {
@@ -210,6 +210,21 @@ public class StreamContractTest
         ;
 
         Assertions.assertEquals(List.of(1001, 1003, 1004), runtime.run(result).get(result));
+    }
+
+    @ParameterizedTest(name = "{0}, parallelism {1}")
+    @MethodSource("runtimes")
+    void testTwoAccumulatorsOnTheSameStreamStep(Runtimes runtime, int parallelism) throws Exception
+    {
+        var items = Flow.from(() -> List.of(1, 2, 3))
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism)
+            .pipe(i -> i * 10)
+        ;
+        var first = items.accumulate(StreamContractTest::sorted);
+        var second = items.accumulate(StreamContractTest::sorted);
+        var result = first.join(second, List::of).collect();
+
+        Assertions.assertEquals(List.of(List.of(10, 20, 30), List.of(10, 20, 30)), runtime.run(result).get(result));
     }
 
     private static <T extends Comparable<T>> List<T> sorted(Collection<T> items)

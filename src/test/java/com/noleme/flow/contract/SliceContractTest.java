@@ -14,7 +14,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 /**
  * Ported from PipelineSliceTest.
  */
-public class SliceContractTest
+class SliceContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)

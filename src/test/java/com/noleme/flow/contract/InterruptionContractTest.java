@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * An interruption blocks the downstream branch of the node it happens at, and the rest of the flow goes on.
  */
-public class InterruptionContractTest
+class InterruptionContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
@@ -97,6 +97,33 @@ public class InterruptionContractTest
 
         Assertions.assertFalse(output.has(joined));
         Assertions.assertEquals(20, output.get(otherResult));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testJoinWithBothSidesInterruptedIsBlocked(Runtimes runtime) throws Exception
+    {
+        var joined = Flow.from(() -> 1).interrupt().join(Flow.from(() -> 2).interrupt(), Integer::sum).collect();
+        var independent = Flow.from(() -> 3).collect();
+
+        var output = runtime.run(joined, independent);
+
+        Assertions.assertFalse(output.has(joined));
+        Assertions.assertEquals(3, output.get(independent));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testDiamondBelowAnInterruptedSourceIsBlocked(Runtimes runtime) throws Exception
+    {
+        var source = Flow.from(() -> 1).interrupt();
+        var diamond = source.pipe(i -> i + 1).join(source.pipe(i -> i * 2), Integer::sum).collect();
+        var independent = Flow.from(() -> 3).collect();
+
+        var output = runtime.run(diamond, independent);
+
+        Assertions.assertFalse(output.has(diamond));
+        Assertions.assertEquals(3, output.get(independent));
     }
 
     /* after() only orders execution: an interrupted step, or a step an interruption blocked, counts as done for it */

@@ -77,6 +77,19 @@ class HeapTest
         Assertions.assertEquals(0, heap.size());
     }
 
+    /* Two accumulators on the same stream step each receive every item */
+    @Test
+    void testConsumeAllCountsOneConsumptionPerCall()
+    {
+        var heap = new Heap();
+        heap.push(new Slot(STEP, item(0)), "a", 2);
+        heap.push(new Slot(STEP, item(1)), "b", 2);
+
+        Assertions.assertEquals(List.of("a", "b"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 2));
+        Assertions.assertEquals(List.of("a", "b"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 2));
+        Assertions.assertEquals(0, heap.size());
+    }
+
     @Test
     void testGeneratorRegistry()
     {

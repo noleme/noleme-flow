@@ -22,7 +22,7 @@ import java.util.function.Function;
 /**
  * When an actor throws, the run fails with a {@link RunException} whose direct cause is the actor's exception.
  */
-public class FailureContractTest
+class FailureContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
