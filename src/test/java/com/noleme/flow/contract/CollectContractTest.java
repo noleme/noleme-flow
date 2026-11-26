@@ -11,7 +11,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 /**
  * Ported from PipelineCollectTest and ParallelCollectTest.
  */
-public class CollectContractTest
+class CollectContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)

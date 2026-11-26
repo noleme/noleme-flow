@@ -12,7 +12,7 @@ import java.time.Duration;
 /**
  * Compilation behaviours every compiler shares.
  */
-public class CompilationContractTest
+class CompilationContractTest
 {
     private static final Duration LIMIT = Duration.ofSeconds(5);
 

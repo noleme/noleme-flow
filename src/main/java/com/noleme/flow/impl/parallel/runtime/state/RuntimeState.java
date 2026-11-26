@@ -1,7 +1,6 @@
 package com.noleme.flow.impl.parallel.runtime.state;
 
 import com.noleme.flow.impl.parallel.compiler.ParallelIndexes;
-import com.noleme.flow.impl.pipeline.PipelineRuntime;
 import com.noleme.flow.impl.pipeline.runtime.node.OffsetNode;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.stream.StreamAccumulator;
@@ -89,7 +88,7 @@ public class RuntimeState
         try {
             this.blockLock.write.lock();
             for (Node node : nodes)
-                PipelineRuntime.blockBranch(node, this.blocked);
+                blockBranch(node, this.blocked);
             return this;
         }
         finally {
@@ -332,5 +331,24 @@ public class RuntimeState
     public boolean hasReachedMaxParallelism(StreamGenerator generatorNode)
     {
         return this.parallelism.hasReachedMax(generatorNode);
+    }
+
+    /**
+     * Blocks a node and everything downstream of it, except stream accumulators, which accumulate whatever items did
+     * complete.
+     */
+    private static void blockBranch(Node n, Set<Node> blocked)
+    {
+        Queue<Node> q = new ArrayDeque<>();
+        q.add(n);
+        while (!q.isEmpty())
+        {
+            Node node = q.poll();
+            if (node instanceof StreamAccumulator)
+                continue;
+
+            blocked.add(node);
+            q.addAll(node.getDownstream());
+        }
     }
 }

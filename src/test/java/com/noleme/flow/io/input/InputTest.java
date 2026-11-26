@@ -3,7 +3,7 @@ package com.noleme.flow.io.input;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-public class InputTest
+class InputTest
 {
     @Test
     void testEmptyAndReturnsANewInput()

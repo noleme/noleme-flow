@@ -12,6 +12,9 @@ public sealed interface Unit
     /**
      * A generator and the stream steps that run once per item, in order. The accumulators fed by the stream are
      * {@link Single} units that come after the segment.
+     *
+     * @param generator the step that generates the stream's items
+     * @param steps the steps that run once per item, in an order that respects their requirements
      */
     record Segment(NodeId generator, List<NodeId> steps) implements Unit
     {

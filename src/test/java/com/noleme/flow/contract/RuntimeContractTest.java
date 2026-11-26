@@ -13,7 +13,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 /**
  * Ported from PipelineRuntimeTest and ParallelRuntimeTest.
  */
-public class RuntimeContractTest
+class RuntimeContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)

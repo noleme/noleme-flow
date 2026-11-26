@@ -3,8 +3,7 @@ package com.noleme.flow.impl.pipeline;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.FlowCompiler;
 import com.noleme.flow.impl.pipeline.compiler.pass.PipelineCompilerPass;
-import com.noleme.flow.impl.pipeline.compiler.pass.StreamAggregationPass;
-import com.noleme.flow.impl.pipeline.compiler.pass.TopologicalSortPass;
+import com.noleme.flow.internal.Compiler;
 import com.noleme.flow.node.Node;
 
 import java.util.ArrayList;
@@ -17,20 +16,14 @@ import java.util.List;
  */
 public class PipelineCompiler implements FlowCompiler<PipelineRuntime>
 {
-    private final List<PipelineCompilerPass> passes = List.of(
-        new TopologicalSortPass(),
-        new StreamAggregationPass()
-    );
-
     @Override
     public PipelineRuntime compile(Collection<Node> inputNodes) throws CompilationException
     {
-        List<Node> compiledNodes = compile(inputNodes, this.passes);
-
-        return new PipelineRuntime(compiledNodes);
+        return new PipelineRuntime(Compiler.compile(inputNodes));
     }
 
     /**
+     * Runs the given compiler passes in order, as the parallel compiler does.
      *
      * @param nodes
      * @param passes

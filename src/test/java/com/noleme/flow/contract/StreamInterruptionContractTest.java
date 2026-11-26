@@ -15,7 +15,7 @@ import java.util.List;
 /**
  * Ported from PipelineStreamInterruptionTest and ParallelStreamInterruptionTest.
  */
-public class StreamInterruptionContractTest
+class StreamInterruptionContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)

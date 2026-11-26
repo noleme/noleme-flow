@@ -11,7 +11,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 /**
  * Ported from PipelineInterruptionTest and ParallelInterruptionTest.
  */
-public class BasicInterruptionContractTest
+class BasicInterruptionContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)

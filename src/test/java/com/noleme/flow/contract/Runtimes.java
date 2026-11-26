@@ -16,7 +16,7 @@ import java.util.function.Supplier;
 /**
  * The runtimes every contract test runs against, as {@code @ParameterizedTest @EnumSource(Runtimes.class)}.
  */
-public enum Runtimes
+enum Runtimes
 {
     PIPELINE(PipelineCompiler::new),
     PARALLEL(ParallelCompiler::new),
