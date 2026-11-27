@@ -9,15 +9,15 @@ import com.noleme.flow.stream.StreamGenerator;
 import java.util.Collection;
 
 /**
- * What {@link PipelineRunException#getHeap()} returns for a failed run: its {@link Output}, the only part of a heap a
- * caller can still use once the run has ended.
+ * What {@link PipelineRunException#getHeap()} and {@code ParallelRunException.getHeap()} return for a failed run: its
+ * {@link Output}, the only part of a heap a caller can still use once the run has ended.
  */
 @SuppressWarnings("rawtypes")
-final class FailedRunHeap implements Heap
+public final class FailedRunHeap implements Heap
 {
     private final Output output;
 
-    FailedRunHeap(Output output)
+    public FailedRunHeap(Output output)
     {
         this.output = output;
     }

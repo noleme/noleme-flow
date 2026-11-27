@@ -23,6 +23,11 @@ public class ParallelRunException extends RunException
         this.heap = heap;
     }
 
+    /**
+     * @return a view of the failed run that only provides its {@link Heap#getOutput() output}
+     * @deprecated the heap is internal to a run; only its output outlives it
+     */
+    @Deprecated(since = "0.19.0")
     public Heap getHeap()
     {
         return heap;

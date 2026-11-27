@@ -473,7 +473,7 @@ class SchedulerReplayTest
                 else
                     outcome = StepExecution.execute(step, slot, this.consume(step, slot.scope()), Input.empty(), Optional.empty());
 
-                return new Flight(slot, Optional.of(outcome), event(outcome));
+                return new Flight(slot, Optional.of(outcome), Event.of(outcome));
             }
             /* An actor's Error escapes execute: the loop turns it into an event that fails the run */
             catch (AssertionError e) {
@@ -615,23 +615,6 @@ class SchedulerReplayTest
     private static boolean isActivation(Slot slot)
     {
         return slot.scope() instanceof Scope.Item item && item.generator().equals(slot.step());
-    }
-
-    /**
-     * What the loop sends the scheduler for an outcome.
-     */
-    private static Event event(Outcome outcome)
-    {
-        return switch (outcome) {
-            case Outcome.Completed(var slot, _) -> new Event.Ended(slot, Ending.COMPLETED);
-            case Outcome.Interrupted(var slot) -> new Event.Ended(slot, Ending.INTERRUPTED);
-            case Outcome.Failed(var slot, var error) -> new Event.Aborted(slot, error);
-            case Outcome.Generated(var slot, _, var item, var hasNext) -> new Event.Activated(
-                slot,
-                item.map(i -> i instanceof Outcome.Completed ? Event.ItemKind.VALUE : Event.ItemKind.INTERRUPTED).orElse(Event.ItemKind.NONE),
-                hasNext
-            );
-        };
     }
 
     /**

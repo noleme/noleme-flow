@@ -169,7 +169,7 @@ class FailureContractTest
     }
 
     /**
-     * Pins the 0.18.3 behaviour. The decided target is for an Error to propagate as is from every runtime, which plan 4 brings to the parallel runtime.
+     * An actor's Error isn't a failure the run reports: it propagates as is.
      */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
@@ -178,10 +178,7 @@ class FailureContractTest
         var error = new AssertionError("actor error");
         var flow = Flow.from(() -> 1).pipe(i -> { throw error; }).collect();
 
-        if (runtime.isParallel())
-            Assertions.assertSame(error, Assertions.assertThrows(RunException.class, () -> runtime.run(flow)).getCause());
-        else
-            Assertions.assertSame(error, Assertions.assertThrows(AssertionError.class, () -> runtime.run(flow)));
+        Assertions.assertSame(error, Assertions.assertThrows(AssertionError.class, () -> runtime.run(flow)));
     }
 
     private static void assertFailsWithCause(Runtimes runtime, Function<RuntimeException, Node> flow)

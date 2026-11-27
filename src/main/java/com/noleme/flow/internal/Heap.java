@@ -91,6 +91,22 @@ public final class Heap
     }
 
     /**
+     * Keeps a value only for the consumers still to come, such as the accumulators that read a closed item: the
+     * others won't run. A value that is already gone stays gone.
+     */
+    public void retain(Slot slot, int consumers)
+    {
+        var entry = this.values.get(slot);
+        if (entry == null)
+            return;
+
+        if (consumers > 0)
+            this.values.put(slot, new Entry(entry.value(), consumers));
+        else
+            this.values.remove(slot);
+    }
+
+    /**
      * @return the generator created for the stream of {@code generator} within {@code parent}, if it was created
      */
     public Optional<Generator<?>> generator(NodeId generator, Scope parent)
@@ -101,6 +117,14 @@ public final class Heap
     public void keepGenerator(NodeId generator, Scope parent, Generator<?> instance)
     {
         this.generators.put(new Slot(generator, parent), instance);
+    }
+
+    /**
+     * Drops the generator of a stream that won't generate again, if it was created.
+     */
+    public void dropGenerator(NodeId generator, Scope parent)
+    {
+        this.generators.remove(new Slot(generator, parent));
     }
 
     /**
