@@ -11,6 +11,23 @@ public sealed interface Event
     Slot slot();
 
     /**
+     * @return what the scheduler learns from an outcome: how its slot ended, without its value
+     */
+    static Event of(Outcome outcome)
+    {
+        return switch (outcome) {
+            case Outcome.Completed(var slot, _) -> new Ended(slot, Ending.COMPLETED);
+            case Outcome.Interrupted(var slot) -> new Ended(slot, Ending.INTERRUPTED);
+            case Outcome.Failed(var slot, var error) -> new Aborted(slot, error);
+            case Outcome.Generated(var slot, _, var item, var hasNext) -> new Activated(
+                slot,
+                item.map(i -> i instanceof Outcome.Completed ? ItemKind.VALUE : ItemKind.INTERRUPTED).orElse(ItemKind.NONE),
+                hasNext
+            );
+        };
+    }
+
+    /**
      * The slot's step ran to its end.
      *
      * @param ending {@link Ending#COMPLETED} or {@link Ending#INTERRUPTED}; for a generator activation, only

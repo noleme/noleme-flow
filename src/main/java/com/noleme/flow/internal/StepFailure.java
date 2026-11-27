@@ -9,8 +9,16 @@ public final class StepFailure extends Exception
 
     public StepFailure(Slot slot, Exception cause)
     {
-        super("Node " + slot.step() + " has thrown an exception (" + cause.getClass().getName() + "): " + cause.getMessage(), cause);
+        super(message(slot, cause), cause);
         this.slot = slot;
+    }
+
+    /**
+     * @return how a run reports the failure of a slot's actor
+     */
+    static String message(Slot slot, Throwable cause)
+    {
+        return "Node " + slot.step() + " has thrown an exception (" + cause.getClass().getName() + "): " + cause.getMessage();
     }
 
     public Slot slot()
