@@ -79,7 +79,13 @@ public final class Compiler
                 consumers.merge(input, 1, Integer::sum);
         }
 
-        return new CompiledFlow(steps, order(steps, requirements, generators, rank), requirements, dependents, generators, consumers);
+        Map<NodeId, List<Requirement>> classified = new HashMap<>();
+        requirements.forEach((step, required) -> classified.put(step, required.stream()
+            .map(r -> classify(steps.get(step), r, generators))
+            .toList()
+        ));
+
+        return new CompiledFlow(steps, order(steps, requirements, generators, rank), classified, dependents, generators, consumers);
     }
 
     /**
@@ -128,6 +134,24 @@ public final class Compiler
     {
         Optional<NodeId> input = Optional.ofNullable(generator.getSimpleUpstream()).map(ids);
         return new Step.Generate(id, generator::produceGenerator, input, generator.getMaxParallelism());
+    }
+
+    /**
+     * Where the required step runs, seen from the step that waits: in the same scope, once in a scope enclosing the
+     * waiting step's stream, or in another stream, which the waiting step can only see whole.
+     */
+    private static Requirement classify(Step step, NodeId required, Map<NodeId, NodeId> generators)
+    {
+        boolean data = step.inputs().contains(required);
+        /* A generator waits outside of its own stream */
+        Optional<NodeId> waitsIn = step instanceof Step.Generate ? Optional.empty() : Optional.ofNullable(generators.get(step.id()));
+        Optional<NodeId> runsIn = Optional.ofNullable(generators.get(required));
+
+        if (runsIn.equals(waitsIn))
+            return new Requirement.SameScope(required, data);
+        if (runsIn.isEmpty())
+            return new Requirement.Enclosing(required, data);
+        return new Requirement.StreamClosed(required, runsIn.get());
     }
 
     /**

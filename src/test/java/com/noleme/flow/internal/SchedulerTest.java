@@ -1,0 +1,468 @@
+package com.noleme.flow.internal;
+
+import com.noleme.flow.Flow;
+import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
+import com.noleme.flow.node.Node;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
+
+/**
+ * The cases the scheduler design walks through, each fed with scripted events.
+ */
+class SchedulerTest
+{
+    /* Case 1, B7: an interruption in one branch of an item ends that branch only, and the item closes once */
+    @Test
+    void testInterruptionInOneBranchOfAnItem() throws Exception
+    {
+        var customers = Flow.from(() -> 10).name("customers");
+        var rows = Flow.from(() -> List.of(1)).name("rows").stream(IterableGenerator::new).name("gen");
+        var rejects = rows.interruptIf(_ -> true).name("a").pipe(i -> i).name("a-pipe").accumulate(List::copyOf).name("rejects");
+        var sales = rows.interruptIf(_ -> false).name("b").join(customers, Integer::sum).name("join").accumulate(List::copyOf).name("sales");
+        var script = new Script(OptionalInt.empty(), rejects, sales);
+
+        Assertions.assertEquals(Set.of(script.root("customers"), script.root("rows")), script.poll());
+        script.complete(script.root("rows"));
+        Assertions.assertEquals(Set.of(script.activation("gen", 0)), script.poll());
+        script.activated(script.activation("gen", 0), Event.ItemKind.VALUE, false);
+        Assertions.assertEquals(Set.of(script.member("a", 0), script.member("b", 0)), script.poll());
+
+        Assertions.assertEquals(List.of(), script.interrupt(script.member("a", 0)));
+        Assertions.assertEquals(Optional.of(Ending.BLOCKED), script.scheduler.ending(script.member("a-pipe", 0)));
+        script.complete(script.member("b", 0));
+        Assertions.assertEquals(Set.of(), script.poll());
+        script.complete(script.root("customers"));
+        Assertions.assertEquals(Set.of(script.member("join", 0)), script.poll());
+
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 0), script.streamClosed("gen")), script.complete(script.member("join", 0)));
+        Assertions.assertEquals(
+            Set.of(new Command.Dispatch(script.root("rejects"), 1), new Command.Dispatch(script.root("sales"), 1)),
+            Set.copyOf(script.scheduler.poll(Integer.MAX_VALUE))
+        );
+        script.complete(script.root("rejects"));
+        script.complete(script.root("sales"));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* Case 2, B5: an interrupted generate() opens no item, mid-stream as at the end of input */
+    @Test
+    void testInterruptedGenerate() throws Exception
+    {
+        var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).name("gen").pipe(i -> i).name("pipe").accumulate(List::copyOf).name("acc");
+        var script = new Script(OptionalInt.empty(), acc);
+
+        script.complete(script.poll(script.root("source")));
+        script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.INTERRUPTED, true);
+        script.activated(script.poll(script.activation("gen", 1)), Event.ItemKind.VALUE, true);
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 1)), script.complete(script.poll(script.member("pipe", 1))));
+        /* The ReaderGenerator contract: the call that finds the end of input interrupts */
+        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 2)), Event.ItemKind.INTERRUPTED, false));
+
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 3)), script.scheduler.poll(Integer.MAX_VALUE));
+        script.complete(script.root("acc"));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* Case 3, B6: an empty stream closes at once, and its accumulator feeds a join */
+    @Test
+    void testEmptyStream() throws Exception
+    {
+        var other = Flow.from(() -> 1).name("other");
+        var acc = Flow.from(() -> List.<Integer>of()).name("source").stream(IterableGenerator::new).name("gen").pipe(i -> i).name("pipe").accumulate(Collection::size).name("acc");
+        var script = new Script(OptionalInt.empty(), acc.join(other, Integer::sum).name("result"));
+
+        Assertions.assertEquals(Set.of(script.root("source"), script.root("other")), script.poll());
+        script.complete(script.root("source"));
+        script.complete(script.root("other"));
+        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.NONE, false));
+
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 0)), script.scheduler.poll(Integer.MAX_VALUE));
+        script.complete(script.root("acc"));
+        script.complete(script.poll(script.root("result")));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* Case 4, B9: a generator whose input is interrupted never runs, and its accumulator receives nothing */
+    @Test
+    void testBlockedStream() throws Exception
+    {
+        var acc = Flow.from(() -> List.of(1)).name("source").interruptIf(_ -> true).name("cut")
+            .stream(IterableGenerator::new).name("gen")
+            .pipe(i -> i).name("pipe")
+            .accumulate(List::copyOf).name("acc")
+        ;
+        var script = new Script(OptionalInt.empty(), acc);
+
+        script.complete(script.poll(script.root("source")));
+        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.interrupt(script.poll(script.root("cut"))));
+
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 0)), script.scheduler.poll(Integer.MAX_VALUE));
+        script.complete(script.root("acc"));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* Case 5: items open while the single value they join is computed, and wait for it */
+    @Test
+    void testStreamJoinedToASingleValueThatCompletesLate() throws Exception
+    {
+        var script = joinedToFactor();
+
+        script.complete(script.root("source"));
+        script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.VALUE, true);
+        script.activated(script.poll(script.activation("gen", 1)), Event.ItemKind.VALUE, true);
+        Assertions.assertEquals(Set.of(), script.poll());
+
+        script.complete(script.root("factor"));
+        Assertions.assertEquals(Set.of(script.member("join", 0), script.member("join", 1)), script.poll());
+        script.complete(script.member("join", 0));
+        script.complete(script.member("join", 1));
+        Assertions.assertEquals(Set.of(script.member("pipe", 0), script.member("pipe", 1)), script.poll());
+        script.complete(script.member("pipe", 0));
+        script.complete(script.member("pipe", 1));
+        script.activated(script.poll(script.activation("gen", 2)), Event.ItemKind.VALUE, false);
+        /* Opened after the value completed */
+        script.complete(script.poll(script.member("join", 2)));
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 2), script.streamClosed("gen")), script.complete(script.poll(script.member("pipe", 2))));
+
+        script.complete(script.poll(script.root("acc")));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* Case 5, interrupted: the open items' joins are blocked, later items are blocked as they open, and every item closes */
+    @Test
+    void testStreamJoinedToASingleValueThatIsInterrupted() throws Exception
+    {
+        var script = joinedToFactor();
+
+        script.complete(script.root("source"));
+        script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.VALUE, true);
+        script.activated(script.poll(script.activation("gen", 1)), Event.ItemKind.VALUE, true);
+
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 0), script.itemClosed("gen", 1)), script.interrupt(script.root("factor")));
+        Assertions.assertEquals(
+            List.of(script.itemClosed("gen", 2), script.streamClosed("gen")),
+            script.activated(script.poll(script.activation("gen", 2)), Event.ItemKind.VALUE, false)
+        );
+
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 3)), script.scheduler.poll(Integer.MAX_VALUE));
+        script.complete(script.root("acc"));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* Case 6, B8: a supplier failure is a failure like any other */
+    @Test
+    void testGeneratorSupplierFails() throws Exception
+    {
+        var boom = new IllegalStateException("boom");
+        var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).name("gen").accumulate(List::copyOf).name("acc");
+        var other = Flow.from(() -> 1).name("other");
+        var script = new Script(OptionalInt.empty(), acc, other);
+
+        Assertions.assertEquals(Set.of(script.root("source"), script.root("other")), script.poll());
+        script.complete(script.root("source"));
+        var activation = script.poll(script.activation("gen", 0));
+
+        Assertions.assertEquals(List.of(), script.scheduler.apply(new Event.Aborted(activation, boom)));
+        Assertions.assertEquals(Scheduler.Status.DRAINING, script.scheduler.status());
+        Assertions.assertEquals(Set.of(), script.poll());
+        Assertions.assertEquals(List.of(), script.complete(script.root("other")));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+        Assertions.assertEquals(Optional.of(new Event.Aborted(activation, boom)), script.scheduler.failure());
+    }
+
+    /* Case 7, B11: after a failure nothing is dispatched, slots in flight drain, and an Error wins over an exception */
+    @Test
+    void testFailureWhileOtherSlotsAreInFlight() throws Exception
+    {
+        var first = new IllegalStateException("first");
+        var error = new AssertionError("error");
+        var a = Flow.from(() -> 1).name("a");
+        var script = new Script(OptionalInt.of(4), a, Flow.from(() -> 2).name("b"), Flow.from(() -> 3).name("c"), Flow.from(() -> 4).name("e"), a.pipe(i -> i).name("d"), Flow.from(() -> 5).name("f"));
+
+        Assertions.assertEquals(Set.of(script.root("a"), script.root("b"), script.root("c"), script.root("e")), script.poll());
+        script.scheduler.apply(new Event.Aborted(script.root("b"), first));
+        Assertions.assertEquals(Scheduler.Status.DRAINING, script.scheduler.status());
+        /* f was ready, and stays out */
+        Assertions.assertEquals(Set.of(), script.poll());
+
+        script.complete(script.root("a"));
+        Assertions.assertEquals(Set.of(), script.poll());
+        Assertions.assertEquals(Optional.empty(), script.scheduler.ending(script.root("a")));
+
+        script.scheduler.apply(new Event.Aborted(script.root("c"), error));
+        script.scheduler.apply(new Event.Aborted(script.root("e"), new IllegalArgumentException("later")));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+        Assertions.assertSame(error, script.scheduler.failure().orElseThrow().cause());
+        Assertions.assertThrows(IllegalStateException.class, () -> script.complete(script.root("a")));
+    }
+
+    /* Case 8: with a parallelism of 1, items run one after another */
+    @Test
+    void testMaxParallelismOfOne() throws Exception
+    {
+        var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).name("gen").pipe(i -> i).name("pipe").accumulate(List::copyOf).name("acc");
+        var script = new Script(OptionalInt.empty(), acc);
+
+        script.complete(script.poll(script.root("source")));
+        script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.VALUE, true);
+        Assertions.assertEquals(Set.of(script.member("pipe", 0)), script.poll());
+        script.complete(script.member("pipe", 0));
+        Assertions.assertEquals(Set.of(script.activation("gen", 1)), script.poll());
+    }
+
+    /* Case 8: with a parallelism of 4, up to 4 items are open, or 3 and an activation */
+    @Test
+    void testMaxParallelismOfFour() throws Exception
+    {
+        var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).setMaxParallelism(4).name("gen").pipe(i -> i).name("pipe").accumulate(List::copyOf).name("acc");
+        var script = new Script(OptionalInt.empty(), acc);
+
+        script.complete(script.poll(script.root("source")));
+        script.poll(script.activation("gen", 0));
+        for (int k = 0; k < 3; k++)
+        {
+            script.activated(script.activation("gen", k), Event.ItemKind.VALUE, true);
+            Assertions.assertEquals(Set.of(script.member("pipe", k), script.activation("gen", k + 1)), script.poll());
+        }
+        script.activated(script.activation("gen", 3), Event.ItemKind.VALUE, true);
+        Assertions.assertEquals(Set.of(script.member("pipe", 3)), script.poll());
+
+        script.complete(script.member("pipe", 1));
+        Assertions.assertEquals(Set.of(script.activation("gen", 4)), script.poll());
+    }
+
+    /* Case 8: the global cap and the caller's capacity both bound what goes out, oldest first */
+    @Test
+    void testMaxConcurrency() throws Exception
+    {
+        var script = new Script(OptionalInt.of(2), Flow.from(() -> 1).name("a"), Flow.from(() -> 2).name("b"), Flow.from(() -> 3).name("c"), Flow.from(() -> 4).name("d"));
+
+        Assertions.assertEquals(List.of(script.root("a"), script.root("b")), slots(script.scheduler.poll(Integer.MAX_VALUE)));
+        Assertions.assertEquals(List.of(), script.scheduler.poll(Integer.MAX_VALUE));
+
+        script.complete(script.root("a"));
+        script.complete(script.root("b"));
+        Assertions.assertEquals(List.of(script.root("c")), slots(script.scheduler.poll(1)));
+        Assertions.assertEquals(List.of(script.root("d")), slots(script.scheduler.poll(Integer.MAX_VALUE)));
+    }
+
+    /* C1: an item with no slots closes at once, and the stream goes on, then closes, exactly once */
+    @Test
+    void testGeneratorFeedingAnAccumulatorDirectly() throws Exception
+    {
+        var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).setMaxParallelism(4).name("gen").accumulate(List::copyOf).name("acc");
+        var script = new Script(OptionalInt.empty(), acc);
+
+        script.complete(script.poll(script.root("source")));
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.VALUE, true));
+        Assertions.assertEquals(
+            List.of(script.itemClosed("gen", 1), script.streamClosed("gen")),
+            script.activated(script.poll(script.activation("gen", 1)), Event.ItemKind.VALUE, false)
+        );
+
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 2)), script.scheduler.poll(Integer.MAX_VALUE));
+        script.complete(script.root("acc"));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* C2: a join whose inputs are both interrupted, or blocked, is blocked once, and after() it still runs */
+    @Test
+    void testBlockedThroughTwoInputs() throws Exception
+    {
+        var top = Flow.from(() -> 1).name("top");
+        var join = top.pipe(i -> i + 1).name("left").join(top.pipe(i -> i * 2).name("right"), Integer::sum).name("join");
+        var both = Flow.from(() -> 1).name("x").join(Flow.from(() -> 2).name("y"), Integer::sum).name("both");
+        var audit = Flow.from(() -> 0).name("audit");
+        audit.after(join);
+        var script = new Script(OptionalInt.empty(), join, both, audit);
+
+        Assertions.assertEquals(Set.of(script.root("top"), script.root("x"), script.root("y")), script.poll());
+        script.interrupt(script.root("top"));
+        Assertions.assertEquals(Optional.of(Ending.BLOCKED), script.scheduler.ending(script.root("join")));
+        script.interrupt(script.root("x"));
+        script.interrupt(script.root("y"));
+        Assertions.assertEquals(Optional.of(Ending.BLOCKED), script.scheduler.ending(script.root("both")));
+
+        script.complete(script.poll(script.root("audit")));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* M1: a step after() a stream step from outside its stream waits for that stream to close */
+    @Test
+    void testAfterAStreamStepFromOutsideItsStream() throws Exception
+    {
+        var first = Flow.from(() -> List.of(1)).name("source-1").stream(IterableGenerator::new).name("gen-1").pipe(i -> i).name("pipe-1");
+        var second = Flow.from(() -> List.of(2)).name("source-2").stream(IterableGenerator::new).name("gen-2").pipe(i -> i).name("pipe-2");
+        second.after(first);
+        var acc = first.accumulate(List::copyOf).name("acc-1");
+        var audit = Flow.from(() -> 0).name("audit");
+        audit.after(first);
+        var acc2 = second.accumulate(List::copyOf).name("acc-2");
+        acc2.after(first);
+        var script = new Script(OptionalInt.empty(), acc, audit, acc2);
+
+        Assertions.assertEquals(Set.of(script.root("source-1"), script.root("source-2")), script.poll());
+        script.complete(script.root("source-1"));
+        script.complete(script.root("source-2"));
+        Assertions.assertEquals(Set.of(script.activation("gen-1", 0), script.activation("gen-2", 0)), script.poll());
+        script.activated(script.activation("gen-2", 0), Event.ItemKind.VALUE, false);
+        script.activated(script.activation("gen-1", 0), Event.ItemKind.VALUE, false);
+        Assertions.assertEquals(Set.of(script.member("pipe-1", "gen-1", 0)), script.poll());
+
+        Assertions.assertEquals(List.of(script.itemClosed("gen-1", 0), script.streamClosed("gen-1")), script.complete(script.member("pipe-1", "gen-1", 0)));
+        Assertions.assertEquals(Set.of(script.root("acc-1"), script.root("audit"), script.member("pipe-2", "gen-2", 0)), script.poll());
+    }
+
+    @Test
+    void testEventsThatContradictTheFlow() throws Exception
+    {
+        var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).name("gen").accumulate(List::copyOf).name("acc");
+        var script = new Script(OptionalInt.empty(), acc);
+
+        Assertions.assertThrows(IllegalStateException.class, () -> script.complete(script.root("acc")));
+        Assertions.assertThrows(IllegalStateException.class, () -> script.activated(script.poll(script.root("source")), Event.ItemKind.VALUE, false));
+
+        var fresh = new Script(OptionalInt.empty(), acc);
+        fresh.complete(fresh.poll(fresh.root("source")));
+        Assertions.assertThrows(IllegalStateException.class, () -> fresh.complete(fresh.poll(fresh.activation("gen", 0))));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> new Event.Ended(fresh.root("source"), Ending.BLOCKED));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> new Event.Activated(fresh.activation("gen", 0), Event.ItemKind.NONE, true));
+    }
+
+    /* A step waits on an input nothing produces: the run reports a stall instead of waiting forever */
+    @Test
+    void testStallIsReported()
+    {
+        var step = new NodeId("step", Optional.of("step"));
+        var ghost = new NodeId("ghost", Optional.of("ghost"));
+        var flow = new CompiledFlow(
+            Map.of(step, new Step.Transform(step, i -> i, ghost)),
+            List.of(new Unit.Single(step)),
+            Map.of(step, List.of(new Requirement.SameScope(ghost, true))),
+            Map.of(),
+            Map.of(),
+            Map.of()
+        );
+        var scheduler = new Scheduler(flow, OptionalInt.empty());
+
+        scheduler.start();
+
+        Assertions.assertEquals(List.of(), scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(Scheduler.Status.STALLED, scheduler.status());
+        var report = scheduler.stall().orElseThrow();
+        Assertions.assertTrue(report.contains("waits for 1 of [SameScope[step=ghost#ghost"), report);
+    }
+
+    private static Script joinedToFactor() throws Exception
+    {
+        var factor = Flow.from(() -> 10).name("factor");
+        var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).setMaxParallelism(2).name("gen")
+            .join(factor, (i, f) -> i * f).name("join")
+            .pipe(i -> i).name("pipe")
+            .accumulate(List::copyOf).name("acc")
+        ;
+        var script = new Script(OptionalInt.empty(), acc);
+        Assertions.assertEquals(Set.of(script.root("factor"), script.root("source")), script.poll());
+        return script;
+    }
+
+    private static List<Slot> slots(List<Command.Dispatch> dispatches)
+    {
+        return dispatches.stream().map(Command.Dispatch::slot).toList();
+    }
+
+    private static Scope.Item item(NodeId generator, long index)
+    {
+        return new Scope.Item(Scope.ROOT, generator, index);
+    }
+
+    /**
+     * A compiled flow and its scheduler, driven by step names. Every step of the flow has a distinct name.
+     */
+    private static final class Script
+    {
+        final CompiledFlow flow;
+        final Scheduler scheduler;
+
+        Script(OptionalInt maxConcurrency, Node... nodes) throws Exception
+        {
+            this.flow = Compiler.compile(List.of(nodes));
+            this.scheduler = new Scheduler(this.flow, maxConcurrency);
+            this.scheduler.start();
+        }
+
+        NodeId id(String name)
+        {
+            return this.flow.steps().keySet().stream()
+                .filter(id -> id.name().filter(name::equals).isPresent())
+                .findFirst()
+                .orElseThrow()
+            ;
+        }
+
+        Slot root(String name)
+        {
+            return new Slot(this.id(name), Scope.ROOT);
+        }
+
+        Slot activation(String generator, long index)
+        {
+            return new Slot(this.id(generator), item(this.id(generator), index));
+        }
+
+        /* A slot of an item of the stream named "gen" */
+        Slot member(String name, long index)
+        {
+            return this.member(name, "gen", index);
+        }
+
+        Slot member(String name, String generator, long index)
+        {
+            return new Slot(this.id(name), item(this.id(generator), index));
+        }
+
+        Command itemClosed(String generator, long index)
+        {
+            return new Command.ItemClosed(item(this.id(generator), index));
+        }
+
+        Command streamClosed(String generator)
+        {
+            return new Command.StreamClosed(this.id(generator), Scope.ROOT);
+        }
+
+        Set<Slot> poll()
+        {
+            return Set.copyOf(this.scheduler.poll(Integer.MAX_VALUE).stream().map(Command.Dispatch::slot).toList());
+        }
+
+        /* Pulls exactly that slot */
+        Slot poll(Slot expected)
+        {
+            Assertions.assertEquals(Set.of(expected), this.poll());
+            return expected;
+        }
+
+        List<Command> complete(Slot slot)
+        {
+            return this.scheduler.apply(new Event.Ended(slot, Ending.COMPLETED));
+        }
+
+        List<Command> interrupt(Slot slot)
+        {
+            return this.scheduler.apply(new Event.Ended(slot, Ending.INTERRUPTED));
+        }
+
+        List<Command> activated(Slot slot, Event.ItemKind item, boolean hasNext)
+        {
+            return this.scheduler.apply(new Event.Activated(slot, item, hasNext));
+        }
+    }
+}

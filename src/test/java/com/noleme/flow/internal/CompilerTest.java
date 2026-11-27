@@ -224,6 +224,41 @@ class CompilerTest
         Assertions.assertEquals(2, flow.consumersOf(id(flow, "combine")));
     }
 
+    /* What the parallel scheduler waits for: a slot in the same scope, a slot in an enclosing scope, or a whole stream */
+    @Test
+    void testRequirementsAreClassifiedByTheScopeTheyReach() throws Exception
+    {
+        var factor = Flow.from(() -> 2).name("factor");
+        var items = Flow.from(() -> List.of(1, 2)).name("items");
+        var first = items.stream(IterableGenerator::new).name("gen-1").pipe(i -> i).name("pipe-1");
+        var joined = first.join(factor, (i, f) -> i * f).name("joined");
+        var second = Flow.from(() -> List.of(3)).name("items-2").stream(IterableGenerator::new).name("gen-2").pipe(i -> i).name("pipe-2");
+        second.after(first);
+        var accumulated = joined.accumulate().name("acc");
+        accumulated.after(first);
+        var audit = Flow.from(() -> "done").name("audit");
+        audit.after(first);
+        var acc2 = second.accumulate().name("acc-2");
+
+        var flow = Compiler.compile(List.of(accumulated, acc2, audit));
+
+        Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "items"), true)), flow.requirements().get(id(flow, "gen-1")));
+        Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "gen-1"), true)), flow.requirements().get(id(flow, "pipe-1")));
+        Assertions.assertEquals(
+            List.of(new Requirement.SameScope(id(flow, "pipe-1"), true), new Requirement.Enclosing(id(flow, "factor"), true)),
+            flow.requirements().get(id(flow, "joined"))
+        );
+        Assertions.assertEquals(
+            List.of(new Requirement.SameScope(id(flow, "gen-2"), true), new Requirement.StreamClosed(id(flow, "pipe-1"), id(flow, "gen-1"))),
+            flow.requirements().get(id(flow, "pipe-2"))
+        );
+        Assertions.assertEquals(
+            List.of(new Requirement.StreamClosed(id(flow, "joined"), id(flow, "gen-1")), new Requirement.StreamClosed(id(flow, "pipe-1"), id(flow, "gen-1"))),
+            flow.requirements().get(id(flow, "acc"))
+        );
+        Assertions.assertEquals(List.of(new Requirement.StreamClosed(id(flow, "pipe-1"), id(flow, "gen-1"))), flow.requirements().get(id(flow, "audit")));
+    }
+
     private static void assertCycleRejected(Supplier<Node> graph)
     {
         Node node = graph.get();
@@ -249,7 +284,7 @@ class CompilerTest
 
         Assertions.assertEquals(flow.steps().keySet(), position.keySet());
         flow.requirements().forEach((step, required) -> required.forEach(r -> Assertions.assertTrue(
-            position.get(r) < position.get(step),
+            position.get(r.step()) < position.get(step),
             step + " comes before its requirement " + r
         )));
     }

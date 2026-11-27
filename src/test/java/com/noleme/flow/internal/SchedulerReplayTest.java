@@ -1,0 +1,671 @@
+package com.noleme.flow.internal;
+
+import com.noleme.flow.Flow;
+import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
+import com.noleme.flow.io.input.Input;
+import com.noleme.flow.io.output.OutputMap;
+import com.noleme.flow.node.Node;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Random;
+import java.util.Set;
+import java.util.function.IntSupplier;
+import java.util.function.IntUnaryOperator;
+import java.util.stream.IntStream;
+
+import static com.noleme.flow.interruption.InterruptionException.interrupt;
+
+/**
+ * Replays representative flows in many orders of events, the way a loop would drive the scheduler: it executes each
+ * dispatched slot with inputs from a heap it keeps, then hands the outcomes back in an order of its choosing. The
+ * scheduler's invariants are checked after every event, and every run must collect what {@link SerialLoop} collects.
+ * Small flows are run in every order, larger ones in seeded random orders.
+ */
+class SchedulerReplayTest
+{
+    private static final int SEEDS = 300;
+
+    /* Each case stays small enough to run every order: about 37,000 orders in all */
+    @Test
+    void testSmallFlowsInEveryOrder() throws Exception
+    {
+        long runs = 0;
+        for (Case flow : List.of(
+            Case.of("orders", OptionalInt.empty(), orders(2, 1)),
+            Case.of("orders", OptionalInt.of(2), orders(2, 2)),
+            Case.of("blocked-diamond", OptionalInt.empty(), blocked(2), diamond()),
+            Case.of("empty-direct", OptionalInt.empty(), emptyJoin(2), direct(2, 2)),
+            Case.of("after-stream", OptionalInt.of(3), afterStream(2, 2)),
+            Case.of("lost-join-diamond", OptionalInt.empty(), lostJoin(2, 2), diamond()),
+            Case.of("failures-diamond", OptionalInt.empty(), failures(2, 2), diamond()),
+            Case.of("failures", OptionalInt.of(3), failures(3, 2))
+        ))
+        {
+            var orders = new Exhaustive();
+            do {
+                new Replay(flow, orders, () -> Integer.MAX_VALUE, "order " + orders.choices).run();
+                runs++;
+            }
+            while (orders.next());
+        }
+        Assertions.assertTrue(runs > 30_000, "only " + runs + " orders were run");
+    }
+
+    @Test
+    void testFlowsInSeededOrders() throws Exception
+    {
+        for (int parallelism : List.of(1, 4))
+        {
+            for (OptionalInt maxConcurrency : List.of(OptionalInt.empty(), OptionalInt.of(1), OptionalInt.of(3)))
+            {
+                Case all = Case.of(
+                    "all", maxConcurrency,
+                    orders(8, parallelism), blocked(6), diamond(), emptyJoin(parallelism), direct(6, parallelism), afterStream(6, parallelism), lostJoin(6, parallelism)
+                );
+                Case failing = Case.of("failures", maxConcurrency, orders(6, parallelism), failures(6, parallelism));
+                for (Case flow : List.of(all, failing))
+                {
+                    for (int seed = 0; seed < SEEDS; seed++)
+                    {
+                        var random = new Random(seed);
+                        new Replay(
+                            flow,
+                            random::nextInt,
+                            () -> random.nextBoolean() ? Integer.MAX_VALUE : random.nextInt(1, 4),
+                            "parallelism " + parallelism + ", seed " + seed
+                        ).run();
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A split by interruption with a single-value join, after a generator that interrupts mid-stream and at the end of
+     * its input, and a step after() a step of the stream.
+     */
+    private static Part orders(int items, int parallelism)
+    {
+        var factor = Flow.from(() -> 10).name("factor");
+        var clean = Flow.from(() -> range(items)).name("rows")
+            .stream(Skipping::new).setMaxParallelism(parallelism).name("gen")
+            .pipe(i -> i).name("clean")
+        ;
+        var rejects = clean.interruptIf(i -> i % 2 == 0).name("odd").accumulate(List::copyOf).name("rejects").collect("rejects");
+        var sales = clean.interruptIf(i -> i % 2 == 1).name("even")
+            .join(factor, (i, f) -> i * f).name("priced")
+            .accumulate(SchedulerReplayTest::sum).name("sales")
+            .collect("sales")
+        ;
+        var audit = Flow.from(() -> "audited").name("audit");
+        audit.after(clean);
+
+        return new Part(List.of(rejects, sales, audit.collect("audit")), List.of("rejects", "sales", "audit"));
+    }
+
+    /**
+     * A stream whose generator's input is interrupted, and a step after() a step that interruption blocks.
+     */
+    private static Part blocked(int items)
+    {
+        var cut = Flow.from(() -> range(items)).name("blocked-source").interruptIf(_ -> true).name("cut");
+        var count = cut.stream(IterableGenerator::new).name("blocked-gen").pipe(i -> i).name("blocked-pipe").accumulate(Collection::size).name("blocked-count").collect("blocked-count");
+        var afterBlocked = Flow.from(() -> "ran").name("after-blocked");
+        afterBlocked.after(cut.pipe(List::size).name("cut-size"));
+
+        return new Part(List.of(count, afterBlocked.collect("after-blocked")), List.of("blocked-count", "after-blocked"));
+    }
+
+    /**
+     * A diamond whose source is interrupted: its join is blocked through both of its inputs.
+     */
+    private static Part diamond()
+    {
+        var top = Flow.from(() -> 1).name("top").interruptIf(_ -> true).name("top-cut");
+        var diamond = top.pipe(i -> i + 1).name("left").join(top.pipe(i -> i * 2).name("right"), Integer::sum).name("diamond").collect("diamond");
+
+        return new Part(List.of(diamond), List.of("diamond"));
+    }
+
+    /**
+     * An empty stream whose accumulator feeds a join.
+     */
+    private static Part emptyJoin(int parallelism)
+    {
+        var count = Flow.from(() -> List.<Integer>of()).name("empty-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("empty-gen")
+            .pipe(i -> i).name("empty-pipe")
+            .accumulate(Collection::size).name("empty-count")
+        ;
+        var plus = count.join(Flow.from(() -> 5).name("five"), Integer::sum).name("empty-plus").collect("empty-plus");
+
+        return new Part(List.of(plus), List.of("empty-plus"));
+    }
+
+    /**
+     * A generator feeding an accumulator directly: each item has no slot, and closes as it opens.
+     */
+    private static Part direct(int items, int parallelism)
+    {
+        var direct = Flow.from(() -> range(items)).name("direct-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("direct-gen")
+            .accumulate(List::copyOf).name("direct")
+            .collect("direct")
+        ;
+
+        return new Part(List.of(direct), List.of("direct"));
+    }
+
+    /**
+     * A stream step after() another stream's step: each of its items waits for that whole stream.
+     */
+    private static Part afterStream(int items, int parallelism)
+    {
+        var first = Flow.from(() -> range(items)).name("first-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("first-gen")
+            .pipe(i -> i * 2).name("first-pipe")
+        ;
+        var firstSum = first.accumulate(SchedulerReplayTest::sum).name("first-sum").collect("first-sum");
+        var second = Flow.from(() -> range(items)).name("second-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("second-gen")
+            .pipe(i -> i + 1).name("second-pipe")
+        ;
+        second.after(first);
+        var secondList = second.accumulate(List::copyOf).name("second-list").collect("second-list");
+
+        return new Part(List.of(firstSum, secondList), List.of("first-sum", "second-list"));
+    }
+
+    /**
+     * A stream joined to an interrupted single value: its items are blocked whole, at once when they open after it.
+     */
+    private static Part lostJoin(int items, int parallelism)
+    {
+        var lost = Flow.from(() -> 1).name("lost").interruptIf(_ -> true).name("lost-cut");
+        var count = Flow.from(() -> range(items)).name("lost-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("lost-gen")
+            .join(lost, Integer::sum).name("lost-join")
+            .pipe(i -> i).name("lost-pipe")
+            .accumulate(Collection::size).name("lost-count")
+            .collect("lost-count")
+        ;
+
+        return new Part(List.of(count), List.of("lost-count"));
+    }
+
+    /**
+     * A stream step that fails on one item, a root step that fails, and one that throws an {@link Error}.
+     */
+    private static Part failures(int items, int parallelism)
+    {
+        var sum = Flow.from(() -> range(items)).name("failing-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("failing-gen")
+            .pipe(i -> {
+                if (i == 2)
+                    throw new IllegalStateException("stream failure");
+                return i;
+            }).name("failing-pipe")
+            .accumulate(SchedulerReplayTest::sum).name("failing-sum")
+            .collect("failing-sum")
+        ;
+        var exception = Flow.from(() -> { throw new IllegalArgumentException("root failure"); }).name("exception").collect("exception");
+        var error = Flow.from(() -> { throw new AssertionError("root error"); }).name("error").collect("error");
+
+        return new Part(List.of(sum, exception, error), List.of());
+    }
+
+    private static List<Integer> range(int items)
+    {
+        return IntStream.rangeClosed(1, items).boxed().toList();
+    }
+
+    private static int sum(Collection<Integer> values)
+    {
+        return values.stream().mapToInt(Integer::intValue).sum();
+    }
+
+    /**
+     * Every sequence of choices, one after the other: each run replays the recorded prefix, then takes the first choice
+     * at each new point.
+     */
+    private static final class Exhaustive implements IntUnaryOperator
+    {
+        final List<Integer> choices = new ArrayList<>();
+        private final List<Integer> widths = new ArrayList<>();
+        private int position;
+
+        @Override
+        public int applyAsInt(int width)
+        {
+            if (this.position < this.choices.size())
+            {
+                Assertions.assertEquals(this.widths.get(this.position), width, "the same choices led to another state");
+                return this.choices.get(this.position++);
+            }
+            this.choices.add(0);
+            this.widths.add(width);
+            this.position++;
+            return 0;
+        }
+
+        /**
+         * @return whether a sequence is left to run
+         */
+        boolean next()
+        {
+            this.position = 0;
+            while (!this.choices.isEmpty() && this.choices.getLast() + 1 >= this.widths.getLast())
+            {
+                this.choices.removeLast();
+                this.widths.removeLast();
+            }
+            if (this.choices.isEmpty())
+                return false;
+            this.choices.set(this.choices.size() - 1, this.choices.getLast() + 1);
+            return true;
+        }
+    }
+
+    /**
+     * Some steps to replay as part of a flow, and the identifiers they collect.
+     */
+    private record Part(List<Node> nodes, List<String> collected) {}
+
+    /**
+     * A flow to replay, and what {@link SerialLoop} collects from it, or how it fails.
+     */
+    private record Case(String name, CompiledFlow flow, OptionalInt maxConcurrency, List<String> collected, OutputMap expected, Optional<Throwable> failure)
+    {
+        static Case of(String name, OptionalInt maxConcurrency, Part... parts) throws Exception
+        {
+            List<Node> nodes = new ArrayList<>();
+            List<String> collected = new ArrayList<>();
+            for (Part part : parts)
+            {
+                nodes.addAll(part.nodes());
+                collected.addAll(part.collected());
+            }
+
+            var flow = Compiler.compile(nodes);
+            var expected = new OutputMap();
+            Optional<Throwable> failure = Optional.empty();
+            try {
+                new SerialLoop(flow).run(Input.empty(), expected);
+            }
+            catch (StepFailure e) {
+                failure = Optional.of(e.getCause());
+            }
+            /* The failures part's Error, which SerialLoop lets through as is */
+            catch (AssertionError e) {
+                failure = Optional.of(e);
+            }
+            return new Case(name, flow, maxConcurrency, collected, expected, failure);
+        }
+    }
+
+    /**
+     * A dispatched slot, executed when it was dispatched, with the event the loop hands back once it's chosen.
+     */
+    private record Flight(Slot slot, Optional<Outcome> outcome, Event event) {}
+
+    /**
+     * One run of a flow, as a loop drives it, checking the scheduler's invariants after every event.
+     */
+    private static final class Replay
+    {
+        private final Case flow;
+        private final IntUnaryOperator choose;
+        private final IntSupplier capacity;
+        private final String order;
+        private final Scheduler scheduler;
+        private final Heap heap = new Heap();
+        private final OutputMap output = new OutputMap();
+        private final List<Flight> inFlight = new ArrayList<>();
+        private final List<String> log = new ArrayList<>();
+        private final Set<Slot> dispatched = new HashSet<>();
+        /* Endings of the slots whose events were applied: the scheduler alone knows which slots it blocked */
+        private final Map<Slot, Ending> applied = new HashMap<>();
+        private final Map<Slot, Object> values = new HashMap<>();
+        private final Map<NodeId, Long> activations = new HashMap<>();
+        private final Map<NodeId, Long> items = new HashMap<>();
+        private final Map<NodeId, Set<Long>> openItems = new HashMap<>();
+        private final Set<NodeId> closedStreams = new HashSet<>();
+        private final Set<NodeId> accumulated = new HashSet<>();
+        private final Map<NodeId, List<NodeId>> members = new HashMap<>();
+        private boolean failed;
+        private boolean errorDispatched;
+
+        Replay(Case flow, IntUnaryOperator choose, IntSupplier capacity, String order)
+        {
+            this.flow = flow;
+            this.choose = choose;
+            this.capacity = capacity;
+            this.order = order;
+            this.scheduler = new Scheduler(flow.flow(), flow.maxConcurrency());
+            for (Step step : flow.flow().steps().values())
+            {
+                if (step instanceof Step.Accumulate(_, _, var input))
+                    this.accumulated.add(input);
+            }
+            for (Unit unit : flow.flow().order())
+            {
+                if (unit instanceof Unit.Segment(var generator, var steps))
+                    this.members.put(generator, steps);
+            }
+        }
+
+        void run()
+        {
+            try {
+                this.handle(this.scheduler.start());
+                this.dispatch();
+                while (this.scheduler.status() == Scheduler.Status.RUNNING || this.scheduler.status() == Scheduler.Status.DRAINING)
+                {
+                    this.deliver(this.inFlight.remove(this.choose.applyAsInt(this.inFlight.size())));
+                    this.dispatch();
+                }
+                this.checkEnd();
+            }
+            catch (Throwable e) {
+                throw new AssertionError(this.flow.name() + " " + this.flow.maxConcurrency() + ", " + this.order + ":\n  " + String.join("\n  ", this.log), e);
+            }
+        }
+
+        private void dispatch()
+        {
+            for (Command.Dispatch dispatch : this.scheduler.poll(this.capacity.getAsInt()))
+            {
+                this.log.add("dispatch " + dispatch);
+                this.checkDispatch(dispatch);
+                this.inFlight.add(this.execute(dispatch));
+            }
+
+            /* Invariants 4, 6 and 8 */
+            var status = this.scheduler.status();
+            Assertions.assertTrue(this.inFlight.size() <= this.flow.maxConcurrency().orElse(Integer.MAX_VALUE), "too many slots in flight");
+            Assertions.assertNotEquals(Scheduler.Status.STALLED, status, () -> this.scheduler.stall().orElse(""));
+            Assertions.assertEquals(!this.inFlight.isEmpty(), status == Scheduler.Status.RUNNING || status == Scheduler.Status.DRAINING, "in flight: " + this.inFlight.size() + ", " + status);
+            Assertions.assertEquals(this.failed && !this.inFlight.isEmpty(), status == Scheduler.Status.DRAINING);
+            for (var stream : this.openItems.entrySet())
+            {
+                long activation = this.inFlight.stream().filter(f -> isActivation(f.slot()) && f.slot().step().equals(stream.getKey())).count();
+                Assertions.assertTrue(stream.getValue().size() + activation <= this.maxParallelism(stream.getKey()), "too many items of " + stream.getKey() + " open");
+            }
+        }
+
+        /**
+         * Invariants 1, 2, 3, 5 and 8, for a slot as it's handed out.
+         */
+        private void checkDispatch(Command.Dispatch dispatch)
+        {
+            Slot slot = dispatch.slot();
+            Assertions.assertFalse(this.failed, "dispatched after a failure");
+            Assertions.assertTrue(this.dispatched.add(slot), "dispatched twice");
+            Assertions.assertEquals(Optional.empty(), this.scheduler.ending(slot), "dispatched after it ended");
+
+            for (Requirement requirement : this.requirements(slot))
+            {
+                switch (requirement) {
+                    case Requirement.SameScope(var step, var data) -> this.assertMet(new Slot(step, isActivation(slot) ? ((Scope.Item) slot.scope()).parent() : slot.scope()), data);
+                    case Requirement.Enclosing(var step, var data) -> this.assertMet(new Slot(step, Scope.ROOT), data);
+                    case Requirement.StreamClosed(_, var generator) -> Assertions.assertTrue(this.closedStreams.contains(generator), "dispatched before " + generator + " closed");
+                }
+            }
+
+            if (isActivation(slot))
+            {
+                Assertions.assertEquals(this.activations.getOrDefault(slot.step(), 0L), ((Scope.Item) slot.scope()).index(), "activations numbered with a gap");
+                Assertions.assertTrue(this.inFlight.stream().noneMatch(f -> f.slot().step().equals(slot.step())), "two activations at once");
+            }
+            if (this.flow.flow().steps().get(slot.step()) instanceof Step.Accumulate(_, _, var input))
+                Assertions.assertEquals(this.items.getOrDefault(this.flow.flow().generatorOf(input).orElseThrow(), 0L), dispatch.items());
+        }
+
+        private void assertMet(Slot required, boolean data)
+        {
+            var ending = Optional.ofNullable(this.applied.get(required)).or(() -> this.scheduler.ending(required));
+            Assertions.assertTrue(ending.isPresent(), "dispatched before " + required + " ended");
+            if (data)
+                Assertions.assertEquals(Ending.COMPLETED, ending.get(), "dispatched without the value of " + required);
+        }
+
+        /**
+         * What the loop does on dispatch: read the inputs from the heap, then run the step, here and now.
+         */
+        private Flight execute(Command.Dispatch dispatch)
+        {
+            Slot slot = dispatch.slot();
+            Step step = this.flow.flow().steps().get(slot.step());
+            try {
+                Outcome outcome;
+                if (slot.scope() instanceof Scope.Item item && isActivation(slot))
+                {
+                    var generator = this.heap.generator(item.generator(), item.parent());
+                    List<Object> inputs = generator.isPresent() ? List.of() : this.consume(step, item.parent());
+                    outcome = StepExecution.execute(step, slot, inputs, Input.empty(), generator);
+                }
+                else if (step instanceof Step.Accumulate(_, _, var input))
+                {
+                    NodeId generator = this.flow.flow().generatorOf(input).orElseThrow();
+                    var received = this.heap.consumeAll(input, generator, slot.scope(), dispatch.items());
+                    /* Invariant 5: exactly the items whose branch completed, in generation order */
+                    List<Object> expected = new ArrayList<>();
+                    for (long k = 0; k < dispatch.items(); k++)
+                    {
+                        var item = new Slot(input, new Scope.Item(slot.scope(), generator, k));
+                        if (this.values.containsKey(item))
+                            expected.add(this.values.get(item));
+                    }
+                    Assertions.assertEquals(expected, received, "accumulator " + slot.step() + " received other items");
+                    outcome = StepExecution.execute(step, slot, List.of(received), Input.empty(), Optional.empty());
+                }
+                else
+                    outcome = StepExecution.execute(step, slot, this.consume(step, slot.scope()), Input.empty(), Optional.empty());
+
+                return new Flight(slot, Optional.of(outcome), event(outcome));
+            }
+            /* An actor's Error escapes execute: the loop turns it into an event that fails the run */
+            catch (AssertionError e) {
+                if (!"root error".equals(e.getMessage()))
+                    throw e;
+                this.errorDispatched = true;
+                return new Flight(slot, Optional.empty(), new Event.Aborted(slot, e));
+            }
+        }
+
+        private List<Object> consume(Step step, Scope scope)
+        {
+            List<Object> inputs = new ArrayList<>();
+            for (NodeId input : step.inputs())
+                inputs.add(this.heap.consume(input, scope));
+            return inputs;
+        }
+
+        /**
+         * What the loop does with an outcome: record its value, then apply its event.
+         */
+        private void deliver(Flight flight)
+        {
+            switch (flight.outcome().orElse(null)) {
+                case Outcome.Completed(var slot, var value) -> {
+                    if (this.flow.flow().steps().get(slot.step()) instanceof Step.Collect(_, var identifier, _))
+                        this.output.set(identifier, value);
+                    this.heap.push(slot, value, this.flow.flow().consumersOf(slot.step()));
+                    this.values.put(slot, value);
+                }
+                case Outcome.Generated(var slot, var generator, var item, _) -> {
+                    var scope = (Scope.Item) slot.scope();
+                    this.heap.keepGenerator(scope.generator(), scope.parent(), generator);
+                    if (item.isPresent() && item.get() instanceof Outcome.Completed(_, var value))
+                    {
+                        this.heap.push(slot, value, this.flow.flow().consumersOf(slot.step()));
+                        this.values.put(slot, value);
+                    }
+                }
+                case null, default -> {}
+            }
+
+            this.log.add("event " + flight.event());
+            this.track(flight.event());
+            var commands = this.scheduler.apply(flight.event());
+            this.log.add("  -> " + commands);
+            this.handle(commands);
+        }
+
+        private void track(Event event)
+        {
+            switch (event) {
+                case Event.Ended(var slot, var ending) -> Assertions.assertNull(this.applied.put(slot, ending));
+                case Event.Activated(var slot, var item, _) -> {
+                    Assertions.assertNull(this.applied.put(slot, item == Event.ItemKind.INTERRUPTED ? Ending.INTERRUPTED : Ending.COMPLETED));
+                    this.activations.merge(slot.step(), 1L, Long::sum);
+                    if (item != Event.ItemKind.NONE)
+                        this.items.merge(slot.step(), 1L, Long::sum);
+                    if (item == Event.ItemKind.VALUE && !this.failed)
+                        Assertions.assertTrue(this.openItems.computeIfAbsent(slot.step(), _ -> new HashSet<>()).add(((Scope.Item) slot.scope()).index()));
+                }
+                case Event.Aborted _ -> this.failed = true;
+            }
+        }
+
+        /**
+         * What the loop does with the scheduler's commands: drop the values of a closed item, except those its stream's
+         * accumulators read.
+         */
+        private void handle(List<Command> commands)
+        {
+            for (Command command : commands)
+            {
+                switch (command) {
+                    case Command.ItemClosed(var item) -> {
+                        Assertions.assertTrue(this.openItems.get(item.generator()).remove(item.index()), "item " + item + " closed twice, or never opened");
+                        this.discard(new Slot(item.generator(), item));
+                        for (NodeId step : this.members.get(item.generator()))
+                            this.discard(new Slot(step, item));
+                    }
+                    case Command.StreamClosed(var generator, _) -> {
+                        Assertions.assertTrue(this.closedStreams.add(generator), "stream " + generator + " closed twice");
+                        Assertions.assertTrue(this.openItems.getOrDefault(generator, Set.of()).isEmpty(), "stream " + generator + " closed with open items");
+                    }
+                    case Command.Dispatch dispatch -> Assertions.fail("dispatches are pulled, not pushed: " + dispatch);
+                }
+            }
+        }
+
+        private void discard(Slot slot)
+        {
+            if (!this.accumulated.contains(slot.step()))
+                this.heap.discard(slot);
+        }
+
+        /**
+         * Invariants 7 and 8, and the comparison with {@link SerialLoop}.
+         */
+        private void checkEnd()
+        {
+            Assertions.assertEquals(Scheduler.Status.FINISHED, this.scheduler.status());
+            Assertions.assertTrue(this.inFlight.isEmpty());
+
+            if (this.flow.failure().isPresent())
+            {
+                var cause = this.scheduler.failure().orElseThrow().cause();
+                if (this.errorDispatched)
+                    Assertions.assertEquals("root error", cause.getMessage(), "an Error was dispatched, and doesn't win");
+                else
+                    Assertions.assertInstanceOf(Exception.class, cause);
+                return;
+            }
+
+            Assertions.assertEquals(Optional.empty(), this.scheduler.failure());
+            Assertions.assertTrue(this.heap.holdsRootValuesOnly(), "the heap holds values of an item");
+            Assertions.assertEquals(this.members.keySet(), this.closedStreams, "a stream never closed");
+            this.openItems.forEach((generator, open) -> Assertions.assertEquals(Set.of(), open, "items of " + generator + " never closed"));
+            for (String identifier : this.flow.collected())
+            {
+                Assertions.assertEquals(this.flow.expected().has(identifier), this.output.has(identifier), identifier);
+                if (this.output.has(identifier))
+                    Assertions.assertEquals(this.flow.expected().get(identifier), this.output.get(identifier), identifier);
+            }
+        }
+
+        private List<Requirement> requirements(Slot slot)
+        {
+            if (isActivation(slot) && ((Scope.Item) slot.scope()).index() > 0)
+                return List.of();
+            return this.flow.flow().requirements().get(slot.step());
+        }
+
+        private int maxParallelism(NodeId generator)
+        {
+            return ((Step.Generate) this.flow.flow().steps().get(generator)).maxParallelism();
+        }
+    }
+
+    private static boolean isActivation(Slot slot)
+    {
+        return slot.scope() instanceof Scope.Item item && item.generator().equals(slot.step());
+    }
+
+    /**
+     * What the loop sends the scheduler for an outcome.
+     */
+    private static Event event(Outcome outcome)
+    {
+        return switch (outcome) {
+            case Outcome.Completed(var slot, _) -> new Event.Ended(slot, Ending.COMPLETED);
+            case Outcome.Interrupted(var slot) -> new Event.Ended(slot, Ending.INTERRUPTED);
+            case Outcome.Failed(var slot, var error) -> new Event.Aborted(slot, error);
+            case Outcome.Generated(var slot, _, var item, var hasNext) -> new Event.Activated(
+                slot,
+                item.map(i -> i instanceof Outcome.Completed ? Event.ItemKind.VALUE : Event.ItemKind.INTERRUPTED).orElse(Event.ItemKind.NONE),
+                hasNext
+            );
+        };
+    }
+
+    /**
+     * Skips multiples of 3 by interrupting, and only finds the end of its input by trying, as {@code ReaderGenerator}
+     * does: that last call interrupts too.
+     */
+    private static final class Skipping implements Generator<Integer>
+    {
+        private final Iterator<Integer> iterator;
+        private boolean hasNext = true;
+
+        Skipping(List<Integer> values)
+        {
+            this.iterator = values.iterator();
+        }
+
+        @Override
+        public boolean hasNext()
+        {
+            return this.hasNext;
+        }
+
+        @Override
+        public Integer generate()
+        {
+            if (!this.iterator.hasNext())
+            {
+                this.hasNext = false;
+                throw interrupt();
+            }
+            int value = this.iterator.next();
+            if (value % 3 == 0)
+                throw interrupt();
+            return value;
+        }
+    }
+}

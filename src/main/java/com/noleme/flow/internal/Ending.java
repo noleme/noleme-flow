@@ -1,0 +1,14 @@
+package com.noleme.flow.internal;
+
+/**
+ * How a slot ended. Every slot the parallel scheduler creates ends exactly once.
+ */
+public enum Ending
+{
+    /** Its actor ran and returned. */
+    COMPLETED,
+    /** Its actor ran and asked to interrupt: the slots that take its value are blocked. */
+    INTERRUPTED,
+    /** It never ran, because a value it takes was interrupted or blocked. */
+    BLOCKED,
+}
