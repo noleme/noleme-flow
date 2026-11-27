@@ -110,4 +110,12 @@ public final class Heap
     {
         return this.values.size();
     }
+
+    /**
+     * @return whether every value still held belongs to the root scope, which is all a finished run may leave
+     */
+    public boolean holdsRootValuesOnly()
+    {
+        return this.values.keySet().stream().allMatch(slot -> slot.scope() instanceof Scope.Root);
+    }
 }
