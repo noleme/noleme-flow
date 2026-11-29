@@ -97,7 +97,7 @@ class InputContractTest
             .collect()
         ;
 
-        var compiled = runtime.compiler().compile(flow);
+        var compiled = runtime.compile(flow);
 
         var output1 = compiled.run(Input.of("my_input", List.of(234, 244)));
         Assertions.assertEquals(2, output1.get(flow));
@@ -121,7 +121,7 @@ class InputContractTest
             .collect()
         ;
 
-        var compiled = runtime.compiler().compile(flow);
+        var compiled = runtime.compile(flow);
 
         var output1 = compiled.run(Input.of("my_input", List.of(234, 244)));
         Assertions.assertEquals(482, output1.get(flow));

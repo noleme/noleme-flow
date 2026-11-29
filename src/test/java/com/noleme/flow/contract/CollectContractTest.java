@@ -25,7 +25,7 @@ class CollectContractTest
             FlowDealer.sourceReturns6()
         ).collect();
 
-        var output = runtime.compiler().compile(flow).run();
+        var output = runtime.compile(flow).run();
 
         Assertions.assertEquals(66, output.get(flow));
     }
@@ -59,7 +59,7 @@ class CollectContractTest
             .collect()
         ;
 
-        var output = runtime.compiler().compile(flow).run();
+        var output = runtime.compile(flow).run();
         Assertions.assertEquals(1.125F, output.get(flow));
     }
 
