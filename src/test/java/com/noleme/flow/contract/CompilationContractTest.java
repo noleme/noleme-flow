@@ -24,7 +24,7 @@ class CompilationContractTest
         var tail = source.pipe(i -> i + 1).pipe(i -> i * 2);
         source.after(tail);
 
-        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compiler().compile(tail)));
+        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compile(tail)));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -38,7 +38,7 @@ class CompilationContractTest
         b.after(c);
         c.after(a);
 
-        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compiler().compile(a)));
+        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compile(a)));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -51,7 +51,7 @@ class CompilationContractTest
         var c = b.pipe(i -> i - 3);
         a.after(c);
 
-        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compiler().compile(source)));
+        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compile(source)));
     }
 
     @ParameterizedTest(name = "{0}")

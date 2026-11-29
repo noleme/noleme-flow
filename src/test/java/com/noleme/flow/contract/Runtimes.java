@@ -1,7 +1,9 @@
 package com.noleme.flow.contract;
 
+import com.noleme.flow.Concurrency;
+import com.noleme.flow.Flow;
 import com.noleme.flow.compiler.CompilationException;
-import com.noleme.flow.compiler.FlowCompiler;
+import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.parallel.ParallelCompiler;
 import com.noleme.flow.impl.pipeline.PipelineCompiler;
@@ -11,30 +13,33 @@ import com.noleme.flow.node.Node;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.function.Supplier;
 
 /**
  * The runtimes every contract test runs against, as {@code @ParameterizedTest @EnumSource(Runtimes.class)}.
  */
+@SuppressWarnings("deprecation")
 enum Runtimes
 {
-    PIPELINE(PipelineCompiler::new),
-    PARALLEL(ParallelCompiler::new),
-    PARALLEL_2(() -> new ParallelCompiler(2, true)),
+    PIPELINE(nodes -> new PipelineCompiler().compile(nodes)),
+    PARALLEL(nodes -> new ParallelCompiler().compile(nodes)),
+    PARALLEL_2(nodes -> new ParallelCompiler(2, true).compile(nodes)),
     /* A pool the runtimes neither create nor shut down, shared by every test */
-    PARALLEL_SHARED_POOL(() -> new ParallelCompiler(() -> SharedPool.POOL, false)),
+    PARALLEL_SHARED_POOL(nodes -> new ParallelCompiler(() -> SharedPool.POOL, false).compile(nodes)),
+    CREATE_PIPELINE(Flow::createPipeline),
+    CREATE_PARALLEL_UNBOUNDED(nodes -> Flow.createParallel(Concurrency.Strategy.UNBOUNDED, nodes)),
+    CREATE_PARALLEL_2(nodes -> Flow.createParallel(Concurrency.of(2), nodes)),
     ;
 
-    private final Supplier<FlowCompiler<?>> compiler;
+    private final Factory factory;
 
-    Runtimes(Supplier<FlowCompiler<?>> compiler)
+    Runtimes(Factory factory)
     {
-        this.compiler = compiler;
+        this.factory = factory;
     }
 
-    public FlowCompiler<?> compiler()
+    public FlowRuntime compile(Node... nodes) throws CompilationException
     {
-        return this.compiler.get();
+        return this.factory.create(nodes);
     }
 
     public Output run(Node... nodes) throws CompilationException, RunException
@@ -44,12 +49,17 @@ enum Runtimes
 
     public Output run(Input input, Node... nodes) throws CompilationException, RunException
     {
-        return this.compiler().compile(nodes).run(input);
+        return this.compile(nodes).run(input);
     }
 
     public boolean isParallel()
     {
-        return this != PIPELINE;
+        return this != PIPELINE && this != CREATE_PIPELINE;
+    }
+
+    private interface Factory
+    {
+        FlowRuntime create(Node... nodes) throws CompilationException;
     }
 
     private static final class SharedPool

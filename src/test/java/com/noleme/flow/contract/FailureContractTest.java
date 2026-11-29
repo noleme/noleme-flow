@@ -132,7 +132,7 @@ class FailureContractTest
             })
             .collect()
         ;
-        var compiled = runtime.compiler().compile(result);
+        var compiled = runtime.compile(result);
 
         Assertions.assertThrows(RunException.class, () -> compiled.run(Input.empty()));
 
