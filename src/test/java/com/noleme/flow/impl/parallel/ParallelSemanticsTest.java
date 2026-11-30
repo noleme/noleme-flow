@@ -16,7 +16,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -35,7 +34,7 @@ class ParallelSemanticsTest
         var a = Flow.from(() -> meet(latch)).collect();
         var b = Flow.from(() -> meet(latch)).collect();
 
-        var output = new ParallelCompiler(2, true).compile(a, b).run(Input.empty());
+        var output = Flow.createParallel(Concurrency.of(2), a, b).run();
 
         Assertions.assertTrue(output.get(a), "the two branches did not run at the same time");
         Assertions.assertTrue(output.get(b), "the two branches did not run at the same time");
@@ -56,7 +55,7 @@ class ParallelSemanticsTest
             .collect()
         ;
 
-        var output = new ParallelCompiler(4, true).compile(result).run(Input.empty());
+        var output = Flow.createParallel(Concurrency.of(4), result).run();
 
         Assertions.assertEquals(9, output.get(result));
         Assertions.assertEquals(3, inFlight.max());
@@ -83,7 +82,7 @@ class ParallelSemanticsTest
             .collect()
         ;
 
-        var output = new ParallelCompiler(4, true).compile(result).run(Input.empty());
+        var output = Flow.createParallel(Concurrency.of(4), result).run();
 
         Assertions.assertEquals(4, output.get(result));
         Assertions.assertEquals(1, inFlight.max());
@@ -100,14 +99,14 @@ class ParallelSemanticsTest
             .collect()
         ;
 
-        var output = new ParallelCompiler(4, true).compile(result).run(Input.empty());
+        var output = Flow.createParallel(Concurrency.of(4), result).run();
 
         Assertions.assertEquals(50, output.get(result));
         Assertions.assertEquals(1, inGenerate.max());
     }
 
     @Test
-    void testThreadCountCapsActorsInFlight() throws Exception
+    void testConcurrencyCapsActorsInFlight() throws Exception
     {
         var inFlight = new Gauge();
         var barrier = new CyclicBarrier(2);
@@ -120,44 +119,42 @@ class ParallelSemanticsTest
             })).collect());
         }
 
-        Flow.runAsParallel(2, nodes.toArray(new Node[0]));
+        Flow.createParallel(Concurrency.of(2), nodes.toArray(new Node[0])).run();
 
         Assertions.assertEquals(2, inFlight.max());
     }
 
     @Test
-    void testRuntimeWithoutAutoRefreshRunsAgainAndAfterShutdown() throws Exception
+    void testRuntimeRunsAgain() throws Exception
     {
         var result = Flow.from(() -> List.of(1, 2, 3)).stream(IterableGenerator::new).pipe(i -> i * 2).accumulate(Collection::size).collect();
-        var runtime = new ParallelCompiler(2, false).compile(result);
+        var runtime = Flow.createParallel(Concurrency.of(2), result);
 
         Assertions.assertEquals(3, runtime.run(Input.empty()).get(result));
         Assertions.assertEquals(3, runtime.run(Input.empty()).get(result));
-
-        runtime.shutdownThreadPool();
-
         Assertions.assertEquals(3, runtime.run(Input.empty()).get(result));
-        runtime.shutdownThreadPool();
     }
 
     @Test
-    void testRunAsParallelWithAThreadCount() throws Exception
+    void testCreateParallelWithAConcurrency() throws Exception
     {
         var assertion = new FlowAssertion();
         var flow = Flow.from(() -> "This is my string.").sink(str -> assertion.activate());
 
-        Flow.runAsParallel(2, flow);
+        Flow.createParallel(Concurrency.of(2), flow).run();
 
         Assertions.assertTrue(assertion.isActivated());
     }
 
     @Test
-    void testRunAsParallelWithAProvidedExecutor() throws Exception
+    void testCreateParallelWithAProvidedExecutor() throws Exception
     {
         var assertion = new FlowAssertion();
         var flow = Flow.from(() -> "This is my string.").sink(str -> assertion.activate());
 
-        Flow.runAsParallel(() -> Executors.newFixedThreadPool(2), Input.empty(), flow);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Flow.createParallel(ParallelOptions.of(Concurrency.of(2), () -> pool), flow).run(Input.empty());
+        }
 
         Assertions.assertTrue(assertion.isActivated());
     }
@@ -175,7 +172,6 @@ class ParallelSemanticsTest
 
         try {
             Assertions.assertTrue(runtime.run().get(result).startsWith("provided-"));
-            ((ParallelRuntime) runtime).shutdownThreadPool();
             Assertions.assertTrue(runtime.run().get(result).startsWith("provided-"));
 
             Assertions.assertEquals(1, provided.get());
@@ -184,24 +180,6 @@ class ParallelSemanticsTest
         finally {
             pool.shutdown();
         }
-    }
-
-    @Test
-    void testLegacyAutoRefreshShutsTheProvidedExecutorDownAfterEachRun() throws Exception
-    {
-        List<ExecutorService> pools = new ArrayList<>();
-        var result = Flow.from(() -> 1).collect();
-        var runtime = new ParallelCompiler(() -> {
-            var pool = Executors.newFixedThreadPool(2);
-            pools.add(pool);
-            return pool;
-        }, true).compile(result);
-
-        runtime.run();
-        runtime.run();
-
-        Assertions.assertEquals(2, pools.size());
-        Assertions.assertTrue(pools.stream().allMatch(ExecutorService::isShutdown));
     }
 
     private static boolean meet(CountDownLatch latch) throws InterruptedException

@@ -7,18 +7,14 @@ import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
 import com.noleme.flow.compiler.CompilationException;
-import com.noleme.flow.compiler.FlowCompiler;
 import com.noleme.flow.compiler.FlowRuntime;
-import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.parallel.ParallelCompiler;
 import com.noleme.flow.impl.parallel.ParallelRuntime;
-import com.noleme.flow.impl.parallel.runtime.executor.ExecutorServiceProvider;
 import com.noleme.flow.impl.pipeline.PipelineCompiler;
 import com.noleme.flow.interruption.InterruptionException;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.input.InputExtractor;
 import com.noleme.flow.io.input.Key;
-import com.noleme.flow.io.output.Output;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.slice.SourceSlice;
 import com.noleme.flow.stream.*;
@@ -98,139 +94,6 @@ public final class Flow
     public static FlowRuntime createParallel(ParallelOptions options, Node... nodes) throws CompilationException
     {
         return new ParallelCompiler(options).compile(nodes);
-    }
-
-    /**
-     * Compiles and runs the provided DAG using the provided {@link FlowCompiler} implementation.
-     *
-     * @param compiler a FlowCompiler instance
-     * @param inputNodes one or several nodes from the DAG
-     * @return the Output result
-     * @throws CompilationException if an error occurred during the compilation phase
-     * @throws RunException if an error occurred during the execution phase
-     * @deprecated use {@link #createPipeline(Node...)} or {@link #createParallel(Concurrency, Node...)}, then {@link FlowRuntime#run()}
-     */
-    @Deprecated(since = "0.19.0")
-    public static <C extends FlowCompiler<R>, R extends FlowRuntime> Output runAs(C compiler, Node... inputNodes) throws CompilationException, RunException
-    {
-        return runAs(compiler, Input.empty(), inputNodes);
-    }
-
-    /**
-     * Compiles and runs the provided DAG using the provided {@link FlowCompiler} implementation.
-     *
-     * @param compiler a FlowCompiler instance
-     * @param input an Input instance
-     * @param inputNodes one or several nodes from the DAG
-     * @return the Output result
-     * @throws CompilationException if an error occurred during the compilation phase
-     * @throws RunException if an error occurred during the execution phase
-     * @deprecated use {@link #createPipeline(Node...)} or {@link #createParallel(Concurrency, Node...)}, then {@link FlowRuntime#run(Input)}
-     */
-    @Deprecated(since = "0.19.0")
-    public static <C extends FlowCompiler<R>, R extends FlowRuntime> Output runAs(C compiler, Input input, Node... inputNodes) throws CompilationException, RunException
-    {
-        R runtime = compiler.compile(inputNodes);
-        return runtime.run(input);
-    }
-
-    /**
-     * Compiles and runs the provided DAG as a pipeline using the {@link PipelineCompiler} implementation.
-     *
-     * @param inputNodes one or several nodes from the DAG
-     * @return the Output result
-     * @throws CompilationException if an error occurred during the compilation phase
-     * @throws RunException if an error occurred during the execution phase
-     * @deprecated use {@link #createPipeline(Node...)}, then {@link FlowRuntime#run()}
-     */
-    @Deprecated(since = "0.19.0")
-    public static Output runAsPipeline(Node... inputNodes) throws CompilationException, RunException
-    {
-        return runAs(new PipelineCompiler(), inputNodes);
-    }
-
-    /**
-     * Compiles and runs the provided DAG as a pipeline using the {@link PipelineCompiler} implementation.
-     *
-     * @param input an input container for the DAG at runtime
-     * @param inputNodes one or several nodes from the DAG
-     * @return the Output result
-     * @throws CompilationException if an error occurred during the compilation phase
-     * @throws RunException if an error occurred during the execution phase
-     * @deprecated use {@link #createPipeline(Node...)}, then {@link FlowRuntime#run(Input)}
-     */
-    @Deprecated(since = "0.19.0")
-    public static Output runAsPipeline(Input input, Node... inputNodes) throws CompilationException, RunException
-    {
-        return runAs(new PipelineCompiler(), input, inputNodes);
-    }
-
-    /**
-     * Compiles and runs the provided DAG using the {@link ParallelCompiler} implementation, on virtual threads with at
-     * most {@code threadCount} steps at once.
-     *
-     * @param threadCount how many steps may run at once
-     * @param inputNodes one or several nodes from the DAG
-     * @return the Output result
-     * @throws CompilationException if an error occurred during the compilation phase
-     * @throws RunException if an error occurred during the execution phase
-     * @deprecated use {@link #createParallel(Concurrency, Node...)} with {@link Concurrency#of(int)}, then {@link FlowRuntime#run()}
-     */
-    @Deprecated(since = "0.19.0")
-    public static Output runAsParallel(int threadCount, Node... inputNodes) throws CompilationException, RunException
-    {
-        return runAs(new ParallelCompiler(threadCount, true), inputNodes);
-    }
-
-    /**
-     * Compiles and runs the provided DAG using the {@link ParallelCompiler} implementation, on the provided executor,
-     * which is shut down after the run.
-     *
-     * @param provider an ExecutorServiceProvider for setting up the ExecutorService used for parallelization
-     * @param input an input container for the DAG at runtime
-     * @param inputNodes one or several nodes from the DAG
-     * @return the Output result
-     * @throws CompilationException if an error occurred during the compilation phase
-     * @throws RunException if an error occurred during the execution phase
-     * @deprecated use {@link #createParallel(ParallelOptions, Node...)}, then {@link FlowRuntime#run(Input)}
-     */
-    @Deprecated(since = "0.19.0")
-    public static Output runAsParallel(ExecutorServiceProvider provider, Input input, Node... inputNodes) throws CompilationException, RunException
-    {
-        return runAs(new ParallelCompiler(provider, true), input, inputNodes);
-    }
-
-    /**
-     * Compiles and runs the provided DAG using the {@link ParallelCompiler} implementation, on virtual threads with at
-     * most one step per available processor.
-     *
-     * @param inputNodes one or several nodes from the DAG
-     * @return the Output result
-     * @throws CompilationException if an error occurred during the compilation phase
-     * @throws RunException if an error occurred during the execution phase
-     * @deprecated use {@link #createParallel(Concurrency, Node...)} with {@link Concurrency.Strategy#PROCESSORS}, then {@link FlowRuntime#run()}
-     */
-    @Deprecated(since = "0.19.0")
-    public static Output runAsParallel(Node... inputNodes) throws CompilationException, RunException
-    {
-        return runAs(new ParallelCompiler(), inputNodes);
-    }
-
-    /**
-     * Compiles and runs the provided DAG using the {@link ParallelCompiler} implementation, on virtual threads with at
-     * most one step per available processor.
-     *
-     * @param input an input container for the DAG at runtime
-     * @param inputNodes one or several nodes from the DAG
-     * @return the Output result
-     * @throws CompilationException if an error occurred during the compilation phase
-     * @throws RunException if an error occurred during the execution phase
-     * @deprecated use {@link #createParallel(Concurrency, Node...)} with {@link Concurrency.Strategy#PROCESSORS}, then {@link FlowRuntime#run(Input)}
-     */
-    @Deprecated(since = "0.19.0")
-    public static Output runAsParallel(Input input, Node... inputNodes) throws CompilationException, RunException
-    {
-        return runAs(new ParallelCompiler(), input, inputNodes);
     }
 
     /**

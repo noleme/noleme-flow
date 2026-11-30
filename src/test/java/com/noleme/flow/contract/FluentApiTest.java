@@ -1,6 +1,9 @@
 package com.noleme.flow.contract;
 
+import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
+import com.noleme.flow.ParallelOptions;
+import com.noleme.flow.PipelineOptions;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
@@ -146,16 +149,17 @@ class FluentApiTest
     }
 
     @Test
-    void testRunAsEntryPoints() throws Exception
+    void testCreateEntryPoints() throws Exception
     {
         var input = Input.of("value", 4);
         var fromInput = Flow.<Integer>from("value").pipe(i -> i * 2).collect();
         Queue<Integer> sunk = new ConcurrentLinkedQueue<>();
-        var sink = Flow.sink(Flow.from(() -> 3), sunk::add);
+        var sink = Flow.from(() -> 3).sink(sunk::add);
 
-        Assertions.assertEquals(8, Flow.runAsPipeline(input, fromInput).get(fromInput));
-        Assertions.assertEquals(8, Flow.runAsParallel(input, fromInput).get(fromInput));
-        Flow.runAsParallel(sink);
+        Assertions.assertEquals(8, Flow.createPipeline(fromInput).run(input).get(fromInput));
+        Assertions.assertEquals(8, Flow.createPipeline(new PipelineOptions(), fromInput).run(input).get(fromInput));
+        Assertions.assertEquals(8, Flow.createParallel(Concurrency.Strategy.PROCESSORS, fromInput).run(input).get(fromInput));
+        Flow.createParallel(ParallelOptions.of(Concurrency.Strategy.HALF_PROCESSORS), sink).run();
         Assertions.assertEquals(List.of(3), new ArrayList<>(sunk));
     }
 

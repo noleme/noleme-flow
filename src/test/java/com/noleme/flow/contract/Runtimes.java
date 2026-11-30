@@ -2,6 +2,7 @@ package com.noleme.flow.contract;
 
 import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
+import com.noleme.flow.ParallelOptions;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.compiler.RunException;
@@ -17,14 +18,12 @@ import java.util.concurrent.Executors;
 /**
  * The runtimes every contract test runs against, as {@code @ParameterizedTest @EnumSource(Runtimes.class)}.
  */
-@SuppressWarnings("deprecation")
 enum Runtimes
 {
     PIPELINE(nodes -> new PipelineCompiler().compile(nodes)),
-    PARALLEL(nodes -> new ParallelCompiler().compile(nodes)),
-    PARALLEL_2(nodes -> new ParallelCompiler(2, true).compile(nodes)),
+    PARALLEL(nodes -> new ParallelCompiler(ParallelOptions.of(Concurrency.Strategy.PROCESSORS)).compile(nodes)),
     /* A pool the runtimes neither create nor shut down, shared by every test */
-    PARALLEL_SHARED_POOL(nodes -> new ParallelCompiler(() -> SharedPool.POOL, false).compile(nodes)),
+    PARALLEL_SHARED_POOL(nodes -> new ParallelCompiler(ParallelOptions.of(Concurrency.Strategy.UNBOUNDED, () -> SharedPool.POOL)).compile(nodes)),
     CREATE_PIPELINE(Flow::createPipeline),
     CREATE_PARALLEL_UNBOUNDED(nodes -> Flow.createParallel(Concurrency.Strategy.UNBOUNDED, nodes)),
     CREATE_PARALLEL_2(nodes -> Flow.createParallel(Concurrency.of(2), nodes)),

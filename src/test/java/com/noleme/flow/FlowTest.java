@@ -27,7 +27,7 @@ public class FlowTest
         var mult = Flow.pipe(add, i -> i * 2);
         var result = mult.collect();
 
-        int value = Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(flow).get(result));
+        int value = Assertions.assertDoesNotThrow(() -> Flow.createPipeline(flow).run().get(result));
         Assertions.assertEquals(8, value);
     }
 
@@ -39,7 +39,7 @@ public class FlowTest
         var mult = Flow.into(add, (Transformer<Integer, Integer>) i -> i * 2);
         var result = mult.collect();
 
-        int pipeValue = Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(pipeFlow).get(result));
+        int pipeValue = Assertions.assertDoesNotThrow(() -> Flow.createPipeline(pipeFlow).run().get(result));
         Assertions.assertEquals(8, pipeValue);
     }
 
@@ -50,7 +50,7 @@ public class FlowTest
         var sinkFlow = Flow.from(() -> 3);
         var sink = Flow.into(sinkFlow, (Loader<Integer>) sinkProbe::addAndGet);
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(sinkFlow));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(sinkFlow).run());
         Assertions.assertEquals(3, sinkProbe.get());
     }
 
@@ -64,7 +64,7 @@ public class FlowTest
         var add = Flow.into(gen, i -> i + 1);
         var sink = Flow.into(add, (Loader<Integer>) sinkProbe::addAndGet);
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(streamFlow));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(streamFlow).run());
         Assertions.assertEquals(6, sinkProbe.get());
     }
 
@@ -78,7 +78,7 @@ public class FlowTest
             }))
             .sink(i -> probeSink.addAndGet(1))
         ;
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfSource));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfSource).run());
         Assertions.assertEquals(0, probeSink.get());
     }
 
@@ -90,7 +90,7 @@ public class FlowTest
             .from(nonFatal(() -> 1))
             .sink(probeSink::addAndGet)
         ;
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfSource));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfSource).run());
         Assertions.assertEquals(1, probeSink.get());
     }
 
@@ -106,7 +106,7 @@ public class FlowTest
             .sink(i -> probeSink.addAndGet(1))
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfSource));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfSource).run());
         Assertions.assertEquals(0, probeSink.get());
         Assertions.assertEquals(1, probeConsumer.get());
     }
@@ -123,7 +123,7 @@ public class FlowTest
             .sink(i -> probeSink.addAndGet(1))
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfPipe));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfPipe).run());
         Assertions.assertEquals(0, probeSink.get());
     }
 
@@ -137,7 +137,7 @@ public class FlowTest
             .sink(probeSink::addAndGet)
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfPipe));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfPipe).run());
         Assertions.assertEquals(1, probeSink.get());
     }
 
@@ -154,7 +154,7 @@ public class FlowTest
             .sink(i -> probeSink.addAndGet(1))
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfPipe));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfPipe).run());
         Assertions.assertEquals(0, probeSink.get());
         Assertions.assertEquals(1, probeConsumer.get());
     }
@@ -172,7 +172,7 @@ public class FlowTest
             .sink(i -> probeSink.addAndGet(1))
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfPipe1));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfPipe1).run());
         Assertions.assertEquals(0, probeSink.get());
     }
 
@@ -187,7 +187,7 @@ public class FlowTest
             .sink(probeSink::addAndGet)
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfPipe1));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfPipe1).run());
         Assertions.assertEquals(2, probeSink.get());
     }
 
@@ -205,7 +205,7 @@ public class FlowTest
             .sink(i -> probeSink.addAndGet(1))
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfPipe1));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfPipe1).run());
         Assertions.assertEquals(0, probeSink.get());
         Assertions.assertEquals(1, probeConsumer.get());
     }
@@ -219,7 +219,7 @@ public class FlowTest
             }))
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfSink));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfSink).run());
     }
 
     @Test
@@ -229,7 +229,7 @@ public class FlowTest
             .sink(nonFatal(i -> {}))
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfSink));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfSink).run());
     }
 
     @Test
@@ -242,7 +242,7 @@ public class FlowTest
             }, e -> probeConsumer.addAndGet(1)))
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(nfSink));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(nfSink).run());
         Assertions.assertEquals(1, probeConsumer.get());
     }
 
@@ -255,7 +255,7 @@ public class FlowTest
             .collect()
         ;
 
-        var output = Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(flow));
+        var output = Assertions.assertDoesNotThrow(() -> Flow.createPipeline(flow).run());
         Assertions.assertEquals(9, output.get(flow));
     }
 
@@ -267,7 +267,7 @@ public class FlowTest
             .sink(Flow.aggregate((Loader<Integer>) probeSink::addAndGet))
         ;
 
-        Assertions.assertDoesNotThrow(() -> Flow.runAsPipeline(flow));
+        Assertions.assertDoesNotThrow(() -> Flow.createPipeline(flow).run());
         Assertions.assertEquals(6, probeSink.get());
     }
 }

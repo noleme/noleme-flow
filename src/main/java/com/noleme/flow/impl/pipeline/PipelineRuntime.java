@@ -42,7 +42,7 @@ public class PipelineRuntime implements FlowRuntime
         }
         catch (StepFailure e) {
             logger.error("Flow node {} has thrown an error: {}", e.slot().step(), e.getCause().getMessage());
-            throw new PipelineRunException(e.getMessage(), e.getCause(), new FailedRunHeap(output));
+            throw new PipelineRunException(e.getMessage(), e.getCause());
         }
         finally {
             output.setEndTime(Instant.now());

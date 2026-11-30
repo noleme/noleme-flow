@@ -94,15 +94,14 @@ class FailureContractTest
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
-    void testOutputTimesAreSetWhenARunFails(Runtimes runtime)
+    void testEachRuntimeThrowsItsOwnRunException(Runtimes runtime)
     {
         var flow = Flow.from(() -> { throw new IllegalStateException("boom"); }).collect();
 
         var error = Assertions.assertThrows(RunException.class, () -> runtime.run(flow));
 
-        var output = error instanceof PipelineRunException ? ((PipelineRunException) error).getHeap().getOutput() : ((ParallelRunException) error).getHeap().getOutput();
-        Assertions.assertNotNull(output.startTime());
-        Assertions.assertNotNull(output.endTime());
+        Class<? extends RunException> expected = runtime.isParallel() ? ParallelRunException.class : PipelineRunException.class;
+        Assertions.assertInstanceOf(expected, error);
     }
 
     @ParameterizedTest(name = "{0}")
