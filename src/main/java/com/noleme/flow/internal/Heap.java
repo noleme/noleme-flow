@@ -83,14 +83,6 @@ public final class Heap
     }
 
     /**
-     * Drops a value whose remaining consumers won't run, such as the steps an interruption blocked.
-     */
-    public void discard(Slot slot)
-    {
-        this.values.remove(slot);
-    }
-
-    /**
      * Keeps a value only for the consumers still to come, such as the accumulators that read a closed item: the
      * others won't run. A value that is already gone stays gone.
      */

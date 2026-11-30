@@ -26,7 +26,8 @@ public final class SerialLoop
 {
     private final CompiledFlow flow;
     private final Map<NodeId, List<NodeId>> dataConsumers = new HashMap<>();
-    private final Set<NodeId> accumulated = new HashSet<>();
+    /* For each step whose items a stream's accumulators read, how many of them do */
+    private final Map<NodeId, Integer> accumulators = new HashMap<>();
 
     public SerialLoop(CompiledFlow flow)
     {
@@ -35,7 +36,7 @@ public final class SerialLoop
             for (NodeId input : step.inputs())
                 this.dataConsumers.computeIfAbsent(input, _ -> new ArrayList<>()).add(step.id());
             if (step instanceof Step.Accumulate(_, _, var input))
-                this.accumulated.add(input);
+                this.accumulators.merge(input, 1, Integer::sum);
         });
     }
 
@@ -52,6 +53,9 @@ public final class SerialLoop
                 case Unit.Segment segment -> this.runSegment(segment, run);
             }
         }
+
+        if (!run.heap.holdsRootValuesOnly())
+            throw new IllegalStateException("Internal error: the run ended with values of stream items left");
     }
 
     private void runSingle(NodeId id, Run run) throws StepFailure
@@ -141,15 +145,14 @@ public final class SerialLoop
         }
 
         /* Values left in the item are inputs of blocked steps: only those its accumulators read are kept */
-        this.discard(new Slot(segment.generator(), scope), run);
+        this.retain(new Slot(segment.generator(), scope), run);
         for (NodeId id : segment.steps())
-            this.discard(new Slot(id, scope), run);
+            this.retain(new Slot(id, scope), run);
     }
 
-    private void discard(Slot slot, Run run)
+    private void retain(Slot slot, Run run)
     {
-        if (!this.accumulated.contains(slot.step()))
-            run.heap.discard(slot);
+        run.heap.retain(slot, this.accumulators.getOrDefault(slot.step(), 0));
     }
 
     /**

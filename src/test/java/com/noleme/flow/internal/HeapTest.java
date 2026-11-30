@@ -111,6 +111,24 @@ class HeapTest
         Assertions.assertEquals(Optional.empty(), heap.generator(GENERATOR, Scope.ROOT));
         heap.keepGenerator(GENERATOR, Scope.ROOT, generator);
         Assertions.assertSame(generator, heap.generator(GENERATOR, Scope.ROOT).orElseThrow());
+        heap.dropGenerator(GENERATOR, Scope.ROOT);
+        Assertions.assertEquals(Optional.empty(), heap.generator(GENERATOR, Scope.ROOT));
+    }
+
+    /* A closed item's value, also read by a step that was blocked: only its accumulator will still read it */
+    @Test
+    void testRetainKeepsAValueForTheConsumersStillToCome()
+    {
+        var heap = new Heap();
+        heap.push(new Slot(STEP, item(0)), "a", 2);
+        heap.push(new Slot(STEP, item(1)), "b", 1);
+
+        heap.retain(new Slot(STEP, item(0)), 1);
+        heap.retain(new Slot(STEP, item(1)), 0);
+        heap.retain(new Slot(STEP, item(2)), 1);
+
+        Assertions.assertEquals(List.of("a"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 3));
+        Assertions.assertEquals(0, heap.size());
     }
 
     private static Scope item(long index)

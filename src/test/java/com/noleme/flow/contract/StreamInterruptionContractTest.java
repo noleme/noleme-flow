@@ -90,4 +90,20 @@ class StreamInterruptionContractTest
 
         Assertions.assertEquals(3, output.get(flow));
     }
+
+    /* A stream step read by an accumulator and by a join that gets blocked: its items are kept for the accumulator only */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAccumulatedStepWithABlockedConsumer(Runtimes runtime) throws RunException, CompilationException
+    {
+        var lost = Flow.from(() -> 1).interruptIf(i -> true);
+        var doubled = Flow.from(() -> List.of(1, 2, 3)).stream(IterableGenerator::new).pipe(i -> i * 2);
+        var all = doubled.accumulate(List::copyOf).collect();
+        var joined = doubled.join(lost, Integer::sum).accumulate(Collection::size).collect();
+
+        var output = runtime.run(all, joined);
+
+        Assertions.assertEquals(List.of(2, 4, 6), output.get(all));
+        Assertions.assertEquals(0, output.get(joined));
+    }
 }
