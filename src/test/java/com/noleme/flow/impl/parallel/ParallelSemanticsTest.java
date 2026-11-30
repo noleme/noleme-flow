@@ -1,7 +1,9 @@
 package com.noleme.flow.impl.parallel;
 
+import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowAssertion;
+import com.noleme.flow.ParallelOptions;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
@@ -14,6 +16,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -157,6 +160,48 @@ class ParallelSemanticsTest
         Flow.runAsParallel(() -> Executors.newFixedThreadPool(2), Input.empty(), flow);
 
         Assertions.assertTrue(assertion.isActivated());
+    }
+
+    @Test
+    void testProvidedExecutorIsUsedAsIsAndNeverShutDown() throws Exception
+    {
+        var pool = Executors.newFixedThreadPool(2, Thread.ofPlatform().name("provided-", 0).factory());
+        var provided = new AtomicInteger();
+        var result = Flow.from(() -> Thread.currentThread().getName()).collect();
+        var runtime = Flow.createParallel(ParallelOptions.of(Concurrency.Strategy.UNBOUNDED, () -> {
+            provided.incrementAndGet();
+            return pool;
+        }), result);
+
+        try {
+            Assertions.assertTrue(runtime.run().get(result).startsWith("provided-"));
+            ((ParallelRuntime) runtime).shutdownThreadPool();
+            Assertions.assertTrue(runtime.run().get(result).startsWith("provided-"));
+
+            Assertions.assertEquals(1, provided.get());
+            Assertions.assertFalse(pool.isShutdown());
+        }
+        finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void testLegacyAutoRefreshShutsTheProvidedExecutorDownAfterEachRun() throws Exception
+    {
+        List<ExecutorService> pools = new ArrayList<>();
+        var result = Flow.from(() -> 1).collect();
+        var runtime = new ParallelCompiler(() -> {
+            var pool = Executors.newFixedThreadPool(2);
+            pools.add(pool);
+            return pool;
+        }, true).compile(result);
+
+        runtime.run();
+        runtime.run();
+
+        Assertions.assertEquals(2, pools.size());
+        Assertions.assertTrue(pools.stream().allMatch(ExecutorService::isShutdown));
     }
 
     private static boolean meet(CountDownLatch latch) throws InterruptedException

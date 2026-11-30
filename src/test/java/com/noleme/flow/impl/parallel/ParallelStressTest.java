@@ -1,0 +1,231 @@
+package com.noleme.flow.impl.parallel;
+
+import com.noleme.flow.Concurrency;
+import com.noleme.flow.Flow;
+import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.compiler.FlowRuntime;
+import com.noleme.flow.io.input.Input;
+import com.noleme.flow.io.output.Output;
+import com.noleme.flow.node.Node;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
+import java.util.stream.IntStream;
+
+/**
+ * Runs flows on real virtual threads, with actors that pause at random to shuffle completion order: the outputs stay
+ * exact, generators stay confined to one call at a time, concurrent runs of one runtime stay apart, and the caps hold.
+ */
+class ParallelStressTest
+{
+    private static final int RUNS = 100;
+
+    @Test
+    void testOutputsAreExactAndGeneratorsConfined() throws Exception
+    {
+        var flow = new Shape();
+        var runtime = Flow.createParallel(Concurrency.Strategy.UNBOUNDED, flow.nodes());
+
+        for (int run = 0; run < RUNS; run++)
+            flow.check(runtime, 40 + run, 1 + run % 5);
+    }
+
+    @Test
+    void testConcurrentRunsOfOneRuntimeAreIndependent() throws Exception
+    {
+        var flow = new Shape();
+        var runtime = Flow.createParallel(Concurrency.Strategy.UNBOUNDED, flow.nodes());
+
+        try (ExecutorService callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> runs = new ArrayList<>();
+            for (int run = 0; run < RUNS; run++)
+            {
+                int count = 20 + run;
+                int factor = 1 + run % 7;
+                runs.add(callers.submit((Callable<Void>) () -> {
+                    flow.check(runtime, count, factor);
+                    return null;
+                }));
+            }
+            for (Future<?> run : runs)
+                run.get();
+        }
+    }
+
+    @Test
+    void testConcurrencyCapHolds() throws Exception
+    {
+        for (int cap : List.of(1, 2, 3))
+        {
+            var gauge = new Gauge();
+            List<Node> nodes = new ArrayList<>();
+            for (int i = 0; i < 16; i++)
+                nodes.add(Flow.from(() -> gauge.during(() -> jitter(1))).collect());
+            nodes.add(Flow.from(() -> 32)
+                .stream(Confined::new).setMaxParallelism(8)
+                .pipe(i -> gauge.during(() -> jitter(i)))
+                .accumulate(Collection::size)
+                .collect()
+            );
+
+            var runtime = Flow.createParallel(Concurrency.of(cap), nodes.toArray(Node[]::new));
+            for (int run = 0; run < 5; run++)
+                runtime.run();
+
+            Assertions.assertTrue(gauge.max() <= cap, "cap " + cap + ", but " + gauge.max() + " actors ran at once");
+        }
+    }
+
+    @Test
+    void testStreamParallelismCapHolds() throws Exception
+    {
+        var gauge = new Gauge();
+        var result = Flow.from(() -> 64)
+            .stream(Confined::new).setMaxParallelism(3)
+            .pipe(i -> gauge.during(() -> jitter(i)))
+            .pipe(i -> gauge.during(() -> jitter(i)))
+            .accumulate(Collection::size)
+            .collect()
+        ;
+        var runtime = Flow.createParallel(Concurrency.Strategy.UNBOUNDED, result);
+
+        for (int run = 0; run < 5; run++)
+            Assertions.assertEquals(64, runtime.run().get(result));
+        Assertions.assertTrue(gauge.max() <= 3, gauge.max() + " items of a stream capped at 3 ran at once");
+    }
+
+    /**
+     * Pauses the calling thread for up to 200µs, half of the time.
+     */
+    private static <T> T jitter(T value)
+    {
+        var random = ThreadLocalRandom.current();
+        if (random.nextBoolean())
+            LockSupport.parkNanos(random.nextLong(200_000));
+        return value;
+    }
+
+    /**
+     * A stream split by interruption, one branch joined to a single value and read by two accumulators, with every
+     * actor jittered. Its outputs follow from its two inputs.
+     */
+    private static final class Shape
+    {
+        private final List<Node> nodes = new ArrayList<>();
+
+        Shape()
+        {
+            var factor = Flow.<Integer>from("factor").pipe(ParallelStressTest::jitter);
+            var items = Flow.<Integer>from("count")
+                .stream(Confined::new).setMaxParallelism(4)
+                .pipe(ParallelStressTest::jitter)
+            ;
+            this.nodes.add(items.interruptIf(i -> i % 2 == 0).accumulate(List::copyOf).collect("odd"));
+            var even = items.interruptIf(i -> i % 2 == 1).join(factor, (i, f) -> jitter(i * f));
+            this.nodes.add(even.accumulate(c -> c.stream().mapToInt(Integer::intValue).sum()).collect("sum"));
+            this.nodes.add(even.accumulate(List::copyOf).collect("even"));
+        }
+
+        Node[] nodes()
+        {
+            return this.nodes.toArray(Node[]::new);
+        }
+
+        void check(FlowRuntime runtime, int count, int factor) throws Exception
+        {
+            Output output = runtime.run(Input.of("count", count).and("factor", factor));
+
+            var odd = IntStream.range(0, count).filter(i -> i % 2 == 1).boxed().toList();
+            var even = IntStream.range(0, count).filter(i -> i % 2 == 0).mapToObj(i -> i * factor).toList();
+            Assertions.assertEquals(odd, output.get("odd"), "count " + count);
+            Assertions.assertEquals(even, output.get("even"), "count " + count + ", factor " + factor);
+            Assertions.assertEquals(even.stream().mapToInt(Integer::intValue).sum(), (int) output.get("sum"));
+        }
+    }
+
+    /**
+     * Generates 0 to {@code count - 1}, and throws an {@link Error}, which fails the run as is, if two of its calls
+     * overlap, or if {@code hasNext()} runs on another thread than the {@code generate()} before it. Its fields are
+     * plain, as in most generators: the runtime has to hand them from one activation to the next safely.
+     */
+    private static final class Confined implements Generator<Integer>
+    {
+        private final int count;
+        private final AtomicReference<Thread> inside = new AtomicReference<>();
+        private Thread generatedOn;
+        private int next;
+
+        Confined(int count)
+        {
+            this.count = count;
+        }
+
+        @Override
+        public boolean hasNext()
+        {
+            return this.enter(() -> {
+                if (this.generatedOn != null && this.generatedOn != Thread.currentThread())
+                    throw new AssertionError("hasNext() ran on " + Thread.currentThread() + ", after generate() on " + this.generatedOn);
+                return this.next < this.count;
+            });
+        }
+
+        @Override
+        public Integer generate()
+        {
+            return this.enter(() -> {
+                this.generatedOn = Thread.currentThread();
+                return jitter(this.next++);
+            });
+        }
+
+        private <T> T enter(Supplier<T> call)
+        {
+            if (!this.inside.compareAndSet(null, Thread.currentThread()))
+                throw new AssertionError("a call to the generator overlaps one on " + this.inside.get());
+            try {
+                return call.get();
+            }
+            finally {
+                this.inside.set(null);
+            }
+        }
+    }
+
+    /**
+     * Counts the callers inside {@link #during}, and remembers the highest count.
+     */
+    private static final class Gauge
+    {
+        private final AtomicInteger current = new AtomicInteger();
+        private final AtomicInteger max = new AtomicInteger();
+
+        <T> T during(Callable<T> action) throws Exception
+        {
+            this.max.accumulateAndGet(this.current.incrementAndGet(), Math::max);
+            try {
+                return action.call();
+            }
+            finally {
+                this.current.decrementAndGet();
+            }
+        }
+
+        int max()
+        {
+            return this.max.get();
+        }
+    }
+}

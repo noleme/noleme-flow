@@ -49,7 +49,8 @@ class SchedulerReplayTest
             Case.of("after-stream", OptionalInt.of(3), afterStream(2, 2)),
             Case.of("lost-join-diamond", OptionalInt.empty(), lostJoin(2, 2), diamond()),
             Case.of("failures-diamond", OptionalInt.empty(), failures(2, 2), diamond()),
-            Case.of("failures", OptionalInt.of(3), failures(3, 2))
+            Case.of("failures", OptionalInt.of(3), failures(3, 2)),
+            Case.of("two-accumulators", OptionalInt.empty(), twoAccumulators(2, 2))
         ))
         {
             var orders = new Exhaustive();
@@ -71,7 +72,8 @@ class SchedulerReplayTest
             {
                 Case all = Case.of(
                     "all", maxConcurrency,
-                    orders(8, parallelism), blocked(6), diamond(), emptyJoin(parallelism), direct(6, parallelism), afterStream(6, parallelism), lostJoin(6, parallelism)
+                    orders(8, parallelism), blocked(6), diamond(), emptyJoin(parallelism), direct(6, parallelism), afterStream(6, parallelism), lostJoin(6, parallelism),
+                    twoAccumulators(6, parallelism)
                 );
                 Case failing = Case.of("failures", maxConcurrency, orders(6, parallelism), failures(6, parallelism));
                 for (Case flow : List.of(all, failing))
@@ -202,6 +204,21 @@ class SchedulerReplayTest
         ;
 
         return new Part(List.of(count), List.of("lost-count"));
+    }
+
+    /**
+     * Two accumulators on the same stream step: each receives every item.
+     */
+    private static Part twoAccumulators(int items, int parallelism)
+    {
+        var doubled = Flow.from(() -> range(items)).name("twice-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("twice-gen")
+            .pipe(i -> i * 2).name("twice-pipe")
+        ;
+        var sum = doubled.accumulate(SchedulerReplayTest::sum).name("twice-sum").collect("twice-sum");
+        var list = doubled.accumulate(List::copyOf).name("twice-list").collect("twice-list");
+
+        return new Part(List.of(sum, list), List.of("twice-sum", "twice-list"));
     }
 
     /**
@@ -341,7 +358,7 @@ class SchedulerReplayTest
         private final Map<NodeId, Long> items = new HashMap<>();
         private final Map<NodeId, Set<Long>> openItems = new HashMap<>();
         private final Set<NodeId> closedStreams = new HashSet<>();
-        private final Set<NodeId> accumulated = new HashSet<>();
+        private final Map<NodeId, Integer> accumulators = new HashMap<>();
         private final Map<NodeId, List<NodeId>> members = new HashMap<>();
         private boolean failed;
         private boolean errorDispatched;
@@ -356,7 +373,7 @@ class SchedulerReplayTest
             for (Step step : flow.flow().steps().values())
             {
                 if (step instanceof Step.Accumulate(_, _, var input))
-                    this.accumulated.add(input);
+                    this.accumulators.merge(input, 1, Integer::sum);
             }
             for (Unit unit : flow.flow().order())
             {
@@ -550,9 +567,9 @@ class SchedulerReplayTest
                 switch (command) {
                     case Command.ItemClosed(var item) -> {
                         Assertions.assertTrue(this.openItems.get(item.generator()).remove(item.index()), "item " + item + " closed twice, or never opened");
-                        this.discard(new Slot(item.generator(), item));
+                        this.retain(new Slot(item.generator(), item));
                         for (NodeId step : this.members.get(item.generator()))
-                            this.discard(new Slot(step, item));
+                            this.retain(new Slot(step, item));
                     }
                     case Command.StreamClosed(var generator, _) -> {
                         Assertions.assertTrue(this.closedStreams.add(generator), "stream " + generator + " closed twice");
@@ -563,10 +580,9 @@ class SchedulerReplayTest
             }
         }
 
-        private void discard(Slot slot)
+        private void retain(Slot slot)
         {
-            if (!this.accumulated.contains(slot.step()))
-                this.heap.discard(slot);
+            this.heap.retain(slot, this.accumulators.getOrDefault(slot.step(), 0));
         }
 
         /**

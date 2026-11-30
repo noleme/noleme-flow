@@ -23,6 +23,10 @@ public class PipelineRunException extends RunException
         this.heap = heap;
     }
 
+    /**
+     * @deprecated the heap is internal to a run; only its output outlives it
+     */
+    @Deprecated(since = "0.19.0")
     public Heap getHeap()
     {
         return heap;
