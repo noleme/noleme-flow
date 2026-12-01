@@ -33,13 +33,13 @@ class ParityContractTest
     {
         var flowA = Flow
             .stream(() -> new IntegerGenerator(1, 500_000_000, i -> i * 3)).setMaxParallelism(2)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .accumulate(Collection::size)
         ;
 
         var flowB = Flow
             .stream(() -> new IntegerGenerator(1, 500_000_000, i -> i * 2)).setMaxParallelism(2)
-            .into(i -> i + 2)
+            .pipe(i -> i + 2)
             .join(flowA, (b, a) -> a * b)
             .accumulate(ls -> ls.stream()
                 .reduce(Integer::sum)
@@ -57,13 +57,13 @@ class ParityContractTest
     {
         var flowA = Flow
             .stream(() -> new LongGenerator(1, 500_000_000L, i -> i * 3)).setMaxParallelism(2)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .accumulate(Collection::size)
         ;
 
         var flowB = Flow
             .stream(() -> new LongGenerator(1, 500_000_000, i -> i * 2)).setMaxParallelism(3)
-            .into(i -> i + 2)
+            .pipe(i -> i + 2)
             .join(flowA, (b, a) -> a * b)
             .accumulate(ls -> ls.stream()
                 .reduce(Long::sum)
@@ -86,8 +86,8 @@ class ParityContractTest
         var flowA = Flow
             .from(() -> List.of(1, 2, 3))
             .stream(IterableGenerator::new)
-            .into(i -> i + 1)
-            .into(i -> {
+            .pipe(i -> i + 1)
+            .pipe(i -> {
                 streamed.set(true);
                 return i;
             })
@@ -96,7 +96,7 @@ class ParityContractTest
         flowB.after(flowA);
 
         var flow = flowA
-            .into(i -> i * 3)
+            .pipe(i -> i * 3)
             .accumulate(ls -> ls.stream().reduce(Integer::sum).orElseThrow())
             .collect()
         ;

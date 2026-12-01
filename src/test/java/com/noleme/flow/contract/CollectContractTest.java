@@ -35,7 +35,7 @@ class CollectContractTest
     void testCollect2(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = FlowDealer.sourceReturns8()
-            .into(i -> i * 3)
+            .pipe(i -> i * 3)
             .join(FlowDealer.sourceReturns9(), (a, b) -> a - b)
             .join(FlowDealer.sourceReturns6(), (a, b) -> a ^ b)
             .join(FlowDealer.sourceReturns8(), (a, b) -> ((float)a / (float)b))
@@ -52,7 +52,7 @@ class CollectContractTest
     void testCollect2Variant(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = FlowDealer.sourceReturns8()
-            .into(i -> i * 3)
+            .pipe(i -> i * 3)
             .join(FlowDealer.sourceReturns9(), (a, b) -> a - b)
             .join(FlowDealer.sourceReturns6(), (a, b) -> a ^ b)
             .join(FlowDealer.sourceReturns8(), (a, b) -> ((float)a / (float)b))
@@ -68,7 +68,7 @@ class CollectContractTest
     void testSample1(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = FlowDealer.sourceReturns8()
-            .into(i -> i * 3)
+            .pipe(i -> i * 3)
             .join(FlowDealer.sourceReturns9(), (a, b) -> a - b)
             .sample("a")
             .join(FlowDealer.sourceReturns6(), (a, b) -> a ^ b)
@@ -87,7 +87,7 @@ class CollectContractTest
     void testSampleError1(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = FlowDealer.sourceReturns8()
-            .into(i -> i * 3)
+            .pipe(i -> i * 3)
             .join(FlowDealer.sourceReturns9(), (a, b) -> a - b)
             .sample("a")
             .join(FlowDealer.sourceReturns6(), (a, b) -> a ^ b)
@@ -103,7 +103,7 @@ class CollectContractTest
     void testSampleError1Variant(Runtimes runtime) throws RunException, CompilationException
     {
         var flow = FlowDealer.sourceReturns8()
-            .into(i -> i * 3)
+            .pipe(i -> i * 3)
             .join(FlowDealer.sourceReturns9(), (a, b) -> a - b)
             .sample("a")
             .join(FlowDealer.sourceReturns6(), (a, b) -> a ^ b)

@@ -22,10 +22,10 @@ class RuntimeContractTest
         var pipeAssertion = new FlowAssertion();
 
         var pipe = Flow.from(() -> "This is my string.")
-            .into((s) -> {
+            .pipe((s) -> {
                 return s.replace(" is ", " is not ");
             })
-            .into((value) -> {
+            .sink((value) -> {
                 Assertions.assertEquals("This is not my string.", value);
                 pipeAssertion.activate();
             });
@@ -41,7 +41,7 @@ class RuntimeContractTest
     {
         var pipeAssertion = new FlowAssertion();
 
-        var pipe = FlowDealer.sourceReturns8().into((value) -> {
+        var pipe = FlowDealer.sourceReturns8().sink((value) -> {
             Assertions.assertEquals(8, value);
             pipeAssertion.activate();
         });
@@ -57,7 +57,7 @@ class RuntimeContractTest
     {
         var pipeAssertion = new FlowAssertion();
 
-        var pipe = FlowDealer.sourceReturns9().into((value) -> {
+        var pipe = FlowDealer.sourceReturns9().sink((value) -> {
             Assertions.assertEquals(9, value);
             pipeAssertion.activate();
         });
@@ -73,7 +73,7 @@ class RuntimeContractTest
     {
         var pipeAssertion = new FlowAssertion();
 
-        var pipe = FlowDealer.sourceReturns6().into((value) -> {
+        var pipe = FlowDealer.sourceReturns6().sink((value) -> {
             Assertions.assertEquals(6, value);
             pipeAssertion.activate();
         });
@@ -91,13 +91,13 @@ class RuntimeContractTest
 
         var pipe = FlowDealer.sourceReturns6();
 
-        var sink1 = pipe.into((value) -> {
+        var sink1 = pipe.sink((value) -> {
             Assertions.assertEquals(6, value);
             pipeAssertion1.activate();
         });
         var sink2 = pipe
-            .into((value) -> value * 3)
-            .into((value) -> {
+            .pipe((value) -> value * 3)
+            .sink((value) -> {
                 Assertions.assertEquals(18, value);
                 pipeAssertion2.activate();
             });
@@ -117,14 +117,14 @@ class RuntimeContractTest
 
         var pipe = FlowDealer.sourceReturns6();
 
-        var sink1 = pipe.into((value) -> {
+        var sink1 = pipe.sink((value) -> {
             Assertions.assertEquals(6, value);
             Assertions.assertTrue(pipeAssertion1.isActivated());
             pipeAssertion2.activate();
         });
         var sink2 = pipe
-            .into((value) -> value * 3)
-            .into((value) -> {
+            .pipe((value) -> value * 3)
+            .sink((value) -> {
                 Assertions.assertEquals(18, value);
                 pipeAssertion1.activate();
             });
@@ -145,7 +145,7 @@ class RuntimeContractTest
         var pipe = FlowDealer.joinSub(
             FlowDealer.sourceReturns8(),
             FlowDealer.sourceReturns9()
-        ).into((value) -> {
+        ).sink((value) -> {
             Assertions.assertEquals(-1, value);
             pipeAssertion.activate();
         });
@@ -167,7 +167,7 @@ class RuntimeContractTest
                 FlowDealer.sourceReturns9()
             ),
             FlowDealer.sourceReturns6()
-        ).into((value) -> {
+        ).sink((value) -> {
             Assertions.assertEquals(66, value);
             pipeAssertion.activate();
         });
@@ -186,12 +186,12 @@ class RuntimeContractTest
         FlowState<Integer> stateC = new FlowState<>();
 
         var flow = Flow.from(() -> 10)
-            .into(i -> i * 2)
+            .pipe(i -> i * 2)
             .driftSink(stateA::setValue)
-            .into(i -> i / 4)
+            .pipe(i -> i / 4)
             .driftSink(stateB::setValue)
-            .into(i -> i * 2)
-            .into(stateC::setValue);
+            .pipe(i -> i * 2)
+            .sink(stateC::setValue);
 
         runtime.run(flow);
 

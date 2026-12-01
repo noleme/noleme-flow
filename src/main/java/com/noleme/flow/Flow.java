@@ -23,7 +23,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -174,137 +173,6 @@ public final class Flow
     public static <O> StreamGenerator<Void, O> stream(Supplier<Generator<O>> generatorSupplier)
     {
         return new StreamGenerator<>(i -> generatorSupplier.get());
-    }
-
-    /** @see #pipe(FlowOut, Transformer) */
-    public static <I, O> Pipe<I, O> into(FlowOut<I> flow, Transformer<I, O> transformer)
-    {
-        return flow.into(transformer);
-    }
-
-    /** @see #sink(FlowOut, Loader) */
-    public static <I> Sink<I> into(FlowOut<I> flow, Loader<I> loader)
-    {
-        return flow.into(loader);
-    }
-
-    /** @see #stream(FlowOut, Function) */
-    public static <I, O> StreamGenerator<I, O> into(FlowOut<I> flow, Function<I, Generator<O>> generatorSupplier)
-    {
-        return flow.stream(generatorSupplier);
-    }
-
-    /** @see #pipe(StreamOut, Transformer) */
-    public static <I, O> StreamPipe<I, O> into(StreamOut<I> flow, Transformer<I, O> transformer)
-    {
-        return flow.into(transformer);
-    }
-
-    /** @see #sink(StreamOut, Loader) */
-    public static <I> StreamSink<I> into(StreamOut<I> flow, Loader<I> loader)
-    {
-        return flow.into(loader);
-    }
-
-    /**
-     * Returns the {@link Pipe} node resulting from the binding of a provided flow to a {@link Transformer}.
-     *
-     * @param flow a flow to which the Transformer will be bound
-     * @param transformer the Transformer to bind
-     * @param <I> the type of the upstream flow
-     * @param <O> the type of the downstream flow
-     * @return the resulting Pipe node
-     */
-    public static <I, O> Pipe<I, O> pipe(FlowOut<I> flow, Transformer<I, O> transformer)
-    {
-        return flow.into(transformer);
-    }
-
-    /**
-     * Returns the {@link Sink} node resulting from the binding of a provided flow to a {@link Loader}.
-     *
-     * @param flow a flow to which the Loader will be bound
-     * @param loader the Loader to bind
-     * @param <I> the type of the upstream flow
-     * @return the resulting Sink node
-     */
-    public static <I> Sink<I> sink(FlowOut<I> flow, Loader<I> loader)
-    {
-        return flow.into(loader);
-    }
-
-    /**
-     * Returns the {@link StreamPipe} node resulting from the binding of a provided stream flow to a {@link Transformer}.
-     *
-     * @param flow a flow to which the Transformer will be bound
-     * @param transformer the Transformer to bind
-     * @param <I> the type of the upstream flow
-     * @param <O> the type of the downstream flow
-     * @return the resulting StreamPipe node
-     */
-    public static <I, O> StreamPipe<I, O> pipe(StreamOut<I> flow, Transformer<I, O> transformer)
-    {
-        return flow.into(transformer);
-    }
-
-    /**
-     * Returns the {@link StreamSink} node resulting from the binding of a provided stream flow to a {@link Loader}.
-     *
-     * @param flow a flow to which the Loader will be bound
-     * @param loader the Loader to bind
-     * @param <I> the type of the upstream flow
-     * @return the resulting StreamSink node
-     */
-    public static <I> StreamSink<I> sink(StreamOut<I> flow, Loader<I> loader)
-    {
-        return flow.into(loader);
-    }
-
-    /**
-     * Returns a {@link Join} node resulting from the joining of two flows using a provided {@link BiTransformer}.
-     *
-     * @param input1 a FlowOut node of an incoming flow A
-     * @param input2 a FlowOut node of an incoming flow B
-     * @param transformer a BiTransformer describing how to perform the join
-     * @param <I1> the type of incoming flow A
-     * @param <I2> the type of incoming flow B
-     * @param <O> the type resulting from the merging of flow A and B
-     * @return the resulting Join node
-     */
-    public static <I1, I2, O> Join<I1, I2, O> join(FlowOut<I1> input1, FlowOut<I2> input2, BiTransformer<I1, I2, O> transformer)
-    {
-        return input1.join(input2, transformer);
-    }
-
-    /**
-     * Returns a {@link StreamGenerator} node resulting from the binding of a standard flow to a stream {@link Generator} provider function.
-     * If the node is activated during a flow run, the supplier will be called once to initiate a {@link Generator}, and the generator will be responsible for providing stream inputs.
-     *
-     * @param flow a flow from which to initiate the stream
-     * @param generatorSupplier the Generator provider
-     * @param <I> the type of the upstream flow
-     * @param <O> the type of downstream stream flow
-     * @return the resulting StreamGenerator node
-     */
-    public static <I, O> StreamGenerator<I, O> stream(FlowOut<I> flow, Function<I, Generator<O>> generatorSupplier)
-    {
-        return flow.stream(generatorSupplier);
-    }
-
-    /**
-     * Returns a {@link StreamJoin} node resulting from the joining of a stream flow and a non-stream flow using a provided {@link BiTransformer}.
-     *
-     * @param input1 a StreamOut node of an incoming stream flow A
-     * @param input2 a FlowOut node of an incoming flow B
-     * @param transformer a BiTransformer describing how to perform the join
-     * @param <I1> the type of incoming flow A
-     * @param <I2> the type of incoming flow B
-     * @param <O> the type resulting from the merging of flow A and B
-     * @return the resulting StreamJoin node
-     */
-    public static <I1, I2, O> StreamJoin<I1, I2, O> join(StreamOut<I1> input1, FlowOut<I2> input2, BiTransformer<I1, I2, O> transformer)
-    {
-        return input1.join(input2, transformer);
     }
 
     /**
@@ -464,23 +332,6 @@ public final class Flow
             for (I1 input : collection)
                 output.add(transformer.transform(input, joined));
             return output;
-        };
-    }
-
-    /**
-     * An adapter function for leveraging a given Loader over a collection of its inputs.
-     * It essentially produces a {@link Loader} that will iterate over the input collection and delegate each item to the provided Loader implementation.
-     *
-     * @param loader A loader instance to be wrapped
-     * @param <C> the type of the upstream flow collection
-     * @param <I> the type of the upstream flow collection items
-     * @return the resulting wrapper Loader node
-     */
-    public static <I, C extends Collection<I>> Loader<C> aggregate(Loader<I> loader)
-    {
-        return collection -> {
-            for (I input : collection)
-                loader.load(input);
         };
     }
 

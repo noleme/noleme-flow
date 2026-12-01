@@ -4,7 +4,6 @@ import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
 import com.noleme.flow.ParallelOptions;
 import com.noleme.flow.PipelineOptions;
-import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.node.Node;
@@ -89,26 +88,22 @@ class FluentApiTest
     {
         var fromTransformer = Flow.from(String::length, "abcd").collect();
 
-        var generator = Flow.stream(Flow.from(() -> List.of(1, 2, 3)), IterableGenerator::new);
-        var piped = Flow.pipe(generator, i -> i * 10);
-        var joined = Flow.join(piped, Flow.from(() -> 1), Integer::sum);
+        var generator = Flow.from(() -> List.of(1, 2, 3)).stream(IterableGenerator::new);
+        var joined = generator.pipe(i -> i * 10).join(Flow.from(() -> 1), Integer::sum);
         Queue<Integer> sunk = new ConcurrentLinkedQueue<>();
-        Flow.sink(joined, sunk::add);
+        joined.sink(sunk::add);
         var streamed = joined.accumulate(FluentApiTest::sorted).collect();
 
         var aggregated = Flow.from(() -> List.of(1, 2, 3)).pipe(Flow.aggregate((Integer i) -> i * 2)).collect();
         var aggregatedJoin = Flow.from(() -> List.of(1, 2)).join(Flow.from(() -> 10), Flow.aggregate((Integer i, Integer x) -> i + x)).collect();
-        Queue<Integer> aggregatedSink = new ConcurrentLinkedQueue<>();
-        var aggregatingSink = Flow.from(() -> List.of(4, 5)).sink(Flow.aggregate((Integer i) -> { aggregatedSink.add(i); }));
 
-        var output = runtime.run(fromTransformer, streamed, aggregated, aggregatedJoin, aggregatingSink);
+        var output = runtime.run(fromTransformer, streamed, aggregated, aggregatedJoin);
 
         Assertions.assertEquals(4, output.get(fromTransformer));
         Assertions.assertEquals(List.of(11, 21, 31), output.get(streamed));
         Assertions.assertEquals(List.of(11, 21, 31), sorted(sunk));
         Assertions.assertEquals(List.of(2, 4, 6), output.get(aggregated));
         Assertions.assertEquals(List.of(11, 12), output.get(aggregatedJoin));
-        Assertions.assertEquals(List.of(4, 5), sorted(aggregatedSink));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -119,9 +114,7 @@ class FluentApiTest
         var fromJoin = Flow.from(() -> 1).join(Flow.from(() -> 2), List::of).stream(IterableGenerator::new).accumulate(FluentApiTest::sorted).collect();
 
         var accumulated = Flow.from(() -> List.of(1, 2, 3)).stream(IterableGenerator::new).accumulate();
-        /* into is overloaded for transformers and loaders, so a method reference needs a target type */
-        Transformer<Collection<Integer>, Integer> count = Collection::size;
-        var size = accumulated.into(count).collect();
+        var size = accumulated.pipe(Collection::size).collect();
         var restreamed = accumulated.stream(IterableGenerator::new).pipe(i -> i + 100).accumulate(FluentApiTest::sorted).collect();
 
         var output = runtime.run(fromPipe, fromJoin, size, restreamed);

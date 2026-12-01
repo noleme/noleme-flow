@@ -22,21 +22,21 @@ import java.util.function.Predicate;
 public interface CurrentOut<O> extends Node
 {
     /**
-     * Binds the current node into a {@link Transformer}, resulting in a new {@link CurrentOut} node.
+     * Binds the current node to a {@link Transformer}, resulting in a new {@link CurrentOut} node.
      *
      * @param transformer a Transformer actor
      * @param <NO> Output type of the pipe node
      * @return the resulting Pipe node
      */
-    <NO> CurrentOut<NO> into(Transformer<O, NO> transformer);
+    <NO> CurrentOut<NO> pipe(Transformer<O, NO> transformer);
 
     /**
-     * Binds the current node into a {@link Loader}, resulting in a new {@link CurrentOut} node.
+     * Binds the current node to a {@link Loader}, resulting in a new {@link CurrentIn} node.
      *
      * @param loader a Loader actor
      * @return the resulting Sink node
      */
-    CurrentIn<O> into(Loader<O> loader);
+    CurrentIn<O> sink(Loader<O> loader);
 
     /**
      * Binds the current node into an {@link Interruption}.
@@ -46,7 +46,7 @@ public interface CurrentOut<O> extends Node
      */
     default CurrentOut<O> interrupt()
     {
-        return this.into(new Interruption<>());
+        return this.pipe(new Interruption<>());
     }
 
     /**
@@ -58,16 +58,7 @@ public interface CurrentOut<O> extends Node
      */
     default CurrentOut<O> interruptIf(Predicate<O> predicate)
     {
-        return this.into(new Interruption<>(predicate));
-    }
-
-    /**
-     * Synonymous with into(Transformer), has the advantage of not allowing ambiguous lambdas.
-     * @see #into(Transformer)
-     */
-    default <NO> CurrentOut<NO> pipe(Transformer<O, NO> transformer)
-    {
-        return this.into(transformer);
+        return this.pipe(new Interruption<>(predicate));
     }
 
     /**
@@ -99,15 +90,6 @@ public interface CurrentOut<O> extends Node
             return flow;
 
         throw new RuntimeException("Current non-specific flow is not of FlowOut type, observed type is "+this.getClass().getName());
-    }
-
-    /**
-     * Synonymous with into(Loader), has the advantage of not allowing ambiguous lambdas.
-     * @see #into(Loader)
-     */
-    default CurrentIn<O> sink(Loader<O> loader)
-    {
-        return this.into(loader);
     }
 
     /**

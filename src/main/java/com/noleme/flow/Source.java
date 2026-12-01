@@ -35,7 +35,7 @@ public class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut<O>
     }
 
     @Override
-    public <N> Pipe<O, N> into(Transformer<O, N> transformer)
+    public <N> Pipe<O, N> pipe(Transformer<O, N> transformer)
     {
         var pipe = new Pipe<>(transformer);
         this.bind(pipe);
@@ -43,7 +43,7 @@ public class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut<O>
     }
 
     @Override
-    public Sink<O> into(Loader<O> loader)
+    public Sink<O> sink(Loader<O> loader)
     {
         var sink = new Sink<>(loader);
         this.bind(sink);
@@ -71,7 +71,7 @@ public class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut<O>
      */
     public Source<O> driftSink(Loader<O> loader)
     {
-        this.into(loader);
+        this.sink(loader);
         return this;
     }
 
@@ -97,13 +97,13 @@ public class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut<O>
     @Override
     public Pipe<O, O> interrupt()
     {
-        return this.into(new Interruption<>());
+        return this.pipe(new Interruption<>());
     }
 
     @Override
     public Pipe<O, O> interruptIf(Predicate<O> predicate)
     {
-        return this.into(new Interruption<>(predicate));
+        return this.pipe(new Interruption<>(predicate));
     }
 
     /**

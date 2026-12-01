@@ -26,7 +26,7 @@ public class StreamAccumulator<I, O> extends SimpleNode<Accumulator<I, O>> imple
     }
 
     @Override
-    public <NO> Pipe<O, NO> into(Transformer<O, NO> transformer)
+    public <NO> Pipe<O, NO> pipe(Transformer<O, NO> transformer)
     {
         var pipe = new Pipe<>(transformer);
         this.bind(pipe);
@@ -34,7 +34,7 @@ public class StreamAccumulator<I, O> extends SimpleNode<Accumulator<I, O>> imple
     }
 
     @Override
-    public Sink<O> into(Loader<O> loader)
+    public Sink<O> sink(Loader<O> loader)
     {
         var sink = new Sink<>(loader);
         this.bind(sink);
@@ -62,7 +62,7 @@ public class StreamAccumulator<I, O> extends SimpleNode<Accumulator<I, O>> imple
      */
     public StreamAccumulator<I, O> driftSink(Loader<O> loader)
     {
-        this.into(loader);
+        this.sink(loader);
         return this;
     }
 
