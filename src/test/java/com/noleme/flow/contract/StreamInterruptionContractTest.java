@@ -26,7 +26,7 @@ class StreamInterruptionContractTest
         var flow = Flow
             .from(() -> List.of(1, 2, 3, 4, 5))
             .stream(IterableGenerator::new)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .interrupt()
             .sink(i -> assertion.activate())
         ;
@@ -45,7 +45,7 @@ class StreamInterruptionContractTest
         var flow = Flow
             .from(() -> List.of(1, 2, 3, 4, 5))
             .stream(IterableGenerator::new)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .interruptIf(i -> i <= 3)
             .sink(i -> assertion.activate())
         ;
@@ -62,7 +62,7 @@ class StreamInterruptionContractTest
         var flow = Flow
             .from(() -> List.of(1, 2, 3, 4, 5))
             .stream(IterableGenerator::new)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .interruptIf(i -> i <= 3)
             .accumulate(Collection::size)
             .collect()
@@ -81,7 +81,7 @@ class StreamInterruptionContractTest
             .from(() -> List.of(1, 2, 3, 4, 5))
             .stream(IterableGenerator::new)
             .interruptIf(i -> i < 3)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .accumulate(Collection::size)
             .collect()
         ;

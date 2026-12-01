@@ -28,7 +28,7 @@ class StreamScenarioContractTest
         var flow = Flow
             .from(() -> List.of(1, 2, 3, 4, 5))
             .stream(IterableGenerator::new)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .sink(i -> assertion.activate())
         ;
 
@@ -47,7 +47,7 @@ class StreamScenarioContractTest
         var flow = Flow
             .from(() -> List.of(1))
             .stream(IterableGenerator::new)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .sink(i -> {
                 Assertions.assertEquals(2, i);
                 assertion.activate();
@@ -69,7 +69,7 @@ class StreamScenarioContractTest
         var flow = Flow
             .from(() -> List.of(1, 2, 3, 4, 5))
             .stream(IterableGenerator::new)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .accumulate(ls -> ls.stream()
                 .reduce(Integer::sum)
                 .orElseThrow(() -> new AccumulationException("Could not sum stream data."))
@@ -91,13 +91,13 @@ class StreamScenarioContractTest
     {
         var flowA = Flow
             .from(() -> 3).name("source_a")
-            .into(i -> i + 2).name("flow_a")
+            .pipe(i -> i + 2).name("flow_a")
         ;
 
         var flow = Flow
             .from(() -> List.of(1, 2, 3, 4, 5)).name("source_b")
             .stream(IterableGenerator::new)
-            .into(i -> i + 1).name("flow_b")
+            .pipe(i -> i + 1).name("flow_b")
             .join(flowA, (current, a) -> current * a)
             .accumulate(ls -> ls.stream()
                 .reduce(Integer::sum)
@@ -117,13 +117,13 @@ class StreamScenarioContractTest
     {
         var flowA = Flow
             .from(() -> 3)
-            .into(i -> i + 2)
+            .pipe(i -> i + 2)
         ;
 
         var flow = Flow
             .from(() -> List.of(1, 2, 3, 4, 5))
             .stream(IterableGenerator::new)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .join(flowA, (current, a) -> current * a)
             .accumulate(ls -> ls.stream()
                 .reduce(Integer::sum)
@@ -143,20 +143,20 @@ class StreamScenarioContractTest
     {
         var flowA = Flow
             .from(() -> 3)
-            .into(i -> i + 2)
+            .pipe(i -> i + 2)
         ;
 
         var flowB = Flow
             .from(() -> 2)
-            .into(i -> i * 3)
+            .pipe(i -> i * 3)
         ;
 
         var flow = Flow
             .from(() -> List.of(1, 2, 3, 4, 5))
             .stream(IterableGenerator::new)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .join(flowA, (current, a) -> current * a)
-            .into(i -> i - 1)
+            .pipe(i -> i - 1)
             .accumulate(ls -> ls.stream()
                 .reduce(Integer::sum)
                 .orElseThrow(() -> new AccumulationException("Could not sum stream data."))
@@ -177,7 +177,7 @@ class StreamScenarioContractTest
         /* We generate integers starting from 1 and multiplying the output by 3 until we reach 100M */
         var flow = Flow
             .stream(() -> new IntegerGenerator(1, 100_000_000, i -> i * 3))
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .accumulate(Collection::size)
             .collect()
         ;
@@ -193,13 +193,13 @@ class StreamScenarioContractTest
     {
         var flowA = Flow
             .stream(() -> new IntegerGenerator(1, 500_000_000, i -> i * 3))
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .accumulate(Collection::size)
         ;
 
         var flowB = Flow
             .stream(() -> new IntegerGenerator(1, 500_000_000, i -> i * 2))
-            .into(i -> i + 2)
+            .pipe(i -> i + 2)
             .accumulate(Collection::size)
         ;
 
@@ -218,13 +218,13 @@ class StreamScenarioContractTest
     {
         var flowA = Flow
             .stream(() -> new IntegerGenerator(1, 500_000_000, i -> i * 3))
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .accumulate(Collection::size)
         ;
 
         var flowB = Flow
             .stream(() -> new IntegerGenerator(1, 500_000_000, i -> i * 2)).setMaxParallelism(2)
-            .into(i -> i + 2)
+            .pipe(i -> i + 2)
             .accumulate(Collection::size)
         ;
 
@@ -245,14 +245,14 @@ class StreamScenarioContractTest
 
         var flowA = Flow
             .from(() -> 3)
-            .into(i -> i * 4)
+            .pipe(i -> i * 4)
             .driftSink(i -> assertion.activate())
         ;
 
         var flowB = Flow
             .from(() -> List.of(6, 7, 8, 9))
             .stream(IterableGenerator::new)
-            .into(i -> i + 2)
+            .pipe(i -> i + 2)
             .driftSink(i -> assertion.activate())
             .accumulate(Collection::size)
             .collect()
@@ -275,14 +275,14 @@ class StreamScenarioContractTest
 
         var flowA = Flow
             .from(() -> 3)
-            .into(i -> i * 4)
+            .pipe(i -> i * 4)
             .driftSink(i -> assertion.activate())
         ;
 
         var flowB = Flow
             .from(() -> List.of(6, 7, 8, 9))
             .stream(IterableGenerator::new)
-            .into(i -> i + 2)
+            .pipe(i -> i + 2)
             .driftSink(i -> assertion.activate())
             .accumulate(Collection::size)
             .collect()
@@ -306,7 +306,7 @@ class StreamScenarioContractTest
         var flowA = Flow
             .from(() -> List.of(1, 2, 3, 4, 5))
             .stream(IterableGenerator::new)
-            .into(i -> i + 1)
+            .pipe(i -> i + 1)
             .driftSink(i -> assertion.activate())
             .accumulate(ls -> ls.stream()
                 .reduce(Integer::sum)
@@ -317,7 +317,7 @@ class StreamScenarioContractTest
         var flowB = Flow
             .from(() -> List.of(6, 7, 8, 9))
             .stream(IterableGenerator::new)
-            .into(i -> i + 2)
+            .pipe(i -> i + 2)
             .driftSink(i -> assertion.activate())
             .accumulate(ls -> ls.stream()
                 .reduce(Integer::sum)

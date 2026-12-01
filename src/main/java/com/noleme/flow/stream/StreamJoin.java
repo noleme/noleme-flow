@@ -41,7 +41,7 @@ public class StreamJoin<I1, I2, O> extends BiNode implements StreamOut<O>, Strea
 
 
     @Override
-    public <NO> StreamPipe<O, NO> into(Transformer<O, NO> transformer)
+    public <NO> StreamPipe<O, NO> pipe(Transformer<O, NO> transformer)
     {
         var pipe = new StreamPipe<>(transformer);
         this.bind(pipe);
@@ -49,7 +49,7 @@ public class StreamJoin<I1, I2, O> extends BiNode implements StreamOut<O>, Strea
     }
 
     @Override
-    public StreamSink<O> into(Loader<O> loader)
+    public StreamSink<O> sink(Loader<O> loader)
     {
         var sink = new StreamSink<>(loader);
         this.bind(sink);
@@ -77,20 +77,20 @@ public class StreamJoin<I1, I2, O> extends BiNode implements StreamOut<O>, Strea
      */
     public StreamJoin<I1, I2, O> driftSink(Loader<O> loader)
     {
-        this.into(loader);
+        this.sink(loader);
         return this;
     }
 
     @Override
     public StreamPipe<O, O> interrupt()
     {
-        return this.into(new Interruption<>());
+        return this.pipe(new Interruption<>());
     }
 
     @Override
     public StreamPipe<O, O> interruptIf(Predicate<O> predicate)
     {
-        return this.into(new Interruption<>(predicate));
+        return this.pipe(new Interruption<>(predicate));
     }
 
     /**

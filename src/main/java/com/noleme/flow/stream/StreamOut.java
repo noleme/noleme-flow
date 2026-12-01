@@ -16,39 +16,21 @@ import java.util.Collection;
 public interface StreamOut<O> extends CurrentOut<O>
 {
     /**
-     * Binds the current node into a Transformer, resulting in a new StreamPipe node.
+     * Binds the current node to a Transformer, resulting in a new StreamPipe node.
      *
      * @param transformer a Transformer actor
      * @param <NO> Output type of the pipe node
      * @return the resulting StreamPipe node
      */
-    <NO> StreamPipe<O, NO> into(Transformer<O, NO> transformer);
+    <NO> StreamPipe<O, NO> pipe(Transformer<O, NO> transformer);
 
     /**
-     * Binds the current node into a Loader, resulting in a new StreamSink node.
+     * Binds the current node to a Loader, resulting in a new StreamSink node.
      *
      * @param loader a Loader actor
      * @return the resulting StreamSink node
      */
-    StreamSink<O> into(Loader<O> loader);
-
-    /**
-     * Synonymous with into(Transformer), has the advantage of not allowing ambiguous lambdas.
-     * @see #into(Transformer)
-     */
-    default <NO> StreamPipe<O, NO> pipe(Transformer<O, NO> transformer)
-    {
-        return this.into(transformer);
-    }
-
-    /**
-     * Synonymous with into(Loader), has the advantage of not allowing ambiguous lambdas.
-     * @see #into(Loader)
-     */
-    default StreamSink<O> sink(Loader<O> loader)
-    {
-        return this.into(loader);
-    }
+    StreamSink<O> sink(Loader<O> loader);
 
     /**
      * Joins the current stream node with another non-stream flow using a bi-transformer join function.
