@@ -24,6 +24,20 @@ public record NodeId(String uid, Optional<String> name)
         return new NodeId(node.getUid(), Optional.ofNullable(node.getName()));
     }
 
+    /* Written out: ids key the runtimes' maps, and the generated equals and hashCode, through the Optional, dominated their lookups in profiles */
+    @Override
+    public boolean equals(Object o)
+    {
+        return this == o || (o instanceof NodeId(var uid, var name) && this.uid.equals(uid) && this.name.equals(name));
+    }
+
+    /* The uid identifies the node on its own */
+    @Override
+    public int hashCode()
+    {
+        return this.uid.hashCode();
+    }
+
     @Override
     public String toString()
     {
