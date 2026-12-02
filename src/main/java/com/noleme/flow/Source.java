@@ -64,6 +64,12 @@ public class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut<O>
         return pipe;
     }
 
+    @Override
+    public Pipe<O, O> waitFor(Node... others)
+    {
+        return waitingFor(this.pipe(value -> value), others);
+    }
+
     /**
      *
      * @param loader

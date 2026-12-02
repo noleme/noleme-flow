@@ -46,7 +46,7 @@ class SchedulerReplayTest
             Case.of("orders", OptionalInt.of(2), orders(2, 2)),
             Case.of("blocked-diamond", OptionalInt.empty(), blocked(2), diamond()),
             Case.of("empty-direct", OptionalInt.empty(), emptyJoin(2), direct(2, 2)),
-            Case.of("after-stream", OptionalInt.of(3), afterStream(2, 2)),
+            Case.of("waiting-stream", OptionalInt.of(3), waitingStream(2, 2)),
             Case.of("lost-join-diamond", OptionalInt.empty(), lostJoin(2, 2), diamond()),
             Case.of("failures-diamond", OptionalInt.empty(), failures(2, 2), diamond()),
             Case.of("failures", OptionalInt.of(3), failures(3, 2)),
@@ -72,7 +72,7 @@ class SchedulerReplayTest
             {
                 Case all = Case.of(
                     "all", maxConcurrency,
-                    orders(8, parallelism), blocked(6), diamond(), emptyJoin(parallelism), direct(6, parallelism), afterStream(6, parallelism), lostJoin(6, parallelism),
+                    orders(8, parallelism), blocked(6), diamond(), emptyJoin(parallelism), direct(6, parallelism), waitingStream(6, parallelism), lostJoin(6, parallelism),
                     twoAccumulators(6, parallelism)
                 );
                 Case failing = Case.of("failures", maxConcurrency, orders(6, parallelism), failures(6, parallelism));
@@ -95,7 +95,7 @@ class SchedulerReplayTest
 
     /**
      * A split by interruption with a single-value join, after a generator that interrupts mid-stream and at the end of
-     * its input, and a step after() a step of the stream.
+     * its input, and a step that waits for the stream's rejects, a sink.
      */
     private static Part orders(int items, int parallelism)
     {
@@ -110,23 +110,22 @@ class SchedulerReplayTest
             .accumulate(SchedulerReplayTest::sum).name("sales")
             .collect("sales")
         ;
-        var audit = Flow.from(() -> "audited").name("audit");
-        audit.after(clean);
+        var audit = Flow.from(() -> "audited").name("audit").waitFor(rejects).name("audit-wait");
 
         return new Part(List.of(rejects, sales, audit.collect("audit")), List.of("rejects", "sales", "audit"));
     }
 
     /**
-     * A stream whose generator's input is interrupted, and a step after() a step that interruption blocks.
+     * A stream whose generator's input is interrupted, and a step that waits for a step that interruption blocks: it is
+     * blocked too.
      */
     private static Part blocked(int items)
     {
         var cut = Flow.from(() -> range(items)).name("blocked-source").interruptIf(_ -> true).name("cut");
         var count = cut.stream(IterableGenerator::new).name("blocked-gen").pipe(i -> i).name("blocked-pipe").accumulate(Collection::size).name("blocked-count").collect("blocked-count");
-        var afterBlocked = Flow.from(() -> "ran").name("after-blocked");
-        afterBlocked.after(cut.pipe(List::size).name("cut-size"));
+        var waitsForBlocked = Flow.from(() -> "ran").name("waits-for-blocked-source").waitFor(cut.pipe(List::size).name("cut-size")).name("waits-for-blocked");
 
-        return new Part(List.of(count, afterBlocked.collect("after-blocked")), List.of("blocked-count", "after-blocked"));
+        return new Part(List.of(count, waitsForBlocked.collect("waits-for-blocked")), List.of("blocked-count", "waits-for-blocked"));
     }
 
     /**
@@ -170,9 +169,9 @@ class SchedulerReplayTest
     }
 
     /**
-     * A stream step after() another stream's step: each of its items waits for that whole stream.
+     * A stream whose items wait for another stream's accumulated value: each of its items waits for that whole stream.
      */
-    private static Part afterStream(int items, int parallelism)
+    private static Part waitingStream(int items, int parallelism)
     {
         var first = Flow.from(() -> range(items)).name("first-source")
             .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("first-gen")
@@ -181,9 +180,9 @@ class SchedulerReplayTest
         var firstSum = first.accumulate(SchedulerReplayTest::sum).name("first-sum").collect("first-sum");
         var second = Flow.from(() -> range(items)).name("second-source")
             .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("second-gen")
+            .waitFor(firstSum).name("second-wait")
             .pipe(i -> i + 1).name("second-pipe")
         ;
-        second.after(first);
         var secondList = second.accumulate(List::copyOf).name("second-list").collect("second-list");
 
         return new Part(List.of(firstSum, secondList), List.of("first-sum", "second-list"));
@@ -434,8 +433,8 @@ class SchedulerReplayTest
             for (Requirement requirement : this.requirements(slot))
             {
                 switch (requirement) {
-                    case Requirement.SameScope(var step, var data) -> this.assertMet(new Slot(step, isActivation(slot) ? ((Scope.Item) slot.scope()).parent() : slot.scope()), data);
-                    case Requirement.Enclosing(var step, var data) -> this.assertMet(new Slot(step, Scope.ROOT), data);
+                    case Requirement.SameScope(var step) -> this.assertMet(new Slot(step, isActivation(slot) ? ((Scope.Item) slot.scope()).parent() : slot.scope()));
+                    case Requirement.Enclosing(var step) -> this.assertMet(new Slot(step, Scope.ROOT));
                     case Requirement.StreamClosed(_, var generator) -> Assertions.assertTrue(this.closedStreams.contains(generator), "dispatched before " + generator + " closed");
                 }
             }
@@ -449,12 +448,11 @@ class SchedulerReplayTest
                 Assertions.assertEquals(this.items.getOrDefault(this.flow.flow().generatorOf(input).orElseThrow(), 0L), dispatch.items());
         }
 
-        private void assertMet(Slot required, boolean data)
+        private void assertMet(Slot required)
         {
             var ending = Optional.ofNullable(this.applied.get(required)).or(() -> this.scheduler.ending(required));
             Assertions.assertTrue(ending.isPresent(), "dispatched before " + required + " ended");
-            if (data)
-                Assertions.assertEquals(Ending.COMPLETED, ending.get(), "dispatched without the value of " + required);
+            Assertions.assertEquals(Ending.COMPLETED, ending.get(), "dispatched before " + required + " completed");
         }
 
         /**

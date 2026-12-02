@@ -9,8 +9,8 @@ import java.util.Optional;
  *
  * @param steps every step, by id
  * @param order the steps in an order that respects every requirement, each stream segment as one unit
- * @param requirements for each step, what it waits for: its inputs and the steps it was declared {@code after()}, each
- *                     classified by the scope it reaches
+ * @param requirements for each step, what it waits for: its inputs and the steps it waits for through
+ *                     {@code waitFor(…)}, each classified by the scope it reaches
  * @param dependents for each step, the steps that wait for it
  * @param generators for each step that runs once per stream item, its generator; a generator maps to itself
  * @param consumers for each step, how many steps take its value as an input

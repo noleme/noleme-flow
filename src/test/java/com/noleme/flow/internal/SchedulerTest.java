@@ -272,52 +272,53 @@ class SchedulerTest
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
 
-    /* C2: a join whose inputs are both interrupted, or blocked, is blocked once, and after() it still runs */
+    /* C2: a join whose inputs are both interrupted, or blocked, is blocked once, and so is a step that waits for it */
     @Test
     void testBlockedThroughTwoInputs() throws Exception
     {
         var top = Flow.from(() -> 1).name("top");
         var join = top.pipe(i -> i + 1).name("left").join(top.pipe(i -> i * 2).name("right"), Integer::sum).name("join");
         var both = Flow.from(() -> 1).name("x").join(Flow.from(() -> 2).name("y"), Integer::sum).name("both");
-        var audit = Flow.from(() -> 0).name("audit");
-        audit.after(join);
+        var audit = Flow.from(() -> 0).name("audit").waitFor(join).name("audit-wait");
         var script = new Script(OptionalInt.empty(), join, both, audit);
 
-        Assertions.assertEquals(Set.of(script.root("top"), script.root("x"), script.root("y")), script.poll());
+        Assertions.assertEquals(Set.of(script.root("top"), script.root("x"), script.root("y"), script.root("audit")), script.poll());
+        script.complete(script.root("audit"));
         script.interrupt(script.root("top"));
         Assertions.assertEquals(Optional.of(Ending.BLOCKED), script.scheduler.ending(script.root("join")));
+        Assertions.assertEquals(Optional.of(Ending.BLOCKED), script.scheduler.ending(script.root("audit-wait")));
         script.interrupt(script.root("x"));
         script.interrupt(script.root("y"));
         Assertions.assertEquals(Optional.of(Ending.BLOCKED), script.scheduler.ending(script.root("both")));
 
-        script.complete(script.poll(script.root("audit")));
+        Assertions.assertEquals(Set.of(), script.poll());
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
 
-    /* M1: a step after() a stream step from outside its stream waits for that stream to close */
+    /* M1: a step that waits for a stream's accumulator, outside of a stream or in another stream's items, runs once it completed */
     @Test
-    void testAfterAStreamStepFromOutsideItsStream() throws Exception
+    void testWaitingForAnAccumulator() throws Exception
     {
         var first = Flow.from(() -> List.of(1)).name("source-1").stream(IterableGenerator::new).name("gen-1").pipe(i -> i).name("pipe-1");
-        var second = Flow.from(() -> List.of(2)).name("source-2").stream(IterableGenerator::new).name("gen-2").pipe(i -> i).name("pipe-2");
-        second.after(first);
         var acc = first.accumulate(List::copyOf).name("acc-1");
-        var audit = Flow.from(() -> 0).name("audit");
-        audit.after(first);
+        var second = Flow.from(() -> List.of(2)).name("source-2").stream(IterableGenerator::new).name("gen-2").waitFor(acc).name("pipe-2");
+        var audit = Flow.from(() -> 0).name("audit").waitFor(acc).name("audit-wait");
         var acc2 = second.accumulate(List::copyOf).name("acc-2");
-        acc2.after(first);
         var script = new Script(OptionalInt.empty(), acc, audit, acc2);
 
-        Assertions.assertEquals(Set.of(script.root("source-1"), script.root("source-2")), script.poll());
+        Assertions.assertEquals(Set.of(script.root("source-1"), script.root("source-2"), script.root("audit")), script.poll());
         script.complete(script.root("source-1"));
         script.complete(script.root("source-2"));
+        script.complete(script.root("audit"));
         Assertions.assertEquals(Set.of(script.activation("gen-1", 0), script.activation("gen-2", 0)), script.poll());
         script.activated(script.activation("gen-2", 0), Event.ItemKind.VALUE, false);
         script.activated(script.activation("gen-1", 0), Event.ItemKind.VALUE, false);
         Assertions.assertEquals(Set.of(script.member("pipe-1", "gen-1", 0)), script.poll());
 
         Assertions.assertEquals(List.of(script.itemClosed("gen-1", 0), script.streamClosed("gen-1")), script.complete(script.member("pipe-1", "gen-1", 0)));
-        Assertions.assertEquals(Set.of(script.root("acc-1"), script.root("audit"), script.member("pipe-2", "gen-2", 0)), script.poll());
+        Assertions.assertEquals(Set.of(script.root("acc-1")), script.poll());
+        script.complete(script.root("acc-1"));
+        Assertions.assertEquals(Set.of(script.root("audit-wait"), script.member("pipe-2", "gen-2", 0)), script.poll());
     }
 
     @Test
@@ -345,7 +346,7 @@ class SchedulerTest
         var flow = new CompiledFlow(
             Map.of(step, new Step.Transform(step, i -> i, ghost)),
             List.of(new Unit.Single(step)),
-            Map.of(step, List.of(new Requirement.SameScope(ghost, true))),
+            Map.of(step, List.of(new Requirement.SameScope(ghost))),
             Map.of(),
             Map.of(),
             Map.of()

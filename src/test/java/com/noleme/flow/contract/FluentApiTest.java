@@ -127,13 +127,12 @@ class FluentApiTest
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
-    void testAfterACollection(Runtimes runtime) throws Exception
+    void testWaitForSeveralNodes(Runtimes runtime) throws Exception
     {
         Queue<String> trace = new ConcurrentLinkedQueue<>();
         var a = Flow.from(() -> "a").sink(trace::add);
         var b = Flow.from(() -> "b").sink(trace::add);
-        var c = Flow.from(() -> "c").sink(trace::add);
-        c.after(List.of(a, b));
+        var c = Flow.from(() -> "c").waitFor(a, b).sink(trace::add);
 
         runtime.run(a, b, c);
 

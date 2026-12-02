@@ -117,19 +117,17 @@ class RuntimeContractTest
 
         var pipe = FlowDealer.sourceReturns6();
 
-        var sink1 = pipe.sink((value) -> {
-            Assertions.assertEquals(6, value);
-            Assertions.assertTrue(pipeAssertion1.isActivated());
-            pipeAssertion2.activate();
-        });
         var sink2 = pipe
             .pipe((value) -> value * 3)
             .sink((value) -> {
                 Assertions.assertEquals(18, value);
                 pipeAssertion1.activate();
             });
-
-        sink1.after(sink2);
+        var sink1 = pipe.waitFor(sink2).sink((value) -> {
+            Assertions.assertEquals(6, value);
+            Assertions.assertTrue(pipeAssertion1.isActivated());
+            pipeAssertion2.activate();
+        });
 
         runtime.run(sink1, sink2);
 

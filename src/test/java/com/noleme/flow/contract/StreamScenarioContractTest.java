@@ -251,14 +251,13 @@ class StreamScenarioContractTest
 
         var flowB = Flow
             .from(() -> List.of(6, 7, 8, 9))
+            .waitFor(flowA)
             .stream(IterableGenerator::new)
             .pipe(i -> i + 2)
             .driftSink(i -> assertion.activate())
             .accumulate(Collection::size)
             .collect()
         ;
-
-        Flow.sources(flowB).forEach(s -> s.after(flowA));
 
         var output = runtime.run(flowB);
 
@@ -281,14 +280,13 @@ class StreamScenarioContractTest
 
         var flowB = Flow
             .from(() -> List.of(6, 7, 8, 9))
+            .waitFor(flowA)
             .stream(IterableGenerator::new)
             .pipe(i -> i + 2)
             .driftSink(i -> assertion.activate())
             .accumulate(Collection::size)
             .collect()
         ;
-
-        Flow.sources(flowB).forEach(s -> s.after(flowA));
 
         var output = runtime.run(flowA, flowB);
 
@@ -316,6 +314,7 @@ class StreamScenarioContractTest
 
         var flowB = Flow
             .from(() -> List.of(6, 7, 8, 9))
+            .waitFor(flowA)
             .stream(IterableGenerator::new)
             .pipe(i -> i + 2)
             .driftSink(i -> assertion.activate())
@@ -329,8 +328,6 @@ class StreamScenarioContractTest
             .join(flowB, Integer::sum)
             .collect()
         ;
-
-        Flow.sources(flowB).forEach(s -> s.after(flowA));
 
         var output = runtime.run(flow);
         

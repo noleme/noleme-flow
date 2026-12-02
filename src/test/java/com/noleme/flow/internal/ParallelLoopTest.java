@@ -191,7 +191,7 @@ class ParallelLoopTest
         var flow = new CompiledFlow(
             Map.of(step, new Step.Transform(step, i -> i, ghost)),
             List.of(new Unit.Single(step)),
-            Map.of(step, List.of(new Requirement.SameScope(ghost, true))),
+            Map.of(step, List.of(new Requirement.SameScope(ghost))),
             Map.of(),
             Map.of(),
             Map.of()
