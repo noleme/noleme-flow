@@ -4,6 +4,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
+ * An immutable {@link Input}: {@link #and(Key, Object)} returns a new one.
+ *
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/12/23
  */
@@ -13,14 +15,20 @@ public class InputMap implements Input
 
     InputMap()
     {
-        this.values = new HashMap<>();
+        this(Map.of());
+    }
+
+    private InputMap(Map<Key<?>, Object> values)
+    {
+        this.values = Map.copyOf(values);
     }
 
     @Override
     public <T> InputMap and(Key<T> key, T value)
     {
-        this.values.put(key, key.validate(value));
-        return this;
+        var values = new HashMap<>(this.values);
+        values.put(key, key.validate(value));
+        return new InputMap(values);
     }
 
     @Override

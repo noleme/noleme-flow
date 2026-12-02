@@ -12,20 +12,18 @@ import java.util.Collection;
 public interface FlowCompiler<R extends FlowRuntime>
 {
     /**
+     * Compiles the DAG connected to the given nodes.
      *
-     * @param inputNodes
-     * @return
-     * @throws CompilationException
+     * @param inputNodes one or several nodes from the DAG
+     * @return a runtime to run the flow with, as many times as needed
+     * @throws CompilationException if the DAG can't be compiled
      */
-    R compile(Collection<Node> inputNodes) throws CompilationException;
+    R compile(Collection<Node> inputNodes);
 
     /**
-     *
-     * @param inputNodes
-     * @return
-     * @throws CompilationException
+     * @see #compile(Collection)
      */
-    default R compile(Node... inputNodes) throws CompilationException
+    default R compile(Node... inputNodes)
     {
         return this.compile(Arrays.asList(inputNodes));
     }

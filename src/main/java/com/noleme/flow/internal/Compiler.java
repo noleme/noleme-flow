@@ -43,7 +43,7 @@ public final class Compiler
      *
      * @throws CompilationException if the graph has a requirement cycle, or a node no runtime can execute
      */
-    public static CompiledFlow compile(Collection<? extends Node> nodes) throws CompilationException
+    public static CompiledFlow compile(Collection<? extends Node> nodes)
     {
         List<Node> discovered = discover(nodes);
         Map<Node, NodeId> ids = new HashMap<>();
@@ -112,7 +112,7 @@ public final class Compiler
         return discovered;
     }
 
-    private static Step toStep(Node node, NodeId id, Function<Node, NodeId> ids) throws CompilationException
+    private static Step toStep(Node node, NodeId id, Function<Node, NodeId> ids)
     {
         return switch (node) {
             case Recipient<?> recipient -> new Step.Collect(id, recipient.getIdentifier(), ids.apply(recipient.getSimpleUpstream()));
@@ -157,7 +157,7 @@ public final class Compiler
     /**
      * Walks up the stream side of a stream node, a join's first upstream, until its generator.
      */
-    private static StreamGenerator<?, ?> generatorOf(Node node) throws CompilationException
+    private static StreamGenerator<?, ?> generatorOf(Node node)
     {
         Node current = node;
         while (current instanceof StreamNode)
@@ -172,7 +172,7 @@ public final class Compiler
      * Sorts the condensed graph, where a stream segment (a generator and its stream steps) is one unit whose requirements
      * are its members' requirements outside of it. Every consumer of a stream therefore comes after the whole segment.
      */
-    private static List<Unit> order(Map<NodeId, Step> steps, Map<NodeId, List<NodeId>> requirements, Map<NodeId, NodeId> generators, Map<NodeId, Integer> rank) throws CompilationException
+    private static List<Unit> order(Map<NodeId, Step> steps, Map<NodeId, List<NodeId>> requirements, Map<NodeId, NodeId> generators, Map<NodeId, Integer> rank)
     {
         Map<NodeId, Set<NodeId>> unitRequirements = new HashMap<>();
         Map<NodeId, List<NodeId>> members = new HashMap<>();
@@ -217,7 +217,7 @@ public final class Compiler
      *
      * @throws CompilationException if some elements wait on each other
      */
-    private static List<NodeId> sort(Map<NodeId, Set<NodeId>> requirements, Map<NodeId, Integer> rank) throws CompilationException
+    private static List<NodeId> sort(Map<NodeId, Set<NodeId>> requirements, Map<NodeId, Integer> rank)
     {
         Map<NodeId, Integer> pending = new HashMap<>();
         Map<NodeId, List<NodeId>> dependents = new HashMap<>();

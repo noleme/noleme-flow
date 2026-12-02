@@ -45,7 +45,7 @@ public final class Flow
      * @return a runtime to run the flow with, as many times as needed
      * @throws CompilationException if the DAG can't be compiled
      */
-    public static FlowRuntime createPipeline(Node... nodes) throws CompilationException
+    public static FlowRuntime createPipeline(Node... nodes)
     {
         return createPipeline(new PipelineOptions(), nodes);
     }
@@ -59,7 +59,7 @@ public final class Flow
      * @return a runtime to run the flow with, as many times as needed
      * @throws CompilationException if the DAG can't be compiled
      */
-    public static FlowRuntime createPipeline(PipelineOptions options, Node... nodes) throws CompilationException
+    public static FlowRuntime createPipeline(PipelineOptions options, Node... nodes)
     {
         Objects.requireNonNull(options, "options cannot be null");
         return new PipelineCompiler().compile(nodes);
@@ -75,7 +75,7 @@ public final class Flow
      * @throws CompilationException if the DAG can't be compiled
      * @see ParallelRuntime
      */
-    public static FlowRuntime createParallel(Concurrency concurrency, Node... nodes) throws CompilationException
+    public static FlowRuntime createParallel(Concurrency concurrency, Node... nodes)
     {
         return createParallel(ParallelOptions.of(concurrency), nodes);
     }
@@ -90,7 +90,7 @@ public final class Flow
      * @throws CompilationException if the DAG can't be compiled
      * @see ParallelRuntime
      */
-    public static FlowRuntime createParallel(ParallelOptions options, Node... nodes) throws CompilationException
+    public static FlowRuntime createParallel(ParallelOptions options, Node... nodes)
     {
         return new ParallelCompiler(options).compile(nodes);
     }
