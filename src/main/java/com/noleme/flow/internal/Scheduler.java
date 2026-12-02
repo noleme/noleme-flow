@@ -18,10 +18,9 @@ import java.util.Set;
  * and answers with {@link Command}s. It has no threads, and never sees a value, an actor or an executor, so any order of
  * events can be replayed in a test, and the slots it dispatches can run anywhere.
  * <ul>
- *     <li>A slot waits until each of its requirements ended, then becomes ready. A requirement on a value that ended
- *     without completing blocks the slot instead, and the blocking spreads to the slots that take its value. An
- *     {@code after()} requirement is met by any ending, and a requirement on another stream by that stream's
- *     closing.</li>
+ *     <li>A slot waits until each of its requirements ended, then becomes ready. A requirement that ended without
+ *     completing blocks the slot instead, and the blocking spreads to the slots that wait for it. A requirement on
+ *     another stream is met by that stream's closing.</li>
  *     <li>A stream's activations run one at a time, in order. Each one that generates a value opens an item, whose slots
  *     are created at once. An item closes when all of its slots ended. A stream closes when its generator is done and
  *     none of its items is open: its accumulators run then, even when it generated nothing.</li>
@@ -39,7 +38,7 @@ public final class Scheduler
     private final Map<NodeId, List<NodeId>> members = new HashMap<>();
     /* Root slots, and the slots of open items: a closed item's state goes with it, so state doesn't grow with a stream */
     private final Map<Slot, State> slots = new LinkedHashMap<>();
-    private final Map<Slot, List<Waiter>> waiters = new HashMap<>();
+    private final Map<Slot, List<Slot>> waiters = new HashMap<>();
     private final Map<StreamKey, StreamState> streams = new LinkedHashMap<>();
     private final Deque<Slot> ready = new ArrayDeque<>();
     private final Set<Slot> inFlight = new LinkedHashSet<>();
@@ -236,9 +235,9 @@ public final class Scheduler
         for (Requirement requirement : this.requirements(slot))
         {
             var wait = switch (requirement) {
-                case Requirement.SameScope(var step, var data) -> this.await(slot, new Slot(step, waitsIn(slot)), data);
+                case Requirement.SameScope(var step) -> this.await(slot, new Slot(step, waitsIn(slot)));
                 /* See stream(): the enclosing scope is the root scope */
-                case Requirement.Enclosing(var step, var data) -> this.await(slot, new Slot(step, Scope.ROOT), data);
+                case Requirement.Enclosing(var step) -> this.await(slot, new Slot(step, Scope.ROOT));
                 case Requirement.StreamClosed(_, var generator) -> this.awaitStream(slot, generator);
             };
             switch (wait) {
@@ -256,17 +255,17 @@ public final class Scheduler
             this.slots.put(slot, new State.Waiting(unmet));
     }
 
-    private Wait await(Slot slot, Slot required, boolean data)
+    private Wait await(Slot slot, Slot required)
     {
         /* A slot only waits for an activation when it belongs to the item that activation opened with a value */
         if (isActivation(required))
             return Wait.MET;
 
         return switch (this.slots.get(required)) {
-            case State.Ended(var ending) when data && ending != Ending.COMPLETED -> Wait.BLOCKS;
+            case State.Ended(var ending) when ending != Ending.COMPLETED -> Wait.BLOCKS;
             case State.Ended _ -> Wait.MET;
             case null, default -> {
-                this.waiters.computeIfAbsent(required, _ -> new ArrayList<>()).add(new Waiter(slot, data));
+                this.waiters.computeIfAbsent(required, _ -> new ArrayList<>()).add(slot);
                 yield Wait.WAITS;
             }
         };
@@ -311,16 +310,16 @@ public final class Scheduler
         this.slots.put(slot, new State.Ended(ending));
         this.ended++;
 
-        for (Waiter waiter : Optional.ofNullable(this.waiters.remove(slot)).orElse(List.of()))
+        for (Slot waiter : Optional.ofNullable(this.waiters.remove(slot)).orElse(List.of()))
         {
             /* Not waiting anymore: it ended already, or its item closed */
-            if (!(this.slots.get(waiter.slot()) instanceof State.Waiting(var unmet)))
+            if (!(this.slots.get(waiter) instanceof State.Waiting(var unmet)))
                 continue;
 
-            if (waiter.data() && ending != Ending.COMPLETED)
-                blocked.add(waiter.slot());
+            if (ending != Ending.COMPLETED)
+                blocked.add(waiter);
             else
-                this.meet(waiter.slot(), unmet);
+                this.meet(waiter, unmet);
         }
 
         switch (slot.scope()) {
@@ -499,9 +498,6 @@ public final class Scheduler
 
     /* One per generator and scope it runs within */
     private record StreamKey(NodeId generator, Scope parent) {}
-
-    /* A slot that waits for another one, and whether it takes that one's value */
-    private record Waiter(Slot slot, boolean data) {}
 
     private sealed interface State
     {

@@ -18,13 +18,14 @@ import java.util.Set;
  * Runs a compiled flow on the calling thread: a walk over its order, where a stream segment loops over its items and
  * runs its steps once per item, so that one item at a time is in memory.
  *
- * An interruption blocks the steps that consume the interrupted value, directly or not, in the same scope: the rest of
- * the run, and the other items of a stream, go on. {@code after()} only orders execution, so an interrupted step still
- * counts as done for it. An accumulator is never blocked: it receives whatever items completed, possibly none.
+ * An interruption blocks the steps that wait for the interrupted step, directly or not, in the same scope: those that
+ * consume its value, and those that wait for it through {@code waitFor(…)}. The rest of the run, and the other items of a
+ * stream, go on. An accumulator is never blocked: it receives whatever items completed, possibly none.
  */
 public final class SerialLoop
 {
     private final CompiledFlow flow;
+    /* For each step, the steps that wait for it: those that consume its value, and those that ignore it */
     private final Map<NodeId, List<NodeId>> dataConsumers = new HashMap<>();
     /* For each step whose items a stream's accumulators read, how many of them do */
     private final Map<NodeId, Integer> accumulators = new HashMap<>();
@@ -32,9 +33,11 @@ public final class SerialLoop
     public SerialLoop(CompiledFlow flow)
     {
         this.flow = flow;
+        flow.requirements().forEach((step, requirements) -> {
+            for (Requirement requirement : requirements)
+                this.dataConsumers.computeIfAbsent(requirement.step(), _ -> new ArrayList<>()).add(step);
+        });
         flow.steps().values().forEach(step -> {
-            for (NodeId input : step.inputs())
-                this.dataConsumers.computeIfAbsent(input, _ -> new ArrayList<>()).add(step.id());
             if (step instanceof Step.Accumulate(_, _, var input))
                 this.accumulators.merge(input, 1, Integer::sum);
         });

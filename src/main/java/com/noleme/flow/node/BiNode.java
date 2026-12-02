@@ -25,8 +25,8 @@ public abstract class BiNode extends AbstractNode
         this.upstream1.getDownstream().add(this);
         this.upstream2.getDownstream().add(this);
         this.upstreamList = List.of(upstream1, upstream2);
-        this.after(this.upstream1);
-        this.after(this.upstream2);
+        this.require(this.upstream1);
+        this.require(this.upstream2);
     }
 
     /**
@@ -42,7 +42,7 @@ public abstract class BiNode extends AbstractNode
             );
         this.downstream.add(other);
         other.upstream = this;
-        other.after(this);
+        other.require(this);
     }
 
     /**

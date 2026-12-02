@@ -101,75 +101,85 @@ class CompilerTest
         }
     }
 
+    /* To wait for a stream, a node waits for its accumulator */
     @Test
-    void testFlowAfterStream() throws Exception
+    void testFlowWaitingForAStream() throws Exception
     {
         var stream = Flow.from(() -> List.of(1, 2)).name("items").stream(IterableGenerator::new).name("gen").pipe(i -> i).name("pipe");
-        var after = Flow.from(() -> 2).name("later").sink(i -> {}).name("later-sink");
-        after.after(stream);
+        var acc = stream.accumulate().name("acc");
+        var after = Flow.from(() -> 2).name("later").waitFor(acc).name("wait").sink(i -> {}).name("later-sink");
 
-        var flow = Compiler.compile(List.of(stream.accumulate().name("acc"), after));
+        var flow = Compiler.compile(List.of(acc, after));
 
         var order = names(flow);
-        Assertions.assertTrue(order.indexOf("[gen,pipe]") < order.indexOf("later-sink"), order.toString());
+        Assertions.assertTrue(order.indexOf("[gen,pipe]") < order.indexOf("acc"), order.toString());
+        Assertions.assertTrue(order.indexOf("acc") < order.indexOf("wait"), order.toString());
         assertRespectsRequirements(flow);
     }
 
     @Test
-    void testStreamAfterStream() throws Exception
+    void testStreamWaitingForAStream() throws Exception
     {
         var first = Flow.from(() -> List.of(1, 2)).name("items-1").stream(IterableGenerator::new).name("gen-1").pipe(i -> i).name("pipe-1");
-        var second = Flow.from(() -> List.of(3, 4)).name("items-2").stream(IterableGenerator::new).name("gen-2");
-        second.after(first);
-        var acc = second.pipe(i -> i).name("pipe-2").accumulate().name("acc-2");
+        var acc1 = first.accumulate().name("acc-1");
+        var second = Flow.from(() -> List.of(3, 4)).name("items-2").waitFor(acc1).name("wait").stream(IterableGenerator::new).name("gen-2");
+        var acc2 = second.pipe(i -> i).name("pipe-2").accumulate().name("acc-2");
 
-        var flow = Compiler.compile(List.of(first.accumulate().name("acc-1"), acc));
+        var flow = Compiler.compile(List.of(acc1, acc2));
 
         var order = names(flow);
-        Assertions.assertTrue(order.indexOf("[gen-1,pipe-1]") < order.indexOf("[gen-2,pipe-2]"), order.toString());
+        Assertions.assertTrue(order.indexOf("[gen-1,pipe-1]") < order.indexOf("acc-1"), order.toString());
+        Assertions.assertTrue(order.indexOf("acc-1") < order.indexOf("[gen-2,pipe-2]"), order.toString());
         assertRespectsRequirements(flow);
     }
 
+    /* waitFor creates the waiting node: only a stream that waits for what its own items feed closes a cycle */
     @Test
     void testCyclesAreRejected()
     {
         assertCycleRejected(() -> {
-            var source = Flow.from(() -> 1);
-            var tail = source.pipe(i -> i + 1).pipe(i -> i * 2);
-            source.after(tail);
-            return tail;
+            var stream = Flow.from(() -> List.of(1)).stream(IterableGenerator::new);
+            return stream.waitFor(stream.accumulate()).accumulate();
         });
         assertCycleRejected(() -> {
-            var a = Flow.from(() -> "a");
-            var b = Flow.from(() -> "b");
-            var c = Flow.from(() -> "c");
-            a.after(b);
-            b.after(c);
-            c.after(a);
-            return a;
+            var stream = Flow.from(() -> List.of(1)).stream(IterableGenerator::new);
+            var sink = stream.pipe(i -> i).accumulate().pipe(Collection::size).sink(size -> {});
+            return stream.pipe(i -> i).waitFor(sink).accumulate();
         });
         assertCycleRejected(() -> {
-            var source = Flow.from(() -> List.of(1));
-            var stream = source.stream(IterableGenerator::new);
-            var pipe = stream.pipe(i -> i);
-            stream.after(pipe.pipe(i -> i));
-            return pipe;
+            var a = Flow.from(() -> List.of(1)).stream(IterableGenerator::new);
+            var b = Flow.from(() -> List.of(2)).stream(IterableGenerator::new);
+            var accumulatedB = b.waitFor(a.accumulate()).accumulate();
+            return a.waitFor(accumulatedB).accumulate();
         });
     }
 
-    /* A node attached only through after() isn't reached through data edges */
     @Test
-    void testNodeAttachedOnlyThroughAfterIsCompiled() throws Exception
+    void testWaitingForAStreamStepIsRejected()
+    {
+        var generator = Flow.from(() -> List.of(1)).stream(IterableGenerator::new).name("gen");
+        var pipe = generator.pipe(i -> i).name("pipe");
+        var fromOutside = Flow.from(() -> 1).waitFor(pipe);
+        var fromAnotherStream = Flow.from(() -> List.of(2)).stream(IterableGenerator::new).waitFor(generator).accumulate();
+
+        var outside = Assertions.assertThrows(CompilationException.class, () -> Compiler.compile(List.of(pipe.accumulate(), fromOutside)));
+        Assertions.assertThrows(CompilationException.class, () -> Compiler.compile(List.of(pipe.accumulate(), fromAnotherStream)));
+        Assertions.assertTrue(outside.getMessage().contains("pipe"), outside.getMessage());
+    }
+
+    /* A node attached only through waitFor() isn't reached through data edges */
+    @Test
+    void testNodeAttachedOnlyThroughWaitForIsCompiled() throws Exception
     {
         var result = Flow.from(() -> 1).name("a").pipe(i -> i + 1).name("b").collect("result");
-        var log = Flow.from(() -> "log").name("log-source").sink(s -> {}).name("log");
-        log.after(result);
+        var log = Flow.from(() -> "log").name("log-source").waitFor(result).name("wait").sink(s -> {}).name("log");
 
         var flow = Compiler.compile(List.of(result));
 
         var order = names(flow);
-        Assertions.assertTrue(order.containsAll(List.of("log-source", "log")), order.toString());
-        Assertions.assertTrue(order.indexOf("log") > order.indexOf("b"), order.toString());
+        Assertions.assertTrue(order.containsAll(List.of("log-source", "wait", "log")), order.toString());
+        Assertions.assertTrue(order.indexOf("wait") > order.indexOf("b"), order.toString());
+        assertRespectsRequirements(flow);
     }
 
     @Test
@@ -232,31 +242,27 @@ class CompilerTest
         var items = Flow.from(() -> List.of(1, 2)).name("items");
         var first = items.stream(IterableGenerator::new).name("gen-1").pipe(i -> i).name("pipe-1");
         var joined = first.join(factor, (i, f) -> i * f).name("joined");
-        var second = Flow.from(() -> List.of(3)).name("items-2").stream(IterableGenerator::new).name("gen-2").pipe(i -> i).name("pipe-2");
-        second.after(first);
         var accumulated = joined.accumulate().name("acc");
-        accumulated.after(first);
-        var audit = Flow.from(() -> "done").name("audit");
-        audit.after(first);
-        var acc2 = second.accumulate().name("acc-2");
+        var audit = Flow.from(() -> "done").name("audit").waitFor(accumulated).name("audit-wait");
+        var acc2 = first.waitFor(factor).name("item-wait").accumulate().name("acc-2");
 
         var flow = Compiler.compile(List.of(accumulated, acc2, audit));
 
-        Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "items"), true)), flow.requirements().get(id(flow, "gen-1")));
-        Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "gen-1"), true)), flow.requirements().get(id(flow, "pipe-1")));
+        Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "items"))), flow.requirements().get(id(flow, "gen-1")));
+        Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "gen-1"))), flow.requirements().get(id(flow, "pipe-1")));
         Assertions.assertEquals(
-            List.of(new Requirement.SameScope(id(flow, "pipe-1"), true), new Requirement.Enclosing(id(flow, "factor"), true)),
+            List.of(new Requirement.SameScope(id(flow, "pipe-1")), new Requirement.Enclosing(id(flow, "factor"))),
             flow.requirements().get(id(flow, "joined"))
         );
         Assertions.assertEquals(
-            List.of(new Requirement.SameScope(id(flow, "gen-2"), true), new Requirement.StreamClosed(id(flow, "pipe-1"), id(flow, "gen-1"))),
-            flow.requirements().get(id(flow, "pipe-2"))
+            List.of(new Requirement.SameScope(id(flow, "pipe-1")), new Requirement.Enclosing(id(flow, "factor"))),
+            flow.requirements().get(id(flow, "item-wait"))
         );
+        Assertions.assertEquals(List.of(new Requirement.StreamClosed(id(flow, "joined"), id(flow, "gen-1"))), flow.requirements().get(id(flow, "acc")));
         Assertions.assertEquals(
-            List.of(new Requirement.StreamClosed(id(flow, "joined"), id(flow, "gen-1")), new Requirement.StreamClosed(id(flow, "pipe-1"), id(flow, "gen-1"))),
-            flow.requirements().get(id(flow, "acc"))
+            List.of(new Requirement.SameScope(id(flow, "audit")), new Requirement.SameScope(id(flow, "acc"))),
+            flow.requirements().get(id(flow, "audit-wait"))
         );
-        Assertions.assertEquals(List.of(new Requirement.StreamClosed(id(flow, "pipe-1"), id(flow, "gen-1"))), flow.requirements().get(id(flow, "audit")));
     }
 
     private static void assertCycleRejected(Supplier<Node> graph)

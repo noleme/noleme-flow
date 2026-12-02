@@ -54,26 +54,26 @@ public abstract class AbstractNode implements Node
         return this.requiredBy;
     }
 
-    @Override
-    public Node after(Node other)
+    /**
+     * Makes {@code node} wait for each of {@code others} to complete, as for inputs whose values it ignores: the
+     * building block of {@code waitFor(…)}.
+     *
+     * @return {@code node}
+     */
+    protected static <N extends AbstractNode> N waitingFor(N node, Node... others)
     {
-        if (other.getRequirements().contains(this))
-        {
-            throw new RuntimeException(
-                "You are attempting an illegal requirement towards " + other.getClass() + "#" + other.getUid()
-                    + " as it already declared itself dependent upon this (" + this.getClass() + "#" + this.getUid() + ")"
-            );
-        }
-        this.requirements.add(other);
-        other.getRequiredBy().add(this);
-        return this;
+        for (Node other : others)
+            node.require(Objects.requireNonNull(other, "other cannot be null"));
+        return node;
     }
 
-    @Override
-    public Node after(Collection<Node> others)
+    /**
+     * Makes this node wait for {@code other} to complete before it runs.
+     */
+    void require(Node other)
     {
-        others.forEach(this::after);
-        return this;
+        this.requirements.add(other);
+        other.getRequiredBy().add(this);
     }
 
     @Override

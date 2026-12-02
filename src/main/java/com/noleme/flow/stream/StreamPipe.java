@@ -6,6 +6,7 @@ import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.interruption.Interruption;
+import com.noleme.flow.node.Node;
 import com.noleme.flow.node.SimpleNode;
 
 import java.util.function.Predicate;
@@ -52,6 +53,12 @@ public class StreamPipe<I, O> extends SimpleNode<Transformer<I, O>> implements S
         var acc = new StreamAccumulator<>(accumulator);
         this.bind(acc);
         return acc;
+    }
+
+    @Override
+    public StreamPipe<O, O> waitFor(Node... others)
+    {
+        return waitingFor(this.pipe(value -> value), others);
     }
 
     /**

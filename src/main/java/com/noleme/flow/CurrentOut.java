@@ -4,6 +4,7 @@ import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
+import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.interruption.Interruption;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.slice.SinkSlice;
@@ -37,6 +38,18 @@ public interface CurrentOut<O> extends Node
      * @return the resulting Sink node
      */
     CurrentIn<O> sink(Loader<O> loader);
+
+    /**
+     * Passes the current node's value through once each of {@code others} has completed, and discards their values.
+     * Like a join, the resulting node is blocked if one of {@code others} was interrupted or blocked.
+     * <p>
+     * {@code others} are single-value nodes or sinks: to wait for a stream, wait for its accumulator. Waiting for a stream
+     * node, or waiting in a way that creates a cycle, makes the compilation fail with a {@link CompilationException}.
+     *
+     * @param others the nodes to wait for
+     * @return the resulting node, whose value is the current node's
+     */
+    CurrentOut<O> waitFor(Node... others);
 
     /**
      * Binds the current node into an {@link Interruption}.

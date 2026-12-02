@@ -39,6 +39,9 @@ public interface FlowOut<O> extends CurrentOut<O>
      */
     Sink<O> sink(Loader<O> loader);
 
+    @Override
+    Pipe<O, O> waitFor(Node... others);
+
     /**
      * Joins the current node with another flow using a bi-transformer join function.
      *

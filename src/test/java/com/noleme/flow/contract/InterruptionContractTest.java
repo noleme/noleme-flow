@@ -126,24 +126,24 @@ class InterruptionContractTest
         Assertions.assertEquals(3, output.get(independent));
     }
 
-    /* after() only orders execution: an interrupted step, or a step an interruption blocked, counts as done for it */
+    /* Like a join: a step that waits for an interrupted step, or for a step an interruption blocked, is blocked */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
-    void testAfterAnInterruptedOrBlockedStepRuns(Runtimes runtime) throws Exception
+    void testWaitingForAnInterruptedOrBlockedStepIsBlocked(Runtimes runtime) throws Exception
     {
         var interrupted = Flow.from(() -> 1).interrupt();
         var blocked = interrupted.pipe(i -> i + 1);
         var afterInterrupted = new AtomicBoolean();
         var afterBlocked = new AtomicBoolean();
-        var first = Flow.from(() -> 2).sink(i -> afterInterrupted.set(true));
-        first.after(interrupted);
-        var second = Flow.from(() -> 3).sink(i -> afterBlocked.set(true));
-        second.after(blocked);
+        var first = Flow.from(() -> 2).waitFor(interrupted).sink(i -> afterInterrupted.set(true));
+        var second = Flow.from(() -> 3).waitFor(blocked).sink(i -> afterBlocked.set(true));
+        var independent = Flow.from(() -> 4).collect();
 
-        runtime.run(blocked, first, second);
+        var output = runtime.run(blocked, first, second, independent);
 
-        Assertions.assertTrue(afterInterrupted.get(), "a step declared after an interrupted step didn't run");
-        Assertions.assertTrue(afterBlocked.get(), "a step declared after a blocked step didn't run");
+        Assertions.assertFalse(afterInterrupted.get(), "a step waiting for an interrupted step ran");
+        Assertions.assertFalse(afterBlocked.get(), "a step waiting for a blocked step ran");
+        Assertions.assertEquals(4, output.get(independent));
     }
 
     private static <T> Optional<T> result(Runtimes runtime, FlowOut<T> node) throws Exception

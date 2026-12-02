@@ -1,6 +1,5 @@
 package com.noleme.flow.node;
 
-import java.util.Collection;
 import java.util.List;
 
 /**
@@ -50,32 +49,13 @@ public interface Node extends Comparable<Node>
     List<Node> getRequiredBy();
 
     /**
-     * Returns the list of upstream requirement nodes, ie. nodes which need to be executed before, but which outputs aren't required for execution.
+     * Returns the list of upstream requirement nodes, ie. nodes which need to complete before the current node is executed:
+     * its upstream nodes, and the nodes it waits for through {@code waitFor(…)}, whose outputs it ignores.
      * There can be any number of requirements for a given node.
      *
      * @return the list of upstream requirement nodes
      */
     List<Node> getRequirements();
-
-    /**
-     * Requests for the current node to be executed after the provided node.
-     * It should result in the current node having a requirement towards the provided node.
-     * @see #getRequirements()
-     *
-     * @param other the node after which it has to be executed
-     * @return the current node
-     */
-    Node after(Node other);
-
-    /**
-     * Requests for the current node to be executed after the provided nodes.
-     * It should result in the current node having a requirement towards each node in the provided collection.
-     * @see #getRequirements()
-     *
-     * @param others the nodes after which it has to be executed
-     * @return the current node
-     */
-    Node after(Collection<Node> others);
 
     @Override
     default int compareTo(Node o)

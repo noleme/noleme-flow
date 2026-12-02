@@ -92,19 +92,18 @@ class ParityContractTest
                 return i;
             })
         ;
-        var flowB = Flow.from(() -> 2).sink(i -> { ranAfterStream.set(streamed.get()); });
-        flowB.after(flowA);
-
-        var flow = flowA
+        var accumulated = flowA
             .pipe(i -> i * 3)
             .accumulate(ls -> ls.stream().reduce(Integer::sum).orElseThrow())
-            .collect()
         ;
+        var flow = accumulated.collect();
+        /* To wait for a stream, a node waits for its accumulator */
+        var flowB = Flow.from(() -> 2).waitFor(accumulated).sink(i -> { ranAfterStream.set(streamed.get()); });
 
         var output = runtime.run(flow, flowB);
 
         Assertions.assertEquals(27, output.get(flow));
-        Assertions.assertTrue(ranAfterStream.get(), "the node declared after the stream ran before it");
+        Assertions.assertTrue(ranAfterStream.get(), "the node waiting for the stream ran before it");
     }
 
     @ParameterizedTest(name = "{0}")

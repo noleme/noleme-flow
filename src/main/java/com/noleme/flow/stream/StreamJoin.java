@@ -6,6 +6,7 @@ import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.interruption.Interruption;
+import com.noleme.flow.node.Node;
 import com.noleme.flow.node.BiNode;
 
 import java.util.function.Predicate;
@@ -68,6 +69,12 @@ public class StreamJoin<I1, I2, O> extends BiNode implements StreamOut<O>, Strea
         var acc = new StreamAccumulator<>(accumulator);
         this.bind(acc);
         return acc;
+    }
+
+    @Override
+    public StreamPipe<O, O> waitFor(Node... others)
+    {
+        return waitingFor(this.pipe(value -> value), others);
     }
 
     /**

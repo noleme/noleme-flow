@@ -38,10 +38,11 @@ public final class Compiler
     private Compiler() {}
 
     /**
-     * Compiles the whole graph connected to the given nodes, including nodes attached only through {@code after()}.
+     * Compiles the whole graph connected to the given nodes, including nodes attached only through {@code waitFor(…)}.
      * The result is deterministic: the same graph, built the same way, always compiles to the same order.
      *
-     * @throws CompilationException if the graph has a requirement cycle, or a node no runtime can execute
+     * @throws CompilationException if the graph has a requirement cycle, a node no runtime can execute, or a node that
+     *                              waits for a stream node
      */
     public static CompiledFlow compile(Collection<? extends Node> nodes)
     {
@@ -78,6 +79,8 @@ public final class Compiler
             for (NodeId input : step.inputs())
                 consumers.merge(input, 1, Integer::sum);
         }
+        for (Node node : discovered)
+            checkWaits(steps.get(ids.get(node)), requirements.get(ids.get(node)), generators);
 
         Map<NodeId, List<Requirement>> classified = new HashMap<>();
         requirements.forEach((step, required) -> classified.put(step, required.stream()
@@ -137,20 +140,32 @@ public final class Compiler
     }
 
     /**
+     * A step waits for the steps it requires without taking their values, through {@code waitFor(…)}, only if they run
+     * once per run: a step that runs once per stream item can only be waited for through its stream's accumulator.
+     */
+    private static void checkWaits(Step step, List<NodeId> requirements, Map<NodeId, NodeId> generators)
+    {
+        for (NodeId required : requirements)
+        {
+            if (!step.inputs().contains(required) && generators.containsKey(required))
+                throw new CompilationException("Node " + step.id() + " waits for " + required + ", which runs once per item of a stream: wait for that stream's accumulator instead");
+        }
+    }
+
+    /**
      * Where the required step runs, seen from the step that waits: in the same scope, once in a scope enclosing the
      * waiting step's stream, or in another stream, which the waiting step can only see whole.
      */
     private static Requirement classify(Step step, NodeId required, Map<NodeId, NodeId> generators)
     {
-        boolean data = step.inputs().contains(required);
         /* A generator waits outside of its own stream */
         Optional<NodeId> waitsIn = step instanceof Step.Generate ? Optional.empty() : Optional.ofNullable(generators.get(step.id()));
         Optional<NodeId> runsIn = Optional.ofNullable(generators.get(required));
 
         if (runsIn.equals(waitsIn))
-            return new Requirement.SameScope(required, data);
+            return new Requirement.SameScope(required);
         if (runsIn.isEmpty())
-            return new Requirement.Enclosing(required, data);
+            return new Requirement.Enclosing(required);
         return new Requirement.StreamClosed(required, runsIn.get());
     }
 

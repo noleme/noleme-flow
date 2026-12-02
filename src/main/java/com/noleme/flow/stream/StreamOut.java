@@ -6,6 +6,7 @@ import com.noleme.flow.actor.accumulator.Accumulator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
+import com.noleme.flow.node.Node;
 
 import java.util.Collection;
 
@@ -31,6 +32,12 @@ public interface StreamOut<O> extends CurrentOut<O>
      * @return the resulting StreamSink node
      */
     StreamSink<O> sink(Loader<O> loader);
+
+    /**
+     * Each item's value passes through once each of {@code others} has completed: see {@link CurrentOut#waitFor(Node...)}.
+     */
+    @Override
+    StreamPipe<O, O> waitFor(Node... others);
 
     /**
      * Joins the current stream node with another non-stream flow using a bi-transformer join function.

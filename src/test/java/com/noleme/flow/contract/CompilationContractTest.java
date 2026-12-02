@@ -3,11 +3,14 @@ package com.noleme.flow.contract;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.compiler.CompilationException;
+import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Duration;
+import java.util.Collection;
+import java.util.List;
 
 /**
  * Compilation behaviours every compiler shares.
@@ -16,55 +19,67 @@ class CompilationContractTest
 {
     private static final Duration LIMIT = Duration.ofSeconds(5);
 
+    /* Its accumulator runs once the stream closed, and the stream's items wait for the accumulator */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
-    void testCycleThroughAfterIsRejected(Runtimes runtime)
+    void testStreamWaitingForItsOwnAccumulatorIsRejected(Runtimes runtime)
+    {
+        var stream = Flow.from(() -> List.of(1, 2)).stream(IterableGenerator::new);
+        var accumulated = stream.accumulate();
+        var waiting = stream.waitFor(accumulated).accumulate().collect();
+
+        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compile(waiting)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testCycleThroughALongerChainIsRejected(Runtimes runtime)
+    {
+        var stream = Flow.from(() -> List.of(1, 2)).stream(IterableGenerator::new);
+        var sink = stream.pipe(i -> i * 2).accumulate().pipe(Collection::size).sink(size -> {});
+        var waiting = stream.pipe(i -> i + 1).waitFor(sink).accumulate().collect();
+
+        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compile(waiting)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testCycleBetweenStreamsIsRejected(Runtimes runtime)
+    {
+        var a = Flow.from(() -> List.of(1)).stream(IterableGenerator::new);
+        var b = Flow.from(() -> List.of(2)).stream(IterableGenerator::new);
+        var accumulatedA = a.accumulate();
+        var accumulatedB = b.waitFor(accumulatedA).accumulate();
+        var cycle = a.waitFor(accumulatedB).accumulate().collect();
+
+        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compile(cycle)));
+    }
+
+    /* waitFor creates the waiting node, so waiting for a node downstream of the current one forms no cycle */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testWaitingForADownstreamNodeIsNoCycle(Runtimes runtime) throws Exception
     {
         var source = Flow.from(() -> 1);
-        var tail = source.pipe(i -> i + 1).pipe(i -> i * 2);
-        source.after(tail);
+        var tail = source.pipe(i -> i + 1).pipe(i -> i * 2).collect("tail");
+        var waiting = source.waitFor(tail).collect("waiting");
 
-        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compile(tail)));
+        var output = runtime.run(waiting);
+
+        Assertions.assertEquals(4, output.get("tail", Integer.class));
+        Assertions.assertEquals(1, output.get("waiting", Integer.class));
     }
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
-    void testCycleBetweenSourcesIsRejected(Runtimes runtime)
-    {
-        var a = Flow.from(() -> "a");
-        var b = Flow.from(() -> "b");
-        var c = Flow.from(() -> "c");
-        a.after(b);
-        b.after(c);
-        c.after(a);
-
-        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compile(a)));
-    }
-
-    @ParameterizedTest(name = "{0}")
-    @EnumSource(Runtimes.class)
-    void testCycleDownstreamOfAValidSourceIsRejected(Runtimes runtime)
-    {
-        var source = Flow.from(() -> 1);
-        var a = source.pipe(i -> i + 1);
-        var b = a.pipe(i -> i * 2);
-        var c = b.pipe(i -> i - 3);
-        a.after(c);
-
-        Assertions.assertTimeoutPreemptively(LIMIT, () -> Assertions.assertThrows(CompilationException.class, () -> runtime.compile(source)));
-    }
-
-    @ParameterizedTest(name = "{0}")
-    @EnumSource(Runtimes.class)
-    void testDiamondWithAfterCompilesAndRuns(Runtimes runtime) throws Exception
+    void testDiamondWithWaitForCompilesAndRuns(Runtimes runtime) throws Exception
     {
         var trace = new StringBuffer();
         var source = Flow.from(() -> 1);
         var left = source.pipe(i -> i + 1);
         var right = source.pipe(i -> i * 10);
         var join = left.join(right, Integer::sum);
-        var log = Flow.from(() -> "log").sink(trace::append);
-        log.after(join);
+        var log = Flow.from(() -> "log").waitFor(join).sink(trace::append);
 
         var output = runtime.run(join.collect("sum"), log);
 
@@ -84,15 +99,5 @@ class CompilationContractTest
         var output = Assertions.assertTimeoutPreemptively(Duration.ofSeconds(1), () -> runtime.run(result));
 
         Assertions.assertEquals(30, output.get("result", Integer.class));
-    }
-
-    @ParameterizedTest(name = "{0}")
-    @EnumSource(Runtimes.class)
-    void testDirectReversalIsRejectedWhenDeclared(Runtimes runtime)
-    {
-        var source = Flow.from(() -> 1);
-        var pipe = source.pipe(i -> i + 1);
-
-        Assertions.assertThrows(RuntimeException.class, () -> source.after(pipe));
     }
 }

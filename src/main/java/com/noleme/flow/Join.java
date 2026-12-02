@@ -6,6 +6,7 @@ import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.interruption.Interruption;
 import com.noleme.flow.io.output.Recipient;
+import com.noleme.flow.node.Node;
 import com.noleme.flow.node.BiNode;
 import com.noleme.flow.stream.StreamGenerator;
 
@@ -72,6 +73,12 @@ public class Join<I1, I2, O> extends BiNode implements FlowOut<O>
         var pipe = new StreamGenerator<>(generatorSupplier);
         this.bind(pipe);
         return pipe;
+    }
+
+    @Override
+    public Pipe<O, O> waitFor(Node... others)
+    {
+        return waitingFor(this.pipe(value -> value), others);
     }
 
     /**

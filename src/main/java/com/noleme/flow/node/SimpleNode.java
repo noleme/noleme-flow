@@ -44,7 +44,7 @@ public abstract class SimpleNode<T> extends AbstractNode
             );
         this.downstream.add(other);
         other.upstream = this;
-        other.after(this);
+        other.require(this);
     }
 
     /**
