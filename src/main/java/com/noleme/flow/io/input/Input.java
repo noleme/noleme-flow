@@ -1,6 +1,8 @@
 package com.noleme.flow.io.input;
 
 /**
+ * The values a run provides to its {@link InputExtractor} sources, by key. An input is immutable.
+ *
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/12/23
  */
@@ -49,11 +51,12 @@ public interface Input
     }
 
     /**
+     * Inputs are immutable: this one is left as it is.
      *
-     * @param key
-     * @param value
-     * @return
-     * @param <T>
+     * @param key the key to provide a value for
+     * @param value the value, of the key's type
+     * @return a new input holding this input's values, and {@code value} under {@code key}
+     * @param <T> the type of the value
      */
     <T> InputMap and(Key<T> key, T value);
 

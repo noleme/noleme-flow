@@ -2,7 +2,6 @@ package com.noleme.flow.impl.parallel;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.ParallelOptions;
-import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.FlowCompiler;
 import com.noleme.flow.internal.Compiler;
 import com.noleme.flow.node.Node;
@@ -30,7 +29,7 @@ public class ParallelCompiler implements FlowCompiler<ParallelRuntime>
     }
 
     @Override
-    public ParallelRuntime compile(Collection<Node> inputNodes) throws CompilationException
+    public ParallelRuntime compile(Collection<Node> inputNodes)
     {
         return new ParallelRuntime(Compiler.compile(inputNodes), this.options);
     }

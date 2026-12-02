@@ -1,6 +1,5 @@
 package com.noleme.flow.impl.pipeline;
 
-import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.FlowCompiler;
 import com.noleme.flow.internal.Compiler;
 import com.noleme.flow.node.Node;
@@ -14,7 +13,7 @@ import java.util.Collection;
 public class PipelineCompiler implements FlowCompiler<PipelineRuntime>
 {
     @Override
-    public PipelineRuntime compile(Collection<Node> inputNodes) throws CompilationException
+    public PipelineRuntime compile(Collection<Node> inputNodes)
     {
         return new PipelineRuntime(Compiler.compile(inputNodes));
     }
