@@ -377,7 +377,8 @@ class CompilerTest
     {
         assertRejected("accumulates", () -> Flow.from(() -> 1).name("one").accumulate());
         assertRejected("collects", () -> Flow.from(() -> List.of(1)).stream(IterableGenerator::new).collect());
-        assertRejected("collects", () -> Flow.from(() -> List.of(1)).stream(IterableGenerator::new).pipe(i -> i).sample("item").accumulate());
+        assertRejected("collects pipe#", () -> Flow.from(() -> List.of(1)).stream(IterableGenerator::new).pipe(i -> i).name("pipe").sample("item").accumulate());
+        assertRejected("as \"item\"", () -> Flow.from(() -> List.of(1)).stream(IterableGenerator::new).pipe(i -> i).sample("item").accumulate());
         assertRejected("joins", () -> {
             var left = Flow.from(() -> List.of(1)).stream(IterableGenerator::new);
             var right = Flow.from(() -> List.of(2)).stream(IterableGenerator::new);

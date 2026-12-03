@@ -1,6 +1,7 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.WriteableOutput;
 
@@ -185,17 +186,17 @@ public final class SerialLoop
                 /* The supplier itself interrupted: the stream doesn't start */
                 case Outcome.Interrupted _ -> hasNext = false;
                 case Outcome.Completed _ -> throw new IllegalStateException("A generator step completed without generating: " + generatorId);
-                case Outcome.Generated(_, var created, var item, var more) -> {
+                case Outcome.Generated(_, var created, var next) -> {
                     generator = Optional.of(created);
-                    hasNext = more;
-                    if (item.isPresent())
-                    {
-                        if (item.get() instanceof Outcome.Completed(_, var value))
-                        {
+                    switch (next) {
+                        case Next.Item<?>(var value) -> {
                             run.heap.push(slot, value, this.consumers[index]);
                             this.runItem(index, scope, run);
+                            items++;
                         }
-                        items++;
+                        /* The next activation tries the same item again */
+                        case Next.Skip<?> _ -> {}
+                        case Next.End<?> _ -> hasNext = false;
                     }
                 }
             }
@@ -238,7 +239,7 @@ public final class SerialLoop
             }
             case Outcome.Interrupted _ -> this.block(index, run.blocked[this.levels[index]], from, to);
             case Outcome.Failed(var slot, var error) -> throw new StepFailure(slot, error);
-            case Outcome.Generated(var slot, _, _, _) -> throw new IllegalStateException("Only a generator step generates: " + slot.step());
+            case Outcome.Generated(var slot, _, _) -> throw new IllegalStateException("Only a generator step generates: " + slot.step());
         }
     }
 

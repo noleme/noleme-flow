@@ -31,7 +31,7 @@ class SchedulerTest
         Assertions.assertEquals(Set.of(script.root("customers"), script.root("rows")), script.poll());
         script.complete(script.root("rows"));
         Assertions.assertEquals(Set.of(script.activation("gen", 0)), script.poll());
-        script.activated(script.activation("gen", 0), Event.ItemKind.VALUE, false);
+        script.activated(script.activation("gen", 0), Event.Yield.ITEM);
         Assertions.assertEquals(Set.of(script.member("a", 0), script.member("b", 0)), script.poll());
 
         Assertions.assertEquals(List.of(), script.interrupt(script.member("a", 0)));
@@ -41,7 +41,8 @@ class SchedulerTest
         script.complete(script.root("customers"));
         Assertions.assertEquals(Set.of(script.member("join", 0)), script.poll());
 
-        Assertions.assertEquals(List.of(script.itemClosed("gen", 0), script.streamClosed("gen")), script.complete(script.member("join", 0)));
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.complete(script.member("join", 0)));
+        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 1)), Event.Yield.END));
         Assertions.assertEquals(
             Set.of(new Command.Dispatch(script.root("rejects"), 1), new Command.Dispatch(script.root("sales"), 1)),
             Set.copyOf(script.scheduler.poll(Integer.MAX_VALUE))
@@ -51,21 +52,21 @@ class SchedulerTest
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
 
-    /* Case 2, B5: an interrupted generate() opens no item, mid-stream as at the end of input */
+    /* Case 2, B5: a skip opens no item and leaves its index to the next activation, and an end closes the stream */
     @Test
-    void testInterruptedGenerate() throws Exception
+    void testSkipAndEnd() throws Exception
     {
         var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).name("gen").pipe(i -> i).name("pipe").accumulate(List::copyOf).name("acc");
         var script = new Script(OptionalInt.empty(), acc);
 
         script.complete(script.poll(script.root("source")));
-        script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.INTERRUPTED, true);
-        script.activated(script.poll(script.activation("gen", 1)), Event.ItemKind.VALUE, true);
-        Assertions.assertEquals(List.of(script.itemClosed("gen", 1)), script.complete(script.poll(script.member("pipe", 1))));
-        /* The ReaderGenerator contract: the call that finds the end of input interrupts */
-        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 2)), Event.ItemKind.INTERRUPTED, false));
+        Assertions.assertEquals(List.of(), script.activated(script.poll(script.activation("gen", 0)), Event.Yield.SKIP));
+        /* The same slot, dispatched again */
+        script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM);
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.complete(script.poll(script.member("pipe", 0))));
+        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 1)), Event.Yield.END));
 
-        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 3)), script.scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 1)), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
@@ -81,7 +82,7 @@ class SchedulerTest
         Assertions.assertEquals(Set.of(script.root("source"), script.root("other")), script.poll());
         script.complete(script.root("source"));
         script.complete(script.root("other"));
-        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.NONE, false));
+        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 0)), Event.Yield.END));
 
         Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 0)), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
@@ -115,8 +116,8 @@ class SchedulerTest
         var script = joinedToFactor();
 
         script.complete(script.root("source"));
-        script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.VALUE, true);
-        script.activated(script.poll(script.activation("gen", 1)), Event.ItemKind.VALUE, true);
+        script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM);
+        script.activated(script.poll(script.activation("gen", 1)), Event.Yield.ITEM);
         Assertions.assertEquals(Set.of(), script.poll());
 
         script.complete(script.root("factor"));
@@ -126,9 +127,11 @@ class SchedulerTest
         Assertions.assertEquals(Set.of(script.member("pipe", 0), script.member("pipe", 1)), script.poll());
         script.complete(script.member("pipe", 0));
         script.complete(script.member("pipe", 1));
-        script.activated(script.poll(script.activation("gen", 2)), Event.ItemKind.VALUE, false);
+        script.activated(script.poll(script.activation("gen", 2)), Event.Yield.ITEM);
         /* Opened after the value completed */
-        script.complete(script.poll(script.member("join", 2)));
+        Assertions.assertEquals(Set.of(script.member("join", 2), script.activation("gen", 3)), script.poll());
+        Assertions.assertEquals(List.of(), script.activated(script.activation("gen", 3), Event.Yield.END));
+        script.complete(script.member("join", 2));
         Assertions.assertEquals(List.of(script.itemClosed("gen", 2), script.streamClosed("gen")), script.complete(script.poll(script.member("pipe", 2))));
 
         script.complete(script.poll(script.root("acc")));
@@ -142,14 +145,12 @@ class SchedulerTest
         var script = joinedToFactor();
 
         script.complete(script.root("source"));
-        script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.VALUE, true);
-        script.activated(script.poll(script.activation("gen", 1)), Event.ItemKind.VALUE, true);
+        script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM);
+        script.activated(script.poll(script.activation("gen", 1)), Event.Yield.ITEM);
 
         Assertions.assertEquals(List.of(script.itemClosed("gen", 0), script.itemClosed("gen", 1)), script.interrupt(script.root("factor")));
-        Assertions.assertEquals(
-            List.of(script.itemClosed("gen", 2), script.streamClosed("gen")),
-            script.activated(script.poll(script.activation("gen", 2)), Event.ItemKind.VALUE, false)
-        );
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 2)), script.activated(script.poll(script.activation("gen", 2)), Event.Yield.ITEM));
+        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 3)), Event.Yield.END));
 
         Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 3)), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
@@ -211,7 +212,7 @@ class SchedulerTest
         var script = new Script(OptionalInt.empty(), acc);
 
         script.complete(script.poll(script.root("source")));
-        script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.VALUE, true);
+        script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM);
         Assertions.assertEquals(Set.of(script.member("pipe", 0)), script.poll());
         script.complete(script.member("pipe", 0));
         Assertions.assertEquals(Set.of(script.activation("gen", 1)), script.poll());
@@ -228,10 +229,10 @@ class SchedulerTest
         script.poll(script.activation("gen", 0));
         for (int k = 0; k < 3; k++)
         {
-            script.activated(script.activation("gen", k), Event.ItemKind.VALUE, true);
+            script.activated(script.activation("gen", k), Event.Yield.ITEM);
             Assertions.assertEquals(Set.of(script.member("pipe", k), script.activation("gen", k + 1)), script.poll());
         }
-        script.activated(script.activation("gen", 3), Event.ItemKind.VALUE, true);
+        script.activated(script.activation("gen", 3), Event.Yield.ITEM);
         Assertions.assertEquals(Set.of(script.member("pipe", 3)), script.poll());
 
         script.complete(script.member("pipe", 1));
@@ -261,11 +262,9 @@ class SchedulerTest
         var script = new Script(OptionalInt.empty(), acc);
 
         script.complete(script.poll(script.root("source")));
-        Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.activated(script.poll(script.activation("gen", 0)), Event.ItemKind.VALUE, true));
-        Assertions.assertEquals(
-            List.of(script.itemClosed("gen", 1), script.streamClosed("gen")),
-            script.activated(script.poll(script.activation("gen", 1)), Event.ItemKind.VALUE, false)
-        );
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM));
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 1)), script.activated(script.poll(script.activation("gen", 1)), Event.Yield.ITEM));
+        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 2)), Event.Yield.END));
 
         Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 2)), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
@@ -311,11 +310,12 @@ class SchedulerTest
         script.complete(script.root("source-2"));
         script.complete(script.root("audit"));
         Assertions.assertEquals(Set.of(script.activation("gen-1", 0), script.activation("gen-2", 0)), script.poll());
-        script.activated(script.activation("gen-2", 0), Event.ItemKind.VALUE, false);
-        script.activated(script.activation("gen-1", 0), Event.ItemKind.VALUE, false);
+        script.activated(script.activation("gen-2", 0), Event.Yield.ITEM);
+        script.activated(script.activation("gen-1", 0), Event.Yield.ITEM);
         Assertions.assertEquals(Set.of(script.member("pipe-1", "gen-1", 0)), script.poll());
 
-        Assertions.assertEquals(List.of(script.itemClosed("gen-1", 0), script.streamClosed("gen-1")), script.complete(script.member("pipe-1", "gen-1", 0)));
+        Assertions.assertEquals(List.of(script.itemClosed("gen-1", 0)), script.complete(script.member("pipe-1", "gen-1", 0)));
+        Assertions.assertEquals(List.of(script.streamClosed("gen-1")), script.activated(script.poll(script.activation("gen-1", 1)), Event.Yield.END));
         Assertions.assertEquals(Set.of(script.root("acc-1")), script.poll());
         script.complete(script.root("acc-1"));
         Assertions.assertEquals(Set.of(script.root("audit-wait"), script.member("pipe-2", "gen-2", 0)), script.poll());
@@ -328,13 +328,45 @@ class SchedulerTest
         var script = new Script(OptionalInt.empty(), acc);
 
         Assertions.assertThrows(IllegalStateException.class, () -> script.complete(script.root("acc")));
-        Assertions.assertThrows(IllegalStateException.class, () -> script.activated(script.poll(script.root("source")), Event.ItemKind.VALUE, false));
+        Assertions.assertThrows(IllegalStateException.class, () -> script.activated(script.poll(script.root("source")), Event.Yield.ITEM));
 
         var fresh = new Script(OptionalInt.empty(), acc);
         fresh.complete(fresh.poll(fresh.root("source")));
         Assertions.assertThrows(IllegalStateException.class, () -> fresh.complete(fresh.poll(fresh.activation("gen", 0))));
         Assertions.assertThrows(IllegalArgumentException.class, () -> new Event.Ended(fresh.root("source"), Ending.BLOCKED));
-        Assertions.assertThrows(IllegalArgumentException.class, () -> new Event.Activated(fresh.activation("gen", 0), Event.ItemKind.NONE, true));
+    }
+
+    /* 4b: an item stays open, and counts against its stream's cap, until the stream it starts closed and its accumulator ran */
+    @Test
+    void testItemOutlivesTheStreamItStarts() throws Exception
+    {
+        var acc = Flow.from(() -> List.of(List.of(1))).name("source").stream(IterableGenerator::new).name("gen")
+            .stream(IterableGenerator::new).name("inner")
+            .accumulate(List::copyOf).name("inner-acc")
+            .accumulate(List::copyOf).name("acc")
+        ;
+        var script = new Script(OptionalInt.empty(), acc);
+        var outer = item(script.id("gen"), 0);
+        var inner = script.id("inner");
+
+        script.complete(script.poll(script.root("source")));
+        script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM);
+        Assertions.assertEquals(
+            List.of(new Command.ItemClosed(new Scope.Item(outer, inner, 0))),
+            script.activated(script.poll(new Slot(inner, new Scope.Item(outer, inner, 0))), Event.Yield.ITEM)
+        );
+        Assertions.assertEquals(
+            List.of(new Command.StreamClosed(inner, outer)),
+            script.activated(script.poll(new Slot(inner, new Scope.Item(outer, inner, 1))), Event.Yield.END)
+        );
+
+        /* The outer item is still open: its stream doesn't activate again until its accumulator ran */
+        var innerAcc = script.poll(new Slot(script.id("inner-acc"), outer));
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.complete(innerAcc));
+        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 1)), Event.Yield.END));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 1)), script.scheduler.poll(Integer.MAX_VALUE));
+        script.complete(script.root("acc"));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
 
     /* A step waits on an input nothing produces: the run reports a stall instead of waiting forever */
@@ -462,9 +494,9 @@ class SchedulerTest
             return this.scheduler.apply(new Event.Ended(slot, Ending.INTERRUPTED));
         }
 
-        List<Command> activated(Slot slot, Event.ItemKind item, boolean hasNext)
+        List<Command> activated(Slot slot, Event.Yield next)
         {
-            return this.scheduler.apply(new Event.Activated(slot, item, hasNext));
+            return this.scheduler.apply(new Event.Activated(slot, next));
         }
     }
 }

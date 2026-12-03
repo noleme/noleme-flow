@@ -25,16 +25,12 @@ public class IntegerGenerator implements Generator<Integer>
     }
 
     @Override
-    public boolean hasNext()
+    public Next<Integer> next()
     {
-        return this.i < this.max;
-    }
-
-    @Override
-    public Integer generate()
-    {
+        if (this.i >= this.max)
+            return Next.end();
         int value = this.i;
         this.i = this.func.apply(this.i);
-        return value;
+        return Next.item(value);
     }
 }

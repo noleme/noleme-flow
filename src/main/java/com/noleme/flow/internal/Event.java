@@ -1,5 +1,7 @@
 package com.noleme.flow.internal;
 
+import com.noleme.flow.actor.generator.Next;
+
 import java.util.Objects;
 
 /**
@@ -19,11 +21,11 @@ public sealed interface Event
             case Outcome.Completed(var slot, _) -> new Ended(slot, Ending.COMPLETED);
             case Outcome.Interrupted(var slot) -> new Ended(slot, Ending.INTERRUPTED);
             case Outcome.Failed(var slot, var error) -> new Aborted(slot, error);
-            case Outcome.Generated(var slot, _, var item, var hasNext) -> new Activated(
-                slot,
-                item.map(i -> i instanceof Outcome.Completed ? ItemKind.VALUE : ItemKind.INTERRUPTED).orElse(ItemKind.NONE),
-                hasNext
-            );
+            case Outcome.Generated(var slot, _, var next) -> new Activated(slot, switch (next) {
+                case Next.Item<?> _ -> Yield.ITEM;
+                case Next.Skip<?> _ -> Yield.SKIP;
+                case Next.End<?> _ -> Yield.END;
+            });
         };
     }
 
@@ -31,8 +33,7 @@ public sealed interface Event
      * The slot's step ran to its end.
      *
      * @param ending {@link Ending#COMPLETED} or {@link Ending#INTERRUPTED}; for a generator activation, only
-     *               {@link Ending#INTERRUPTED}, when its supplier or its {@code hasNext()} interrupted, which ends its
-     *               stream after the items it already generated
+     *               {@link Ending#INTERRUPTED}, when its supplier interrupted, which leaves its stream empty
      */
     record Ended(Slot slot, Ending ending) implements Event
     {
@@ -48,17 +49,14 @@ public sealed interface Event
     /**
      * A generator activation ran.
      *
-     * @param item what it generated
-     * @param hasNext whether the generator may generate another item
+     * @param next what the generator yielded
      */
-    record Activated(Slot slot, ItemKind item, boolean hasNext) implements Event
+    record Activated(Slot slot, Yield next) implements Event
     {
         public Activated
         {
             Objects.requireNonNull(slot, "slot cannot be null");
-            Objects.requireNonNull(item, "item cannot be null");
-            if (item == ItemKind.NONE && hasNext)
-                throw new IllegalArgumentException("a generator with nothing to generate can't have a next item: " + slot);
+            Objects.requireNonNull(next, "next cannot be null");
         }
     }
 
@@ -77,13 +75,16 @@ public sealed interface Event
         }
     }
 
-    enum ItemKind
+    /**
+     * What a generator activation yielded, without its value.
+     */
+    enum Yield
     {
-        /** A value: its item opens. */
-        VALUE,
-        /** {@code generate()} interrupted: the item takes an index, and holds nothing. */
-        INTERRUPTED,
-        /** A new generator had nothing to generate. */
-        NONE,
+        /** An item: it opens, and takes the stream's next index. */
+        ITEM,
+        /** Nothing this time: the next activation tries the same index again. */
+        SKIP,
+        /** The stream won't generate again. */
+        END,
     }
 }

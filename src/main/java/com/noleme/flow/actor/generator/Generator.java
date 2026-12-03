@@ -1,23 +1,21 @@
 package com.noleme.flow.actor.generator;
 
 /**
- * @author Pierre Lecerf (plecerf@lumiomedical.com)
- * Created on 2020/12/03
+ * Yields the items of one stream instance, one per call to {@link #next()}: a stream's supplier creates one generator
+ * per value upstream.
+ * <p>
+ * After an {@link Next.Item} or a {@link Next.Skip}, the runtime calls {@code next()} again; after an {@link Next.End},
+ * never. Calls are never concurrent, but may come from different threads, so a generator needs no locks but mustn't rely
+ * on thread-local state. With a {@code maxParallelism} above 1, the steps of earlier items run while {@code next()} does.
+ * <p>
+ * An exception fails the run. An interruption ({@code InterruptionException}) ends the stream after the items already
+ * generated, as a supplier that interrupts yields an empty stream.
  */
-public interface Generator <O>
+@FunctionalInterface
+public interface Generator<O>
 {
     /**
-     * This method should return true if the generator is active, false otherwise.
-     * An active generator still has elements to provide, an inactive generator effectively means the stream is dried up.
-     *
-     * @return true if the generator is still active, false otherwise
+     * @return the next item, a skip, or the end of the stream; never null
      */
-    boolean hasNext();
-
-    /**
-     * This method should return the next element of the stream each time it is called or null if it has reached the end.
-     *
-     * @throws Exception
-     */
-    O generate() throws Exception;
+    Next<O> next() throws Exception;
 }

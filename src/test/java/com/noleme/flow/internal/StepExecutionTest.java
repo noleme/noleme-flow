@@ -2,6 +2,7 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.actor.extractor.ExtractionException;
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.io.input.Input;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -71,12 +72,12 @@ class StepExecutionTest
         }, Optional.of(B), 1);
 
         var first = Assertions.assertInstanceOf(Outcome.Generated.class, execute(step, List.of(List.of("x", "y")), Input.empty()));
-        Assertions.assertEquals(Optional.of(new Outcome.Completed(SLOT, "x")), first.item());
-        Assertions.assertTrue(first.hasNext());
+        Assertions.assertEquals(Next.item("x"), first.next());
 
         var second = Assertions.assertInstanceOf(Outcome.Generated.class, StepExecution.execute(step, SLOT, List.of(List.of("x", "y")), Input.empty(), Optional.of(first.generator())));
-        Assertions.assertEquals(Optional.of(new Outcome.Completed(SLOT, "y")), second.item());
-        Assertions.assertFalse(second.hasNext());
+        Assertions.assertEquals(Next.item("y"), second.next());
+        var third = Assertions.assertInstanceOf(Outcome.Generated.class, StepExecution.execute(step, SLOT, List.of(), Input.empty(), Optional.of(first.generator())));
+        Assertions.assertEquals(Next.end(), third.next());
         Assertions.assertEquals(1, created.get());
     }
 
@@ -87,20 +88,27 @@ class StepExecutionTest
 
         var outcome = Assertions.assertInstanceOf(Outcome.Generated.class, execute(step, List.of(), Input.empty()));
 
-        Assertions.assertEquals(Optional.empty(), outcome.item());
-        Assertions.assertFalse(outcome.hasNext());
+        Assertions.assertEquals(Next.end(), outcome.next());
     }
 
-    /* The ReaderGenerator contract: the call that finds the end of input sets hasNext to false and interrupts */
+    /* The ReaderGenerator contract: the call that finds the end of input interrupts, which ends the stream */
     @Test
-    void testInterruptedItemCarriesHasNext()
+    void testInterruptedNextEndsTheStream()
     {
-        var step = new Step.Generate(A, _ -> new EndInterrupting(), Optional.empty(), 1);
+        var step = new Step.Generate(A, _ -> () -> { throw interrupt(); }, Optional.empty(), 1);
 
         var outcome = Assertions.assertInstanceOf(Outcome.Generated.class, execute(step, List.of(), Input.empty()));
 
-        Assertions.assertEquals(Optional.of(new Outcome.Interrupted(SLOT)), outcome.item());
-        Assertions.assertFalse(outcome.hasNext());
+        Assertions.assertEquals(Next.end(), outcome.next());
+    }
+
+    /* A supplier that interrupts creates no generator: its stream doesn't start */
+    @Test
+    void testInterruptedSupplier()
+    {
+        var step = new Step.Generate(A, _ -> { throw interrupt(); }, Optional.empty(), 1);
+
+        Assertions.assertEquals(new Outcome.Interrupted(SLOT), execute(step, List.of(), Input.empty()));
     }
 
     @Test
@@ -109,7 +117,9 @@ class StepExecutionTest
         var boom = new IllegalStateException("boom");
 
         Assertions.assertEquals(new Outcome.Failed(SLOT, boom), execute(new Step.Generate(A, _ -> { throw boom; }, Optional.empty(), 1), List.of(), Input.empty()));
-        Assertions.assertEquals(new Outcome.Failed(SLOT, boom), execute(new Step.Generate(A, _ -> new Failing(boom), Optional.empty(), 1), List.of(), Input.empty()));
+        Assertions.assertEquals(new Outcome.Failed(SLOT, boom), execute(new Step.Generate(A, _ -> () -> { throw boom; }, Optional.empty(), 1), List.of(), Input.empty()));
+        var nulled = Assertions.assertInstanceOf(Outcome.Failed.class, execute(new Step.Generate(A, _ -> () -> null, Optional.empty(), 1), List.of(), Input.empty()));
+        Assertions.assertTrue(nulled.error().getMessage().contains("returned null"), nulled.error().getMessage());
     }
 
     private static Outcome execute(Step step, List<Object> inputs, Input input)
@@ -120,51 +130,9 @@ class StepExecutionTest
     private record Items<T>(Iterator<T> iterator) implements Generator<T>
     {
         @Override
-        public boolean hasNext()
+        public Next<T> next()
         {
-            return this.iterator.hasNext();
-        }
-
-        @Override
-        public T generate()
-        {
-            return this.iterator.next();
-        }
-    }
-
-    /**
-     * Has nothing to give, but only finds out by trying, as a reader at the end of its input does.
-     */
-    private static final class EndInterrupting implements Generator<String>
-    {
-        private boolean hasNext = true;
-
-        @Override
-        public boolean hasNext()
-        {
-            return this.hasNext;
-        }
-
-        @Override
-        public String generate()
-        {
-            this.hasNext = false;
-            throw interrupt();
-        }
-    }
-
-    private record Failing(RuntimeException error) implements Generator<String>
-    {
-        @Override
-        public boolean hasNext()
-        {
-            return true;
-        }
-
-        @Override
-        public String generate()
-        {
-            throw this.error;
+            return this.iterator.hasNext() ? Next.item(this.iterator.next()) : Next.end();
         }
     }
 }

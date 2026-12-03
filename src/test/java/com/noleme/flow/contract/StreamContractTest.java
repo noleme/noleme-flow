@@ -2,6 +2,8 @@ package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -12,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static com.noleme.flow.interruption.InterruptionException.interrupt;
@@ -43,7 +46,7 @@ class StreamContractTest
 
     @ParameterizedTest(name = "{0}, parallelism {1}")
     @MethodSource("runtimes")
-    void testGeneratorInterruptingOneItemContinues(Runtimes runtime, int parallelism) throws Exception
+    void testGeneratorSkippingOneItemContinues(Runtimes runtime, int parallelism) throws Exception
     {
         var result = Flow.from(() -> List.of(1, 2, 3, 4, 5))
             .stream(list -> new SkippingGenerator(list, 3)).setMaxParallelism(parallelism)
@@ -53,6 +56,63 @@ class StreamContractTest
         ;
 
         Assertions.assertEquals(List.of(10, 20, 40, 50), runtime.run(result).get(result));
+    }
+
+    /* An interruption from next() ends the stream after the items already generated */
+    @ParameterizedTest(name = "{0}, parallelism {1}")
+    @MethodSource("runtimes")
+    void testGeneratorInterruptingMidStreamEndsIt(Runtimes runtime, int parallelism) throws Exception
+    {
+        var calls = new AtomicInteger();
+        var result = Flow.from(() -> List.of(1, 2, 3, 4, 5))
+            .stream(list -> {
+                var iterator = list.iterator();
+                return () -> {
+                    calls.incrementAndGet();
+                    int value = iterator.next();
+                    if (value == 3)
+                        throw interrupt();
+                    return Next.item(value);
+                };
+            }).setMaxParallelism(parallelism)
+            .pipe(i -> i * 10)
+            .accumulate(StreamContractTest::sorted)
+            .collect()
+        ;
+
+        Assertions.assertEquals(List.of(10, 20), runtime.run(result).get(result));
+        Assertions.assertEquals(3, calls.get());
+    }
+
+    /* A generator that returns null breaks its contract: the run fails, naming the generator */
+    @ParameterizedTest(name = "{0}, parallelism {1}")
+    @MethodSource("runtimes")
+    void testGeneratorReturningNullFailsTheRun(Runtimes runtime, int parallelism)
+    {
+        var result = Flow.from(() -> 1)
+            .<Integer>stream(_ -> () -> null).setMaxParallelism(parallelism).name("nulls")
+            .accumulate(StreamContractTest::sorted)
+            .collect()
+        ;
+
+        var thrown = Assertions.assertThrows(RunException.class, () -> runtime.run(result));
+        Assertions.assertTrue(thrown.getMessage().contains("nulls"), thrown.getMessage());
+    }
+
+    /* A generator is a single method: a lambda will do */
+    @ParameterizedTest(name = "{0}, parallelism {1}")
+    @MethodSource("runtimes")
+    void testLambdaGenerator(Runtimes runtime, int parallelism) throws Exception
+    {
+        var result = Flow.stream(() -> {
+                var letters = List.of("a", "b", "c").iterator();
+                return () -> letters.hasNext() ? Next.item(letters.next()) : Next.end();
+            }).setMaxParallelism(parallelism)
+            .accumulate(List::copyOf)
+            .collect()
+        ;
+
+        Assertions.assertEquals(List.of("a", "b", "c"), runtime.run(result).get(result));
     }
 
     @ParameterizedTest(name = "{0}, parallelism {1}")
@@ -240,7 +300,6 @@ class StreamContractTest
     private static class EndInterruptingGenerator<T> implements Generator<T>
     {
         private final Iterator<T> iterator;
-        private volatile boolean hasNext = true;
 
         EndInterruptingGenerator(List<T> items)
         {
@@ -248,29 +307,22 @@ class StreamContractTest
         }
 
         @Override
-        public boolean hasNext()
-        {
-            return this.hasNext;
-        }
-
-        @Override
-        public T generate()
+        public Next<T> next()
         {
             if (this.iterator.hasNext())
-                return this.iterator.next();
-            this.hasNext = false;
+                return Next.item(this.iterator.next());
             throw interrupt();
         }
     }
 
     /**
-     * Interrupts on one value, and goes on with the next ones.
+     * Skips one value, and goes on with the next ones.
      */
     private static class SkippingGenerator implements Generator<Integer>
     {
         private final List<Integer> items;
         private final int skipped;
-        private volatile int index;
+        private int index;
 
         SkippingGenerator(List<Integer> items, int skipped)
         {
@@ -279,18 +331,12 @@ class StreamContractTest
         }
 
         @Override
-        public boolean hasNext()
+        public Next<Integer> next()
         {
-            return this.index < this.items.size();
-        }
-
-        @Override
-        public Integer generate()
-        {
+            if (this.index >= this.items.size())
+                return Next.end();
             int value = this.items.get(this.index++);
-            if (value == this.skipped)
-                throw interrupt();
-            return value;
+            return value == this.skipped ? Next.skip() : Next.item(value);
         }
     }
 }

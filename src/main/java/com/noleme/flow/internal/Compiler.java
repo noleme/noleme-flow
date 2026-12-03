@@ -179,9 +179,9 @@ public final class Compiler
             case Step.ReadInput _, Step.Extract _ -> List.of();
             case Step.Transform(_, _, var input) -> scopes.get(input);
             case Step.Load(_, _, var input) -> scopes.get(input);
-            case Step.Collect(var id, _, var input) -> {
+            case Step.Collect(var id, var identifier, var input) -> {
                 if (!scopes.get(input).isEmpty())
-                    throw new CompilationException("Node " + id + " collects " + input + ", which runs once per item of a stream: accumulate it first");
+                    throw new CompilationException("Node " + id + " collects " + input + " as \"" + identifier + "\", but " + input + " runs once per item of a stream: accumulate it first");
                 yield List.of();
             }
             case Step.Combine(var id, _, var left, var right) -> {

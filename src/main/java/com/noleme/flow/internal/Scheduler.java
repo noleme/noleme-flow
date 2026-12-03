@@ -113,12 +113,12 @@ public final class Scheduler
             case Event.Ended(var slot, var ending) when isActivation(slot) -> {
                 if (ending == Ending.COMPLETED)
                     throw new IllegalStateException("activation " + slot + " completed without saying what it generated");
-                /* Its supplier or its hasNext() interrupted: the stream ends after the items it already generated */
+                /* Its supplier interrupted: the stream doesn't start */
                 this.streams.get(streamOf(slot)).exhausted = true;
                 this.end(slot, ending);
             }
             case Event.Ended(var slot, var ending) -> this.end(slot, ending);
-            case Event.Activated(var slot, var item, var hasNext) -> this.activated(slot, item, hasNext);
+            case Event.Activated(var slot, var next) -> this.activated(slot, next);
         }
         return this.conclude();
     }
@@ -195,18 +195,24 @@ public final class Scheduler
         return this.slots.get(slot) instanceof State.Ended(var ending) ? Optional.of(ending) : Optional.empty();
     }
 
-    private void activated(Slot slot, Event.ItemKind item, boolean hasNext)
+    /**
+     * An activation ended: an item takes the stream's next index and opens, a skip leaves the index to the next
+     * activation, which is then the same slot again, and an end exhausts the stream.
+     */
+    private void activated(Slot slot, Event.Yield next)
     {
         if (!(slot.scope() instanceof Scope.Item scope && isActivation(slot)))
             throw new IllegalStateException("only a generator activation generates, not " + slot);
 
         var key = streamOf(slot);
         var stream = this.streams.get(key);
-        stream.exhausted = !hasNext;
-        if (item != Event.ItemKind.NONE)
-            stream.items++;
-        this.end(slot, item == Event.ItemKind.INTERRUPTED ? Ending.INTERRUPTED : Ending.COMPLETED);
-        if (item == Event.ItemKind.VALUE)
+        switch (next) {
+            case ITEM -> stream.items++;
+            case SKIP -> {}
+            case END -> stream.exhausted = true;
+        }
+        this.end(slot, Ending.COMPLETED);
+        if (next == Event.Yield.ITEM)
             this.openItem(key, stream, scope);
     }
 
@@ -557,7 +563,7 @@ public final class Scheduler
         final Map<Long, Integer> openItems = new LinkedHashMap<>();
         /* Slots that wait for the stream to close */
         final List<Slot> waiters = new ArrayList<>();
-        /* Activations that generated an item, interrupted ones included: also the next activation's index */
+        /* Activations that yielded an item: also the next activation's index */
         long items;
         /* An activation was created, and hasn't ended: activations run one at a time */
         boolean activationOutstanding;

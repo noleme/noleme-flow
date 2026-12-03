@@ -2,6 +2,7 @@ package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.parallel.ParallelRunException;
 import com.noleme.flow.impl.pipeline.PipelineRunException;
@@ -207,18 +208,14 @@ class FailureContractTest
         }
 
         @Override
-        public boolean hasNext()
+        public Next<T> next()
         {
-            return this.calls.get() < this.items.size();
-        }
-
-        @Override
-        public T generate()
-        {
+            if (this.calls.get() >= this.items.size())
+                return Next.end();
             int call = this.calls.incrementAndGet();
             if (call == this.failingCall)
                 throw this.error;
-            return this.items.get(call - 1);
+            return Next.item(this.items.get(call - 1));
         }
     }
 
@@ -232,13 +229,7 @@ class FailureContractTest
         }
 
         @Override
-        public boolean hasNext()
-        {
-            return true;
-        }
-
-        @Override
-        public T generate()
+        public Next<T> next()
         {
             throw this.error;
         }
