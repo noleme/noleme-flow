@@ -1,6 +1,7 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.WriteableOutput;
@@ -199,10 +200,10 @@ public final class ParallelLoop
                         this.output.set(identifier, value);
                     this.heap.push(slot, value, flow.consumersOf(slot.step()));
                 }
-                case Outcome.Generated(var slot, var generator, var item, _) -> {
+                case Outcome.Generated(var slot, var generator, var next) -> {
                     var scope = (Scope.Item) slot.scope();
                     this.heap.keepGenerator(scope.generator(), scope.parent(), generator);
-                    if (item.isPresent() && item.get() instanceof Outcome.Completed(_, var value))
+                    if (next instanceof Next.Item<?>(var value))
                         this.heap.push(slot, value, flow.consumersOf(slot.step()));
                 }
                 case Outcome.Interrupted _, Outcome.Failed _ -> {}

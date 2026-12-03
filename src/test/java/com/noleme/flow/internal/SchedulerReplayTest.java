@@ -2,6 +2,7 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.OutputMap;
@@ -36,7 +37,7 @@ class SchedulerReplayTest
 {
     private static final int SEEDS = 300;
 
-    /* Each case stays small enough to run every order: about 64,000 orders in all, 22,000 of them on nested streams */
+    /* Each case stays small enough to run every order: about 104,000 orders in all, 45,000 of them on nested streams */
     @Test
     void testSmallFlowsInEveryOrder() throws Exception
     {
@@ -53,7 +54,7 @@ class SchedulerReplayTest
             Case.of("two-accumulators", OptionalInt.empty(), twoAccumulators(2, 2)),
             Case.of("nested-join", OptionalInt.of(2), nestedJoin(2, 2)),
             Case.of("nested-wait", OptionalInt.empty(), nestedWait(2)),
-            Case.of("three-levels", OptionalInt.of(2), threeLevels(2)),
+            Case.of("three-levels", OptionalInt.of(2), threeLevels(List.of(List.of(List.of(1, 2), List.of()), List.of()), 2)),
             Case.of("nested-failures", OptionalInt.of(3), nestedFailures(2, 2))
         ))
         {
@@ -64,7 +65,7 @@ class SchedulerReplayTest
             }
             while (orders.next());
         }
-        Assertions.assertTrue(runs > 60_000, "only " + runs + " orders were run");
+        Assertions.assertTrue(runs > 100_000, "only " + runs + " orders were run");
     }
 
     @Test
@@ -77,7 +78,7 @@ class SchedulerReplayTest
                 Case all = Case.of(
                     "all", maxConcurrency,
                     orders(8, parallelism), blocked(6), diamond(), emptyJoin(parallelism), direct(6, parallelism), waitingStream(6, parallelism), lostJoin(6, parallelism),
-                    twoAccumulators(6, parallelism), nested(4, 5, parallelism), threeLevels(parallelism)
+                    twoAccumulators(6, parallelism), nested(4, 5, parallelism), threeLevels(List.of(List.of(List.of(1, 2), List.of()), List.of(List.of(3))), parallelism)
                 );
                 Case failing = Case.of("failures", maxConcurrency, orders(6, parallelism), failures(6, parallelism), nestedFailures(4, parallelism));
                 for (Case flow : List.of(all, failing))
@@ -327,9 +328,8 @@ class SchedulerReplayTest
     /**
      * Three levels, with an empty innermost stream and an interruption in the innermost items.
      */
-    private static Part threeLevels(int parallelism)
+    private static Part threeLevels(List<List<List<Integer>>> tree, int parallelism)
     {
-        List<List<List<Integer>>> tree = List.of(List.of(List.of(1, 2), List.of()), List.of(List.of(3)));
         var all = Flow.from(() -> tree).name("tree")
             .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("directories")
             .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("files")
@@ -571,7 +571,7 @@ class SchedulerReplayTest
 
             if (isActivation(slot))
             {
-                Assertions.assertEquals(this.activations.getOrDefault(Instance.of(slot), 0L), ((Scope.Item) slot.scope()).index(), "activations numbered with a gap");
+                Assertions.assertEquals(this.items.getOrDefault(Instance.of(slot), 0L), ((Scope.Item) slot.scope()).index(), "items numbered with a gap");
                 Assertions.assertTrue(this.inFlight.stream().noneMatch(f -> isActivation(f.slot()) && Instance.of(f.slot()).equals(Instance.of(slot))), "two activations at once");
             }
             if (this.flow.flow().steps().get(slot.step()) instanceof Step.Accumulate(_, _, var input))
@@ -657,10 +657,10 @@ class SchedulerReplayTest
                     this.heap.push(slot, value, this.flow.flow().consumersOf(slot.step()));
                     this.values.put(slot, value);
                 }
-                case Outcome.Generated(var slot, var generator, var item, _) -> {
+                case Outcome.Generated(var slot, var generator, var next) -> {
                     var scope = (Scope.Item) slot.scope();
                     this.heap.keepGenerator(scope.generator(), scope.parent(), generator);
-                    if (item.isPresent() && item.get() instanceof Outcome.Completed(_, var value))
+                    if (next instanceof Next.Item<?>(var value))
                     {
                         this.heap.push(slot, value, this.flow.flow().consumersOf(slot.step()));
                         this.values.put(slot, value);
@@ -680,13 +680,19 @@ class SchedulerReplayTest
         {
             switch (event) {
                 case Event.Ended(var slot, var ending) -> Assertions.assertNull(this.applied.put(slot, ending));
-                case Event.Activated(var slot, var item, _) -> {
-                    Assertions.assertNull(this.applied.put(slot, item == Event.ItemKind.INTERRUPTED ? Ending.INTERRUPTED : Ending.COMPLETED));
+                case Event.Activated(var slot, var next) -> {
                     this.activations.merge(Instance.of(slot), 1L, Long::sum);
-                    if (item != Event.ItemKind.NONE)
-                        this.items.merge(Instance.of(slot), 1L, Long::sum);
-                    if (item == Event.ItemKind.VALUE && !this.failed)
-                        Assertions.assertTrue(this.openItems.computeIfAbsent(Instance.of(slot), _ -> new HashSet<>()).add(((Scope.Item) slot.scope()).index()));
+                    switch (next) {
+                        /* The next activation is the same slot again */
+                        case SKIP -> this.dispatched.remove(slot);
+                        case END -> Assertions.assertNull(this.applied.put(slot, Ending.COMPLETED));
+                        case ITEM -> {
+                            Assertions.assertNull(this.applied.put(slot, Ending.COMPLETED));
+                            this.items.merge(Instance.of(slot), 1L, Long::sum);
+                            if (!this.failed)
+                                Assertions.assertTrue(this.openItems.computeIfAbsent(Instance.of(slot), _ -> new HashSet<>()).add(((Scope.Item) slot.scope()).index()));
+                        }
+                    }
                 }
                 case Event.Aborted _ -> this.failed = true;
             }
@@ -795,13 +801,12 @@ class SchedulerReplayTest
     }
 
     /**
-     * Skips multiples of 3 by interrupting, and only finds the end of its input by trying, as {@code ReaderGenerator}
-     * does: that last call interrupts too.
+     * Skips multiples of 3, and ends its stream by interrupting once its input is exhausted, as {@code ReaderGenerator}
+     * does.
      */
     private static final class Skipping implements Generator<Integer>
     {
         private final Iterator<Integer> iterator;
-        private boolean hasNext = true;
 
         Skipping(List<Integer> values)
         {
@@ -809,23 +814,12 @@ class SchedulerReplayTest
         }
 
         @Override
-        public boolean hasNext()
-        {
-            return this.hasNext;
-        }
-
-        @Override
-        public Integer generate()
+        public Next<Integer> next()
         {
             if (!this.iterator.hasNext())
-            {
-                this.hasNext = false;
                 throw interrupt();
-            }
             int value = this.iterator.next();
-            if (value % 3 == 0)
-                throw interrupt();
-            return value;
+            return value % 3 == 0 ? Next.skip() : Next.item(value);
         }
     }
 }

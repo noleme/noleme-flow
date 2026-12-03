@@ -1,6 +1,7 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -94,19 +95,7 @@ class HeapTest
     void testGeneratorRegistry()
     {
         var heap = new Heap();
-        Generator<Integer> generator = new Generator<>() {
-            @Override
-            public boolean hasNext()
-            {
-                return false;
-            }
-
-            @Override
-            public Integer generate()
-            {
-                return 1;
-            }
-        };
+        Generator<Integer> generator = Next::end;
 
         Assertions.assertEquals(Optional.empty(), heap.generator(GENERATOR, Scope.ROOT));
         heap.keepGenerator(GENERATOR, Scope.ROOT, generator);

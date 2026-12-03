@@ -5,6 +5,7 @@ import com.noleme.flow.Flow;
 import com.noleme.flow.FlowAssertion;
 import com.noleme.flow.ParallelOptions;
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.node.Node;
@@ -231,18 +232,14 @@ class ParallelSemanticsTest
         }
 
         @Override
-        public boolean hasNext()
+        public Next<Integer> next() throws Exception
         {
-            return this.next.get() < this.count;
-        }
-
-        @Override
-        public Integer generate() throws Exception
-        {
-            return this.gauge.during(() -> {
+            if (this.next.get() >= this.count)
+                return Next.end();
+            return Next.item(this.gauge.during(() -> {
                 Thread.yield();
                 return this.next.getAndIncrement();
-            });
+            }));
         }
     }
 }

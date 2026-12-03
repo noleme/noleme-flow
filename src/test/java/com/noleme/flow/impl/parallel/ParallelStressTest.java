@@ -3,6 +3,7 @@ package com.noleme.flow.impl.parallel;
 import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.Output;
@@ -181,14 +182,13 @@ class ParallelStressTest
 
     /**
      * Generates 0 to {@code count - 1}, and throws an {@link Error}, which fails the run as is, if two of its calls
-     * overlap, or if {@code hasNext()} runs on another thread than the {@code generate()} before it. Its fields are
-     * plain, as in most generators: the runtime has to hand them from one activation to the next safely.
+     * overlap. Its fields are plain, as in most generators: the runtime has to hand them from one activation to the next
+     * safely.
      */
     private static final class Confined implements Generator<Integer>
     {
         private final int count;
         private final AtomicReference<Thread> inside = new AtomicReference<>();
-        private Thread generatedOn;
         private int next;
 
         Confined(int count)
@@ -197,22 +197,9 @@ class ParallelStressTest
         }
 
         @Override
-        public boolean hasNext()
+        public Next<Integer> next()
         {
-            return this.enter(() -> {
-                if (this.generatedOn != null && this.generatedOn != Thread.currentThread())
-                    throw new AssertionError("hasNext() ran on " + Thread.currentThread() + ", after generate() on " + this.generatedOn);
-                return this.next < this.count;
-            });
-        }
-
-        @Override
-        public Integer generate()
-        {
-            return this.enter(() -> {
-                this.generatedOn = Thread.currentThread();
-                return jitter(this.next++);
-            });
+            return this.enter(() -> this.next < this.count ? Next.item(jitter(this.next++)) : Next.end());
         }
 
         private <T> T enter(Supplier<T> call)

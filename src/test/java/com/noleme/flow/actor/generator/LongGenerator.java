@@ -20,16 +20,12 @@ public class LongGenerator implements Generator<Long>
     }
 
     @Override
-    public boolean hasNext()
+    public Next<Long> next()
     {
-        return this.i < this.max;
-    }
-
-    @Override
-    public Long generate()
-    {
+        if (this.i >= this.max)
+            return Next.end();
         long value = this.i;
         this.i = this.func.apply(this.i);
-        return value;
+        return Next.item(value);
     }
 }

@@ -1,9 +1,9 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 
 import java.util.Objects;
-import java.util.Optional;
 
 /**
  * How one execution of a step ended.
@@ -47,20 +47,19 @@ public sealed interface Outcome
     }
 
     /**
-     * One activation of a generator, for the item slot {@code slot}. The generator travels back so that the runtime can
+     * One activation of a generator, for the item slot {@code slot}: it opens that item, or it skips and the next
+     * activation tries the same item again, or it ends the stream. The generator travels back so that the runtime can
      * keep it for the next activation.
      *
-     * @param item the item's own outcome, {@link Completed} with the generated value or {@link Interrupted}; absent when
-     *             the generator had nothing to generate
-     * @param hasNext whether the generator may generate another item
+     * @param next what the generator yielded
      */
-    record Generated(Slot slot, Generator<?> generator, Optional<Outcome> item, boolean hasNext) implements Outcome
+    record Generated(Slot slot, Generator<?> generator, Next<?> next) implements Outcome
     {
         public Generated
         {
             Objects.requireNonNull(slot, "slot cannot be null");
             Objects.requireNonNull(generator, "generator cannot be null");
-            Objects.requireNonNull(item, "item cannot be null");
+            Objects.requireNonNull(next, "next cannot be null");
         }
     }
 }

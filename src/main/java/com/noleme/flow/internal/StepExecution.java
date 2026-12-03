@@ -2,6 +2,7 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.actor.extractor.ExtractionException;
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.interruption.InterruptionException;
 import com.noleme.flow.io.input.Input;
 
@@ -55,26 +56,25 @@ public final class StepExecution
     }
 
     /**
-     * The first activation creates the generator, so that a supplier failure is an outcome like any other. A new
-     * generator with nothing to generate yields no item. Otherwise, one call to {@code generate()}, then one to
-     * {@code hasNext()}, on this thread.
+     * The first activation creates the generator, so that a supplier failure is an outcome like any other, and a
+     * supplier that interrupts yields an empty stream. Then one call to {@code next()}: an interruption there ends the
+     * stream after the items already generated.
      */
     private static Outcome generate(Step.Generate step, Slot slot, List<Object> inputs, Optional<Generator<?>> existing) throws Exception
     {
         /* A generator without an upstream gets a null input, as its supplier ignores it */
         Generator<?> generator = existing.isPresent() ? existing.get() : step.supplier().apply(inputs.isEmpty() ? null : inputs.getFirst());
 
-        if (existing.isEmpty() && !generator.hasNext())
-            return new Outcome.Generated(slot, generator, Optional.empty(), false);
-
-        Outcome item;
+        Next<?> next;
         try {
-            item = new Outcome.Completed(slot, generator.generate());
+            next = generator.next();
         }
         catch (InterruptionException _) {
-            item = new Outcome.Interrupted(slot);
+            next = Next.end();
         }
-        return new Outcome.Generated(slot, generator, Optional.of(item), generator.hasNext());
+        if (next == null)
+            throw new IllegalStateException("The generator of " + step.id() + " returned null from next(): it returns Next.end() to end its stream");
+        return new Outcome.Generated(slot, generator, next);
     }
 
     @SuppressWarnings("unchecked")
