@@ -1,12 +1,24 @@
 package com.noleme.flow.internal;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * An element of a compiled flow's order: a single step, or a stream segment that runs as one unit.
  */
 public sealed interface Unit
 {
+    /**
+     * @return every segment of the order, nested ones included, each before those it holds
+     */
+    static Stream<Segment> segments(List<Unit> units)
+    {
+        return units.stream().flatMap(unit -> switch (unit) {
+            case Single _ -> Stream.empty();
+            case Segment segment -> Stream.concat(Stream.of(segment), segments(segment.units()));
+        });
+    }
+
     record Single(NodeId step) implements Unit {}
 
     /**

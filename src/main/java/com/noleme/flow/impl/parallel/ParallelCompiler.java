@@ -2,7 +2,6 @@ package com.noleme.flow.impl.parallel;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.ParallelOptions;
-import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.FlowCompiler;
 import com.noleme.flow.internal.Compiler;
 import com.noleme.flow.node.Node;
@@ -32,10 +31,6 @@ public final class ParallelCompiler implements FlowCompiler<ParallelRuntime>
     @Override
     public ParallelRuntime compile(Collection<Node> inputNodes)
     {
-        var flow = Compiler.compile(inputNodes);
-        /* shortcut: the Scheduler runs root streams only, until it keys streams by their enclosing item (4b stage D) */
-        if (flow.nests())
-            throw new CompilationException("A stream started once per item of another stream isn't supported yet");
-        return new ParallelRuntime(flow, this.options);
+        return new ParallelRuntime(Compiler.compile(inputNodes), this.options);
     }
 }

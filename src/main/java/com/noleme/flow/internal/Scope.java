@@ -1,6 +1,7 @@
 package com.noleme.flow.internal;
 
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Where a step's value lives: once for the whole run, or once per stream item.
@@ -8,6 +9,31 @@ import java.util.Objects;
 public sealed interface Scope
 {
     Root ROOT = new Root();
+
+    /**
+     * @param level the generator whose item to find, empty for the root scope
+     * @return this scope, or the scope enclosing it, that is an item of {@code level}'s stream
+     * @throws IllegalStateException if no such scope encloses this one
+     */
+    default Scope ancestor(Optional<NodeId> level)
+    {
+        Scope current = this;
+        while (true)
+        {
+            switch (current) {
+                case Root root -> {
+                    if (level.isEmpty())
+                        return root;
+                    throw new IllegalStateException("no item of " + level.get() + " encloses " + this);
+                }
+                case Item item -> {
+                    if (level.isPresent() && level.get().equals(item.generator()))
+                        return item;
+                    current = item.parent();
+                }
+            }
+        }
+    }
 
     record Root() implements Scope {}
 
