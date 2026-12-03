@@ -17,7 +17,7 @@ import com.noleme.flow.io.input.InputExtractor;
 import com.noleme.flow.io.input.Key;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.slice.SourceSlice;
-import com.noleme.flow.stream.*;
+import com.noleme.flow.stream.StreamGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -150,14 +150,14 @@ public final class Flow
     }
 
     /**
-     * Returns a nondescript {@link CurrentOut} out of the provided {@link SourceSlice}.
+     * Returns the node the provided {@link SourceSlice} ends with.
      *
      * @param slice
      * @param <O>
      * @return
      */
     @Experimental
-    public static <O> CurrentOut<O> from(SourceSlice<O> slice)
+    public static <O> FlowOut<O> from(SourceSlice<O> slice)
     {
         return slice.out();
     }

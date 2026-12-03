@@ -10,17 +10,32 @@ public sealed interface Unit
     record Single(NodeId step) implements Unit {}
 
     /**
-     * A generator and the stream steps that run once per item, in order. The accumulators fed by the stream are
-     * {@link Single} units that come after the segment.
+     * A generator and what runs once per item of its stream, in order: steps, and the segments of the streams each
+     * item starts. An accumulator runs in the scope enclosing the stream it closes, so it comes after that stream's
+     * segment, at the segment's level.
      *
      * @param generator the step that generates the stream's items
-     * @param steps the steps that run once per item, in an order that respects their requirements
+     * @param units what runs once per item, in an order that respects their requirements
      */
-    record Segment(NodeId generator, List<NodeId> steps) implements Unit
+    record Segment(NodeId generator, List<Unit> units) implements Unit
     {
         public Segment
         {
-            steps = List.copyOf(steps);
+            units = List.copyOf(units);
+        }
+
+        /**
+         * @return the steps that run once per item of this stream, and not in a stream it starts
+         */
+        public List<NodeId> steps()
+        {
+            return this.units.stream()
+                .<NodeId>mapMulti((unit, steps) -> {
+                    if (unit instanceof Single(var step))
+                        steps.accept(step);
+                })
+                .toList()
+            ;
         }
     }
 }

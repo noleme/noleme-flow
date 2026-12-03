@@ -11,7 +11,7 @@ import com.noleme.flow.node.SimpleNode;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/01
  */
-public sealed class Sink<I> extends SimpleNode<Loader<I>> implements CurrentIn<I> permits Recipient
+public sealed class Sink<I> extends SimpleNode<Loader<I>> implements FlowIn<I> permits Recipient
 {
     /**
      *

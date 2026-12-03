@@ -1,6 +1,6 @@
 package com.noleme.flow.slice;
 
-import com.noleme.flow.CurrentOut;
+import com.noleme.flow.FlowOut;
 
 /**
  * @author Pierre Lecerf (pierre.lecerf@illuin.tech)
@@ -8,7 +8,7 @@ import com.noleme.flow.CurrentOut;
 public class TestPipe extends PipeSlice<String, String>
 {
     @Override
-    public CurrentOut<String> out(CurrentOut<String> upstream)
+    public FlowOut<String> out(FlowOut<String> upstream)
     {
         return upstream
             .pipe(v -> v + "_ghi")

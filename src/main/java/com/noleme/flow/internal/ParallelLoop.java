@@ -43,8 +43,8 @@ public final class ParallelLoop
         this.flow = Objects.requireNonNull(flow, "flow cannot be null");
         for (Unit unit : flow.order())
         {
-            if (unit instanceof Unit.Segment(var generator, var steps))
-                this.members.put(generator, steps);
+            if (unit instanceof Unit.Segment segment)
+                this.members.put(segment.generator(), segment.steps());
         }
         for (Step step : flow.steps().values())
         {

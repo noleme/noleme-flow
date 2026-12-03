@@ -14,6 +14,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -251,11 +252,11 @@ class CompilerTest
         Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "items"))), flow.requirements().get(id(flow, "gen-1")));
         Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "gen-1"))), flow.requirements().get(id(flow, "pipe-1")));
         Assertions.assertEquals(
-            List.of(new Requirement.SameScope(id(flow, "pipe-1")), new Requirement.Enclosing(id(flow, "factor"))),
+            List.of(new Requirement.SameScope(id(flow, "pipe-1")), new Requirement.Enclosing(id(flow, "factor"), Optional.empty())),
             flow.requirements().get(id(flow, "joined"))
         );
         Assertions.assertEquals(
-            List.of(new Requirement.SameScope(id(flow, "pipe-1")), new Requirement.Enclosing(id(flow, "factor"))),
+            List.of(new Requirement.SameScope(id(flow, "pipe-1")), new Requirement.Enclosing(id(flow, "factor"), Optional.empty())),
             flow.requirements().get(id(flow, "item-wait"))
         );
         Assertions.assertEquals(List.of(new Requirement.StreamClosed(id(flow, "joined"), id(flow, "gen-1"))), flow.requirements().get(id(flow, "acc")));
@@ -263,6 +264,182 @@ class CompilerTest
             List.of(new Requirement.SameScope(id(flow, "audit")), new Requirement.SameScope(id(flow, "acc"))),
             flow.requirements().get(id(flow, "audit-wait"))
         );
+    }
+
+    /* An inner stream's segment nests in its outer segment, its accumulator after it, in the outer item's scope */
+    @Test
+    void testTwoLevels() throws Exception
+    {
+        var size = Flow.from(() -> List.of(List.of(1, 2))).name("items")
+            .stream(IterableGenerator::new).name("gen-1")
+            .pipe(list -> list).name("pipe-1")
+            .stream(IterableGenerator::new).name("gen-2")
+            .pipe(i -> i).name("pipe-2")
+            .accumulate().name("acc-2")
+            .pipe(Collection::size).name("size")
+            .accumulate().name("acc-1")
+        ;
+
+        var flow = Compiler.compile(List.of(size));
+
+        Assertions.assertEquals(List.of("items", "[gen-1,pipe-1,[gen-2,pipe-2],acc-2,size]", "acc-1"), names(flow));
+        Assertions.assertEquals(Optional.of(id(flow, "gen-2")), flow.generatorOf(id(flow, "pipe-2")));
+        Assertions.assertEquals(Optional.of(id(flow, "gen-1")), flow.generatorOf(id(flow, "acc-2")));
+        Assertions.assertEquals(Optional.of(id(flow, "gen-1")), flow.enclosingOf(id(flow, "gen-2")));
+        Assertions.assertEquals(Optional.empty(), flow.enclosingOf(id(flow, "gen-1")));
+        Assertions.assertTrue(flow.nests());
+        Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "pipe-1"))), flow.requirements().get(id(flow, "gen-2")));
+        Assertions.assertEquals(List.of(new Requirement.StreamClosed(id(flow, "pipe-2"), id(flow, "gen-2"))), flow.requirements().get(id(flow, "acc-2")));
+        Assertions.assertEquals(List.of(new Requirement.StreamClosed(id(flow, "size"), id(flow, "gen-1"))), flow.requirements().get(id(flow, "acc-1")));
+        assertRespectsRequirements(flow);
+    }
+
+    /* Each requirement on an enclosing scope names the level it reaches */
+    @Test
+    void testThreeLevelsJoinedToEachEnclosingLevel() throws Exception
+    {
+        List<List<List<String>>> tree = List.of(List.of(List.of("a")));
+        var factor = Flow.from(() -> 2).name("factor");
+        var directories = Flow.from(() -> tree).name("tree").stream(IterableGenerator::new).name("directories");
+        var files = directories.stream(IterableGenerator::new).name("files");
+        var all = files.stream(IterableGenerator::new).name("lines")
+            .join(factor, (line, f) -> line.repeat(f)).name("with-factor")
+            .join(directories, (line, directory) -> line + directory.size()).name("with-directory")
+            .join(files, (line, file) -> line + file.size()).name("with-file")
+            .accumulate().name("per-file")
+            .accumulate().name("per-directory")
+            .accumulate().name("all")
+        ;
+
+        var flow = Compiler.compile(List.of(all));
+
+        var order = names(flow);
+        Assertions.assertTrue(order.contains("[directories,[files,[lines,with-factor,with-directory,with-file],per-file],per-directory]"), order.toString());
+        Assertions.assertEquals("all", order.getLast());
+        Assertions.assertEquals(
+            List.of(new Requirement.SameScope(id(flow, "lines")), new Requirement.Enclosing(id(flow, "factor"), Optional.empty())),
+            flow.requirements().get(id(flow, "with-factor"))
+        );
+        Assertions.assertEquals(
+            List.of(new Requirement.SameScope(id(flow, "with-factor")), new Requirement.Enclosing(id(flow, "directories"), Optional.of(id(flow, "directories")))),
+            flow.requirements().get(id(flow, "with-directory"))
+        );
+        Assertions.assertEquals(
+            List.of(new Requirement.SameScope(id(flow, "with-directory")), new Requirement.Enclosing(id(flow, "files"), Optional.of(id(flow, "files")))),
+            flow.requirements().get(id(flow, "with-file"))
+        );
+        Assertions.assertEquals(Optional.of(id(flow, "files")), flow.enclosingOf(id(flow, "lines")));
+        Assertions.assertEquals(Optional.of(id(flow, "directories")), flow.enclosingOf(id(flow, "files")));
+        assertRespectsRequirements(flow);
+    }
+
+    /* Two branches of one item rejoin within it */
+    @Test
+    void testJoinWithinAnItem() throws Exception
+    {
+        var items = Flow.from(() -> List.of(1, 2)).name("items").stream(IterableGenerator::new).name("gen");
+        var joined = items.pipe(i -> i * 10).name("left")
+            .join(items.pipe(i -> i + 1).name("right"), Integer::sum).name("joined")
+            .accumulate().name("acc")
+        ;
+
+        var flow = Compiler.compile(List.of(joined));
+
+        var segment = names(flow).stream().filter(n -> n.startsWith("[gen")).findFirst().orElseThrow();
+        Assertions.assertTrue(segment.endsWith(",joined]"), segment);
+        Assertions.assertEquals(Optional.of(id(flow, "gen")), flow.generatorOf(id(flow, "joined")));
+        Assertions.assertEquals(
+            List.of(new Requirement.SameScope(id(flow, "left")), new Requirement.SameScope(id(flow, "right"))),
+            flow.requirements().get(id(flow, "joined"))
+        );
+        assertRespectsRequirements(flow);
+    }
+
+    /* A join called on the enclosing side runs in the inner scope */
+    @Test
+    void testJoinFromTheEnclosingSide() throws Exception
+    {
+        var items = Flow.from(() -> List.of(1, 2)).name("items").stream(IterableGenerator::new).name("gen");
+        var joined = Flow.from(() -> 10).name("ten").join(items, Integer::sum).name("joined").accumulate().name("acc");
+
+        var flow = Compiler.compile(List.of(joined));
+
+        Assertions.assertEquals(Optional.of(id(flow, "gen")), flow.generatorOf(id(flow, "joined")));
+        Assertions.assertEquals(
+            List.of(new Requirement.Enclosing(id(flow, "ten"), Optional.empty()), new Requirement.SameScope(id(flow, "gen"))),
+            flow.requirements().get(id(flow, "joined"))
+        );
+        assertRespectsRequirements(flow);
+    }
+
+    @Test
+    void testOperationsAtAWrongDepthAreRejected()
+    {
+        assertRejected("accumulates", () -> Flow.from(() -> 1).name("one").accumulate());
+        assertRejected("collects", () -> Flow.from(() -> List.of(1)).stream(IterableGenerator::new).collect());
+        assertRejected("collects", () -> Flow.from(() -> List.of(1)).stream(IterableGenerator::new).pipe(i -> i).sample("item").accumulate());
+        assertRejected("joins", () -> {
+            var left = Flow.from(() -> List.of(1)).stream(IterableGenerator::new);
+            var right = Flow.from(() -> List.of(2)).stream(IterableGenerator::new);
+            return left.join(right, Integer::sum).accumulate();
+        });
+        assertRejected("joins", () -> {
+            var outer = Flow.from(() -> List.of(List.of(1))).stream(IterableGenerator::new);
+            var left = outer.stream(IterableGenerator::new);
+            var right = outer.stream(IterableGenerator::new);
+            return left.join(right, Integer::sum).accumulate().accumulate();
+        });
+        assertRejected("waits for", () -> {
+            var outer = Flow.from(() -> List.of(List.of(1))).stream(IterableGenerator::new);
+            var inner = outer.stream(IterableGenerator::new).pipe(i -> i);
+            return outer.waitFor(inner).accumulate();
+        });
+        assertRejected("waits for", () -> {
+            var outer = Flow.from(() -> List.of(List.of(1))).stream(IterableGenerator::new);
+            var first = outer.stream(IterableGenerator::new).pipe(i -> i);
+            var second = outer.stream(IterableGenerator::new).waitFor(first);
+            return second.accumulate().accumulate();
+        });
+    }
+
+    /* An inner item waits for the accumulator of its own stream, which waits for that stream to close */
+    @Test
+    void testCycleThroughANestedStreamIsRejected()
+    {
+        assertCycleRejected(() -> {
+            var outer = Flow.from(() -> List.of(List.of(1))).stream(IterableGenerator::new);
+            var inner = outer.stream(IterableGenerator::new);
+            var accumulated = inner.pipe(i -> i).accumulate();
+            return inner.waitFor(accumulated).accumulate().accumulate();
+        });
+    }
+
+    @Test
+    void testNestedCompilationIsDeterministic() throws Exception
+    {
+        Supplier<Node> build = () -> {
+            var factor = Flow.from(() -> 2).name("factor");
+            var outer = Flow.from(() -> List.of(List.of(1, 2), List.of(3))).name("lists").stream(IterableGenerator::new).name("outer");
+            var sizes = outer.pipe(List::size).name("size");
+            var inner = outer.stream(IterableGenerator::new).name("inner")
+                .join(sizes, (i, s) -> i * s).name("scaled")
+                .join(factor, (i, f) -> i * f).name("doubled")
+            ;
+            var log = inner.sink(i -> {}).name("log");
+            return inner.waitFor(log).name("logged").accumulate().name("per-list").join(sizes, List::of).name("pair").accumulate().name("all");
+        };
+
+        var first = names(Compiler.compile(List.of(build.get())));
+        for (int i = 0; i < 20; i++)
+            Assertions.assertEquals(first, names(Compiler.compile(List.of(build.get()))));
+        assertRespectsRequirements(Compiler.compile(List.of(build.get())));
+    }
+
+    private static void assertRejected(String message, Supplier<Node> graph)
+    {
+        Node node = graph.get();
+        var thrown = Assertions.assertThrows(CompilationException.class, () -> Compiler.compile(List.of(node)));
+        Assertions.assertTrue(thrown.getMessage().contains(message), thrown.getMessage());
     }
 
     private static void assertCycleRejected(Supplier<Node> graph)
@@ -277,16 +454,7 @@ class CompilerTest
     private static void assertRespectsRequirements(CompiledFlow flow)
     {
         Map<NodeId, Integer> position = new HashMap<>();
-        for (Unit unit : flow.order())
-        {
-            switch (unit) {
-                case Unit.Single(var step) -> position.put(step, position.size());
-                case Unit.Segment(var generator, var steps) -> {
-                    position.put(generator, position.size());
-                    steps.forEach(step -> position.put(step, position.size()));
-                }
-            }
-        }
+        flatten(flow.order()).forEach(step -> position.put(step, position.size()));
 
         Assertions.assertEquals(flow.steps().keySet(), position.keySet());
         flow.requirements().forEach((step, required) -> required.forEach(r -> Assertions.assertTrue(
@@ -295,18 +463,36 @@ class CompilerTest
         )));
     }
 
+    /**
+     * Every step in the order in which a walk of the units first meets it: a segment's generator, then its units.
+     */
+    private static Stream<NodeId> flatten(List<Unit> units)
+    {
+        return units.stream().flatMap(unit -> switch (unit) {
+            case Unit.Single(var step) -> Stream.of(step);
+            case Unit.Segment(var generator, var inner) -> Stream.concat(Stream.of(generator), flatten(inner));
+        });
+    }
+
+    /**
+     * The order as names, a segment as its generator then its units, in brackets: {@code [gen,pipe,[inner,leaf],acc]}.
+     */
     private static List<String> names(CompiledFlow flow)
     {
         return flow.order().stream()
-            .map(unit -> switch (unit) {
-                case Unit.Single(var step) -> name(step);
-                case Unit.Segment(var generator, var steps) -> Stream.concat(Stream.of(generator), steps.stream())
-                    .map(CompilerTest::name)
-                    .collect(Collectors.joining(",", "[", "]"))
-                ;
-            })
+            .map(CompilerTest::name)
             .toList()
         ;
+    }
+
+    private static String name(Unit unit)
+    {
+        return switch (unit) {
+            case Unit.Single(var step) -> name(step);
+            case Unit.Segment(var generator, var units) -> Stream.concat(Stream.of(name(generator)), units.stream().map(CompilerTest::name))
+                .collect(Collectors.joining(",", "[", "]"))
+            ;
+        };
     }
 
     private static String name(NodeId id)

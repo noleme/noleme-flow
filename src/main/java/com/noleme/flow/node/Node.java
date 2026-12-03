@@ -1,7 +1,7 @@
 package com.noleme.flow.node;
 
-import com.noleme.flow.CurrentIn;
-import com.noleme.flow.CurrentOut;
+import com.noleme.flow.FlowIn;
+import com.noleme.flow.FlowOut;
 
 import java.util.List;
 
@@ -9,7 +9,7 @@ import java.util.List;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/01
  */
-public sealed interface Node extends Comparable<Node> permits AbstractNode, CurrentIn, CurrentOut
+public sealed interface Node extends Comparable<Node> permits AbstractNode, FlowIn, FlowOut
 {
     /**
      * Returns a unique identifier for the node within a flow DAG.

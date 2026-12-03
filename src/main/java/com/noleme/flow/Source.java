@@ -1,20 +1,20 @@
 package com.noleme.flow;
 
 import com.noleme.flow.actor.extractor.Extractor;
+import com.noleme.flow.actor.accumulator.Accumulator;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
-import com.noleme.flow.interruption.Interruption;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.node.SimpleNode;
+import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Function;
-import java.util.function.Predicate;
 
 /**
  * Sources represent an entrypoint node in a DAG.
@@ -65,6 +65,14 @@ public final class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut
     }
 
     @Override
+    public <N> StreamAccumulator<O, N> accumulate(Accumulator<O, N> accumulator)
+    {
+        var acc = new StreamAccumulator<>(accumulator);
+        this.bind(acc);
+        return acc;
+    }
+
+    @Override
     public Pipe<O, O> waitFor(Node... others)
     {
         return waitingFor(this.pipe(value -> value), others);
@@ -98,18 +106,6 @@ public final class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut
     {
         this.collect(name);
         return this;
-    }
-
-    @Override
-    public Pipe<O, O> interrupt()
-    {
-        return this.pipe(new Interruption<>());
-    }
-
-    @Override
-    public Pipe<O, O> interruptIf(Predicate<O> predicate)
-    {
-        return this.pipe(new Interruption<>(predicate));
     }
 
     /**

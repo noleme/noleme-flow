@@ -5,8 +5,6 @@ import com.noleme.flow.Sink;
 import com.noleme.flow.Source;
 import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
-import com.noleme.flow.stream.StreamPipe;
-import com.noleme.flow.stream.StreamSink;
 
 import java.util.Collections;
 import java.util.List;
@@ -15,7 +13,7 @@ import java.util.List;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/02
  */
-public abstract sealed class SimpleNode<T> extends AbstractNode permits Source, Pipe, Sink, StreamGenerator, StreamPipe, StreamSink, StreamAccumulator
+public abstract sealed class SimpleNode<T> extends AbstractNode permits Source, Pipe, Sink, StreamGenerator, StreamAccumulator
 {
     private final T actor;
     Node upstream;

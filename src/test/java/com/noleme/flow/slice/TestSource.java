@@ -1,7 +1,7 @@
 package com.noleme.flow.slice;
 
 import com.noleme.flow.Flow;
-import com.noleme.flow.CurrentOut;
+import com.noleme.flow.FlowOut;
 
 /**
  * @author Pierre Lecerf (pierre.lecerf@illuin.tech)
@@ -9,7 +9,7 @@ import com.noleme.flow.CurrentOut;
 public class TestSource extends SourceSlice<String>
 {
     @Override
-    public CurrentOut<String> out()
+    public FlowOut<String> out()
     {
         return Flow
             .from(() -> "abc")

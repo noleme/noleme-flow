@@ -2,7 +2,7 @@ package com.noleme.flow.slice;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
-import com.noleme.flow.stream.StreamOut;
+import com.noleme.flow.FlowOut;
 
 import java.util.List;
 
@@ -12,7 +12,7 @@ import java.util.List;
 public class TestStreamSource extends SourceSlice<String>
 {
     @Override
-    public StreamOut<String> out()
+    public FlowOut<String> out()
     {
         return Flow
             .from(() -> List.of("abc", "def", "ghi", "klm", "nop"))
