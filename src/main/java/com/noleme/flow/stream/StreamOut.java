@@ -14,7 +14,7 @@ import java.util.Collection;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/12/01
  */
-public interface StreamOut<O> extends CurrentOut<O>
+public sealed interface StreamOut<O> extends CurrentOut<O> permits StreamGenerator, StreamPipe, StreamJoin
 {
     /**
      * Binds the current node to a Transformer, resulting in a new StreamPipe node.

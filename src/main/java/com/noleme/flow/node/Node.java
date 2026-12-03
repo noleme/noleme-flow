@@ -1,12 +1,15 @@
 package com.noleme.flow.node;
 
+import com.noleme.flow.CurrentIn;
+import com.noleme.flow.CurrentOut;
+
 import java.util.List;
 
 /**
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/01
  */
-public interface Node extends Comparable<Node>
+public sealed interface Node extends Comparable<Node> permits AbstractNode, CurrentIn, CurrentOut
 {
     /**
      * Returns a unique identifier for the node within a flow DAG.
@@ -26,7 +29,7 @@ public interface Node extends Comparable<Node>
     /**
      * Returns the list of downstream nodes, ie. nodes which require the current node's output in order to be executed.
      *
-     * @return the list of downstream nodes
+     * @return the list of downstream nodes, read-only
      */
     List<Node> getDownstream();
 
@@ -44,7 +47,7 @@ public interface Node extends Comparable<Node>
      * Returns the list of downstream requirements over the current node, ie. nodes which cannot be executed until the current node is.
      * There can be any number of requirements for a given node.
      *
-     * @return the list of downstream requirement nodes
+     * @return the list of downstream requirement nodes, read-only
      */
     List<Node> getRequiredBy();
 
@@ -53,7 +56,7 @@ public interface Node extends Comparable<Node>
      * its upstream nodes, and the nodes it waits for through {@code waitFor(…)}, whose outputs it ignores.
      * There can be any number of requirements for a given node.
      *
-     * @return the list of upstream requirement nodes
+     * @return the list of upstream requirement nodes, read-only
      */
     List<Node> getRequirements();
 

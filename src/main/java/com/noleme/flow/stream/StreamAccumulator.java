@@ -16,7 +16,7 @@ import java.util.function.Function;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/12/03
  */
-public class StreamAccumulator<I, O> extends SimpleNode<Accumulator<I, O>> implements StreamIn<I>, FlowOut<O>
+public final class StreamAccumulator<I, O> extends SimpleNode<Accumulator<I, O>> implements StreamIn<I>, FlowOut<O>
 {
     /**
      * @param actor

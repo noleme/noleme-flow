@@ -6,7 +6,7 @@ import java.util.*;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/02
  */
-public abstract class AbstractNode implements Node
+public abstract sealed class AbstractNode implements Node permits SimpleNode, BiNode
 {
     private final String uid;
     protected String name;
@@ -39,19 +39,19 @@ public abstract class AbstractNode implements Node
     @Override
     public List<Node> getDownstream()
     {
-        return this.downstream;
+        return Collections.unmodifiableList(this.downstream);
     }
 
     @Override
     public List<Node> getRequirements()
     {
-        return this.requirements;
+        return Collections.unmodifiableList(this.requirements);
     }
 
     @Override
     public List<Node> getRequiredBy()
     {
-        return this.requiredBy;
+        return Collections.unmodifiableList(this.requiredBy);
     }
 
     /**
@@ -73,7 +73,17 @@ public abstract class AbstractNode implements Node
     void require(Node other)
     {
         this.requirements.add(other);
-        other.getRequiredBy().add(this);
+        base(other).requiredBy.add(this);
+    }
+
+    /**
+     * Every node is an {@link AbstractNode}, {@link Node} being sealed: this gives access to its own lists.
+     */
+    static AbstractNode base(Node node)
+    {
+        return switch (node) {
+            case AbstractNode base -> base;
+        };
     }
 
     @Override

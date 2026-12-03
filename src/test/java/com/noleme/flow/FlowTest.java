@@ -207,4 +207,19 @@ public class FlowTest
         var output = Assertions.assertDoesNotThrow(() -> Flow.createPipeline(flow).run());
         Assertions.assertEquals(9, output.get(flow));
     }
+
+    @Test
+    void nodeLists_areReadOnly()
+    {
+        var source = Flow.from(() -> 1);
+        var pipe = source.pipe(i -> i + 1);
+        var join = source.join(pipe, Integer::sum);
+        var sink = join.waitFor(pipe).sink(i -> {});
+
+        Assertions.assertEquals(List.of(pipe, join), source.getDownstream());
+        Assertions.assertEquals(List.of(pipe, join), source.getRequiredBy());
+        Assertions.assertThrows(UnsupportedOperationException.class, () -> source.getDownstream().add(sink));
+        Assertions.assertThrows(UnsupportedOperationException.class, () -> source.getRequiredBy().clear());
+        Assertions.assertThrows(UnsupportedOperationException.class, () -> pipe.getRequirements().clear());
+    }
 }

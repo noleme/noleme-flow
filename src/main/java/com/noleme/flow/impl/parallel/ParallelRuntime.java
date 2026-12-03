@@ -25,7 +25,7 @@ import java.util.concurrent.Executors;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/03
  */
-public class ParallelRuntime implements FlowRuntime
+public final class ParallelRuntime implements FlowRuntime
 {
     private final ParallelLoop loop;
     private final ParallelOptions options;
@@ -73,7 +73,7 @@ public class ParallelRuntime implements FlowRuntime
     private synchronized ExecutorService executor()
     {
         if (this.executor == null)
-            this.executor = this.options.executor().orElseThrow().provide();
+            this.executor = this.options.executor().orElseThrow().get();
         return this.executor;
     }
 }
