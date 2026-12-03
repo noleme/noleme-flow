@@ -106,6 +106,30 @@ class ParallelStressTest
         Assertions.assertTrue(gauge.max() <= 3, gauge.max() + " items of a stream capped at 3 ran at once");
     }
 
+    /* Each instance of an inner stream has a cap of its own: at most 3 outer items, each with at most 2 inner items, at once */
+    @Test
+    void testNestedStreamsAreExactAndCappedPerInstance() throws Exception
+    {
+        var gauge = new Gauge();
+        var result = Flow.from(() -> 24)
+            .stream(Confined::new).setMaxParallelism(3)
+            .stream(i -> new Confined(i % 5)).setMaxParallelism(2)
+            .pipe(i -> gauge.during(() -> jitter(i)))
+            .accumulate(List::copyOf)
+            .accumulate(List::copyOf)
+            .collect()
+        ;
+        var runtime = Flow.createParallel(Concurrency.Strategy.UNBOUNDED, result);
+        var expected = IntStream.range(0, 24)
+            .mapToObj(i -> IntStream.range(0, i % 5).boxed().toList())
+            .toList()
+        ;
+
+        for (int run = 0; run < 20; run++)
+            Assertions.assertEquals(expected, runtime.run().get(result));
+        Assertions.assertTrue(gauge.max() <= 6, gauge.max() + " inner items ran at once, above 3 × 2");
+    }
+
     /**
      * Pauses the calling thread for up to 200µs, half of the time.
      */

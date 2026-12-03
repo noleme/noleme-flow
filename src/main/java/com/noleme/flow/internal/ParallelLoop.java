@@ -41,11 +41,7 @@ public final class ParallelLoop
     public ParallelLoop(CompiledFlow flow)
     {
         this.flow = Objects.requireNonNull(flow, "flow cannot be null");
-        for (Unit unit : flow.order())
-        {
-            if (unit instanceof Unit.Segment segment)
-                this.members.put(segment.generator(), segment.steps());
-        }
+        Unit.segments(flow.order()).forEach(segment -> this.members.put(segment.generator(), segment.steps()));
         for (Step step : flow.steps().values())
         {
             if (step instanceof Step.Accumulate(_, _, var input))

@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.SequencedSet;
 import java.util.Set;
 
 /**
@@ -35,7 +36,10 @@ public final class Scheduler
 {
     private final CompiledFlow flow;
     private final int maxConcurrency;
+    /* For each generator, what runs once per item of its stream; its steps, and the generators of the streams it starts */
+    private final Map<NodeId, List<Unit>> units = new HashMap<>();
     private final Map<NodeId, List<NodeId>> members = new HashMap<>();
+    private final Map<NodeId, List<NodeId>> nested = new HashMap<>();
     /* Root slots, and the slots of open items: a closed item's state goes with it, so state doesn't grow with a stream */
     private final Map<Slot, State> slots = new LinkedHashMap<>();
     private final Map<Slot, List<Slot>> waiters = new HashMap<>();
@@ -44,7 +48,7 @@ public final class Scheduler
     private final Set<Slot> inFlight = new LinkedHashSet<>();
     /* What applying one event produced */
     private final List<Command> commands = new ArrayList<>();
-    private final Set<StreamKey> touched = new LinkedHashSet<>();
+    private final SequencedSet<StreamKey> touched = new LinkedHashSet<>();
     private Optional<Event.Aborted> failure = Optional.empty();
     private boolean started;
     private long created;
@@ -63,11 +67,17 @@ public final class Scheduler
             throw new IllegalArgumentException("maxConcurrency must be at least 1, got " + maxConcurrency.getAsInt());
 
         this.maxConcurrency = maxConcurrency.orElse(Integer.MAX_VALUE);
-        for (Unit unit : flow.order())
-        {
-            if (unit instanceof Unit.Segment segment)
-                this.members.put(segment.generator(), segment.steps());
-        }
+        Unit.segments(flow.order()).forEach(segment -> {
+            this.units.put(segment.generator(), segment.units());
+            this.members.put(segment.generator(), segment.steps());
+            this.nested.put(segment.generator(), segment.units().stream()
+                .<NodeId>mapMulti((unit, generators) -> {
+                    if (unit instanceof Unit.Segment(var generator, _))
+                        generators.accept(generator);
+                })
+                .toList()
+            );
+        });
     }
 
     /**
@@ -81,18 +91,7 @@ public final class Scheduler
             throw new IllegalStateException("the run has already started");
         this.started = true;
 
-        /* The order puts a stream before every step that waits for it to close */
-        for (Unit unit : this.flow.order())
-        {
-            switch (unit) {
-                case Unit.Single(var step) -> this.create(new Slot(step, Scope.ROOT));
-                case Unit.Segment(var generator, _) -> {
-                    var stream = new StreamState(((Step.Generate) this.flow.steps().get(generator)).maxParallelism());
-                    this.streams.put(this.stream(generator), stream);
-                    this.activate(this.stream(generator), stream);
-                }
-            }
-        }
+        this.open(this.flow.order(), Scope.ROOT);
         return this.conclude();
     }
 
@@ -236,9 +235,8 @@ public final class Scheduler
         {
             var wait = switch (requirement) {
                 case Requirement.SameScope(var step) -> this.await(slot, new Slot(step, waitsIn(slot)));
-                /* See stream(): the enclosing scope is the root scope */
-                case Requirement.Enclosing(var step, _) -> this.await(slot, new Slot(step, Scope.ROOT));
-                case Requirement.StreamClosed(_, var generator) -> this.awaitStream(slot, generator);
+                case Requirement.Enclosing(var step, var level) -> this.await(slot, new Slot(step, waitsIn(slot).ancestor(level)));
+                case Requirement.StreamClosed(_, var generator) -> this.awaitStream(slot, this.stream(generator, waitsIn(slot)));
             };
             switch (wait) {
                 case WAITS -> unmet++;
@@ -271,9 +269,9 @@ public final class Scheduler
         };
     }
 
-    private Wait awaitStream(Slot slot, NodeId generator)
+    private Wait awaitStream(Slot slot, StreamKey key)
     {
-        var stream = this.streams.get(this.stream(generator));
+        var stream = this.streams.get(key);
         if (stream.closed)
             return Wait.MET;
 
@@ -333,19 +331,25 @@ public final class Scheduler
                 this.slots.remove(slot);
                 this.touched.add(streamOf(slot));
             }
-            case Scope.Item item -> {
-                var key = streamOf(slot);
-                var stream = this.streams.get(key);
-                Integer unfinished = stream.openItems.get(item.index());
-                if (unfinished == null)
-                    throw new IllegalStateException("slot " + slot + " ends, but its item isn't open");
-                if (unfinished == 1)
-                    this.closeItem(key, stream, item);
-                else
-                    stream.openItems.put(item.index(), unfinished - 1);
-            }
+            case Scope.Item item -> this.countDown(item, "slot " + slot);
             case Scope.Root _ -> {}
         }
+    }
+
+    /**
+     * One of an item's units is done: a slot ended, or a stream it started closed. The last one closes the item.
+     */
+    private void countDown(Scope.Item item, String done)
+    {
+        var key = new StreamKey(item.generator(), item.parent());
+        var stream = this.streams.get(key);
+        Integer unfinished = stream.openItems.get(item.index());
+        if (unfinished == null)
+            throw new IllegalStateException(done + " ends, but its item " + item + " isn't open");
+        if (unfinished == 1)
+            this.closeItem(key, stream, item);
+        else
+            stream.openItems.put(item.index(), unfinished - 1);
     }
 
     private void meet(Slot slot, int unmet)
@@ -363,22 +367,46 @@ public final class Scheduler
     }
 
     /**
-     * Creates the slots of an item its activation opened. Each one's requirements in the item, or on a root slot, may
-     * have ended already: an item whose slots are all blocked at once closes before this returns.
+     * Opens what runs in a scope, in the order's order: a slot per step, and a stream per segment, with its first
+     * activation. A stream's state exists before the steps that wait for it to close are created.
+     */
+    private void open(List<Unit> units, Scope scope)
+    {
+        for (Unit unit : units)
+        {
+            switch (unit) {
+                case Unit.Single(var step) -> this.create(new Slot(step, scope));
+                case Unit.Segment(var generator, _) -> {
+                    var key = new StreamKey(generator, scope);
+                    var stream = new StreamState(((Step.Generate) this.flow.steps().get(generator)).maxParallelism());
+                    if (this.streams.putIfAbsent(key, stream) != null)
+                        throw new IllegalStateException("stream " + generator + " in " + scope + " started twice");
+                    this.activate(key, stream);
+                }
+            }
+        }
+    }
+
+    /**
+     * Opens an item its activation opened. It stays open until each of its slots ended and each stream it starts
+     * closed. Each slot's requirements may have ended already: an item whose slots are all blocked at once, and whose
+     * streams don't start, closes once its streams are settled.
      */
     private void openItem(StreamKey key, StreamState stream, Scope.Item item)
     {
-        List<NodeId> steps = this.members.get(item.generator());
-        if (stream.openItems.putIfAbsent(item.index(), steps.size()) != null)
+        List<Unit> units = this.units.get(item.generator());
+        if (stream.openItems.putIfAbsent(item.index(), units.size()) != null)
             throw new IllegalStateException("item " + item + " opened twice");
 
         /* A generator that feeds an accumulator directly */
-        if (steps.isEmpty())
+        if (units.isEmpty())
             this.closeItem(key, stream, item);
-        for (NodeId step : steps)
-            this.create(new Slot(step, item));
+        this.open(units, item);
     }
 
+    /**
+     * Drops the item's state, the streams it started included: they closed already.
+     */
     private void closeItem(StreamKey key, StreamState stream, Scope.Item item)
     {
         if (stream.openItems.remove(item.index()) == null)
@@ -386,6 +414,8 @@ public final class Scheduler
 
         for (NodeId step : this.members.get(item.generator()))
             this.slots.remove(new Slot(step, item));
+        for (NodeId generator : this.nested.get(item.generator()))
+            this.streams.remove(new StreamKey(generator, item));
         this.commands.add(new Command.ItemClosed(item));
         this.touched.add(key);
     }
@@ -397,14 +427,18 @@ public final class Scheduler
     }
 
     /**
-     * Goes on with each stream an event touched: its next activation, if its cap allows it, or its closing, once it's
-     * done. The only place that does either, so that neither happens twice for one event.
+     * Goes on with each stream an event touched, one at a time: its next activation, if its cap allows it, or its
+     * closing, once it's done. The only place that does either, so that neither happens twice for one event. Closing a
+     * nested stream may close the item that started it, which touches that item's stream in turn.
      */
     private void settle()
     {
-        for (StreamKey key : List.copyOf(this.touched))
+        while (!this.touched.isEmpty())
         {
+            var key = this.touched.removeFirst();
             var stream = this.streams.get(key);
+            if (stream == null)
+                throw new IllegalStateException("stream " + key.generator() + " in " + key.parent() + " was touched after its item closed");
             if (stream.activationOutstanding)
                 continue;
 
@@ -413,7 +447,6 @@ public final class Scheduler
             else if (stream.exhausted && stream.openItems.isEmpty())
                 this.closeStream(key, stream);
         }
-        this.touched.clear();
     }
 
     private void closeStream(StreamKey key, StreamState stream)
@@ -429,6 +462,8 @@ public final class Scheduler
                 this.meet(waiter, unmet);
         }
         stream.waiters.clear();
+        if (key.parent() instanceof Scope.Item item)
+            this.countDown(item, "stream " + key.generator());
     }
 
     private List<Command> conclude()
@@ -440,12 +475,12 @@ public final class Scheduler
     }
 
     /**
-     * For an accumulator, how many items its stream generated.
+     * For an accumulator, how many items the instance of its stream that runs in its scope generated.
      */
     private long items(Slot slot)
     {
         if (this.flow.steps().get(slot.step()) instanceof Step.Accumulate(_, _, var input))
-            return this.streams.get(this.stream(this.flow.generatorOf(input).orElseThrow())).items;
+            return this.streams.get(this.stream(this.flow.generatorOf(input).orElseThrow(), slot.scope())).items;
         return 0;
     }
 
@@ -459,10 +494,13 @@ public final class Scheduler
         return this.flow.requirements().get(slot.step());
     }
 
-    /* shortcut: every stream runs within the root scope, as do steps outside of one; nested streams resolve the enclosing item instead */
-    private StreamKey stream(NodeId generator)
+    /**
+     * @return the instance of the generator's stream seen from {@code scope}: the one started in the scope among
+     *         {@code scope} and those enclosing it that the generator's stream runs within
+     */
+    private StreamKey stream(NodeId generator, Scope scope)
     {
-        return new StreamKey(generator, Scope.ROOT);
+        return new StreamKey(generator, scope.ancestor(this.flow.enclosingOf(generator)));
     }
 
     private static StreamKey streamOf(Slot slot)

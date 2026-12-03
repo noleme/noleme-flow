@@ -36,7 +36,7 @@ class SchedulerReplayTest
 {
     private static final int SEEDS = 300;
 
-    /* Each case stays small enough to run every order: about 37,000 orders in all */
+    /* Each case stays small enough to run every order: about 64,000 orders in all, 22,000 of them on nested streams */
     @Test
     void testSmallFlowsInEveryOrder() throws Exception
     {
@@ -50,7 +50,11 @@ class SchedulerReplayTest
             Case.of("lost-join-diamond", OptionalInt.empty(), lostJoin(2, 2), diamond()),
             Case.of("failures-diamond", OptionalInt.empty(), failures(2, 2), diamond()),
             Case.of("failures", OptionalInt.of(3), failures(3, 2)),
-            Case.of("two-accumulators", OptionalInt.empty(), twoAccumulators(2, 2))
+            Case.of("two-accumulators", OptionalInt.empty(), twoAccumulators(2, 2)),
+            Case.of("nested-join", OptionalInt.of(2), nestedJoin(2, 2)),
+            Case.of("nested-wait", OptionalInt.empty(), nestedWait(2)),
+            Case.of("three-levels", OptionalInt.of(2), threeLevels(2)),
+            Case.of("nested-failures", OptionalInt.of(3), nestedFailures(2, 2))
         ))
         {
             var orders = new Exhaustive();
@@ -60,7 +64,7 @@ class SchedulerReplayTest
             }
             while (orders.next());
         }
-        Assertions.assertTrue(runs > 30_000, "only " + runs + " orders were run");
+        Assertions.assertTrue(runs > 60_000, "only " + runs + " orders were run");
     }
 
     @Test
@@ -73,9 +77,9 @@ class SchedulerReplayTest
                 Case all = Case.of(
                     "all", maxConcurrency,
                     orders(8, parallelism), blocked(6), diamond(), emptyJoin(parallelism), direct(6, parallelism), waitingStream(6, parallelism), lostJoin(6, parallelism),
-                    twoAccumulators(6, parallelism)
+                    twoAccumulators(6, parallelism), nested(4, 5, parallelism), threeLevels(parallelism)
                 );
-                Case failing = Case.of("failures", maxConcurrency, orders(6, parallelism), failures(6, parallelism));
+                Case failing = Case.of("failures", maxConcurrency, orders(6, parallelism), failures(6, parallelism), nestedFailures(4, parallelism));
                 for (Case flow : List.of(all, failing))
                 {
                     for (int seed = 0; seed < SEEDS; seed++)
@@ -241,6 +245,126 @@ class SchedulerReplayTest
         return new Part(List.of(sum, exception, error), List.of());
     }
 
+    /**
+     * A stream started once per item of another. Its items join a value of their outer item, interrupted for one outer
+     * item, and a root value; each outer item waits for its inner accumulation and pairs with it. A second inner stream
+     * doesn't start for one outer item, its generator's input being interrupted.
+     */
+    private static Part nested(int outerItems, int innerItems, int parallelism)
+    {
+        List<List<Integer>> lists = new ArrayList<>();
+        for (int i = 0; i < outerItems; i++)
+        {
+            int base = 10 * i;
+            lists.add(IntStream.rangeClosed(1, innerItems).map(k -> base + k).boxed().toList());
+        }
+        var offset = Flow.from(() -> 100).name("offset");
+        var outer = Flow.from(() -> lists).name("lists").stream(IterableGenerator::new).setMaxParallelism(parallelism).name("outer-gen");
+        var first = outer.pipe(List::getFirst).name("first").interruptIf(f -> f == 11).name("first-cut");
+        var perList = outer.stream(Skipping::new).setMaxParallelism(parallelism).name("inner-gen")
+            .join(first, (i, f) -> i * f).name("scaled")
+            .join(offset, Integer::sum).name("shifted")
+            .accumulate(List::copyOf).name("per-list")
+        ;
+        var pairs = outer.waitFor(perList).name("outer-wait")
+            .pipe(List::size).name("outer-size")
+            .join(perList, List::of).name("pair")
+            .accumulate(List::copyOf).name("pairs")
+            .collect("pairs")
+        ;
+        var counts = outer.interruptIf(list -> list.getFirst() == 1).name("cut-list")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("cut-gen")
+            .accumulate(Collection::size).name("cut-count")
+            .accumulate(List::copyOf).name("cut-counts")
+            .collect("cut-counts")
+        ;
+
+        return new Part(List.of(pairs, counts), List.of("pairs", "cut-counts"));
+    }
+
+    /**
+     * Inner items that join a value of their outer item, interrupted for the second outer item, which blocks all of its
+     * inner items: small enough to run in every order.
+     */
+    private static Part nestedJoin(int innerItems, int parallelism)
+    {
+        var outer = Flow.from(() -> List.of(range(innerItems), range(innerItems).stream().map(i -> i + 10).toList())).name("join-lists")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("join-outer")
+        ;
+        var first = outer.pipe(List::getFirst).name("join-first").interruptIf(f -> f == 11).name("join-cut");
+        var all = outer.stream(IterableGenerator::new).setMaxParallelism(parallelism).name("join-inner")
+            .join(first, (i, f) -> i * f).name("join-scaled")
+            .accumulate(List::copyOf).name("join-per-list")
+            .accumulate(List::copyOf).name("join-all")
+            .collect("join-all")
+        ;
+
+        return new Part(List.of(all), List.of("join-all"));
+    }
+
+    /**
+     * An inner stream that doesn't start for the first outer item, its generator's input being interrupted, and whose
+     * outer item waits for its accumulation.
+     */
+    private static Part nestedWait(int parallelism)
+    {
+        var outer = Flow.from(() -> List.of(List.of(1), List.of(2, 3))).name("wait-lists")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("wait-outer")
+        ;
+        var count = outer.interruptIf(list -> list.size() == 1).name("wait-cut")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("wait-inner")
+            .accumulate(Collection::size).name("wait-count")
+        ;
+        var all = outer.waitFor(count).name("wait-for-count")
+            .join(count, (list, size) -> list.size() * 10 + size).name("wait-pair")
+            .accumulate(List::copyOf).name("wait-all")
+            .collect("wait-all")
+        ;
+
+        return new Part(List.of(all), List.of("wait-all"));
+    }
+
+    /**
+     * Three levels, with an empty innermost stream and an interruption in the innermost items.
+     */
+    private static Part threeLevels(int parallelism)
+    {
+        List<List<List<Integer>>> tree = List.of(List.of(List.of(1, 2), List.of()), List.of(List.of(3)));
+        var all = Flow.from(() -> tree).name("tree")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("directories")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("files")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("lines")
+            .interruptIf(i -> i == 2).name("line-cut")
+            .accumulate(SchedulerReplayTest::sum).name("per-file")
+            .accumulate(List::copyOf).name("per-directory")
+            .accumulate(List::copyOf).name("tree-all")
+            .collect("tree-all")
+        ;
+
+        return new Part(List.of(all), List.of("tree-all"));
+    }
+
+    /**
+     * A step of a nested stream that fails on one of its items.
+     */
+    private static Part nestedFailures(int items, int parallelism)
+    {
+        var all = Flow.from(() -> List.of(range(items), range(items))).name("nested-failing-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("nested-failing-outer")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("nested-failing-inner")
+            .pipe(i -> {
+                if (i == items)
+                    throw new IllegalStateException("nested failure");
+                return i;
+            }).name("nested-failing-pipe")
+            .accumulate(SchedulerReplayTest::sum).name("nested-failing-sum")
+            .accumulate(List::copyOf).name("nested-failing-all")
+            .collect("nested-failing-all")
+        ;
+
+        return new Part(List.of(all), List.of());
+    }
+
     private static List<Integer> range(int items)
     {
         return IntStream.rangeClosed(1, items).boxed().toList();
@@ -353,12 +477,14 @@ class SchedulerReplayTest
         /* Endings of the slots whose events were applied: the scheduler alone knows which slots it blocked */
         private final Map<Slot, Ending> applied = new HashMap<>();
         private final Map<Slot, Object> values = new HashMap<>();
-        private final Map<NodeId, Long> activations = new HashMap<>();
-        private final Map<NodeId, Long> items = new HashMap<>();
-        private final Map<NodeId, Set<Long>> openItems = new HashMap<>();
-        private final Set<NodeId> closedStreams = new HashSet<>();
+        private final Map<Instance, Long> activations = new HashMap<>();
+        private final Map<Instance, Long> items = new HashMap<>();
+        private final Map<Instance, Set<Long>> openItems = new HashMap<>();
+        private final Set<Instance> closedStreams = new HashSet<>();
         private final Map<NodeId, Integer> accumulators = new HashMap<>();
         private final Map<NodeId, List<NodeId>> members = new HashMap<>();
+        /* For each generator, the generators of the streams each of its items starts */
+        private final Map<NodeId, List<NodeId>> nested = new HashMap<>();
         private boolean failed;
         private boolean errorDispatched;
 
@@ -374,11 +500,14 @@ class SchedulerReplayTest
                 if (step instanceof Step.Accumulate(_, _, var input))
                     this.accumulators.merge(input, 1, Integer::sum);
             }
-            for (Unit unit : flow.flow().order())
-            {
-                if (unit instanceof Unit.Segment segment)
-                    this.members.put(segment.generator(), segment.steps());
-            }
+            Unit.segments(flow.flow().order()).forEach(segment -> {
+                this.members.put(segment.generator(), segment.steps());
+                this.nested.put(segment.generator(), segment.units().stream()
+                    .filter(unit -> unit instanceof Unit.Segment)
+                    .map(unit -> ((Unit.Segment) unit).generator())
+                    .toList()
+                );
+            });
         }
 
         void run()
@@ -415,8 +544,8 @@ class SchedulerReplayTest
             Assertions.assertEquals(this.failed && !this.inFlight.isEmpty(), status == Scheduler.Status.DRAINING);
             for (var stream : this.openItems.entrySet())
             {
-                long activation = this.inFlight.stream().filter(f -> isActivation(f.slot()) && f.slot().step().equals(stream.getKey())).count();
-                Assertions.assertTrue(stream.getValue().size() + activation <= this.maxParallelism(stream.getKey()), "too many items of " + stream.getKey() + " open");
+                long activation = this.inFlight.stream().filter(f -> isActivation(f.slot()) && Instance.of(f.slot()).equals(stream.getKey())).count();
+                Assertions.assertTrue(stream.getValue().size() + activation <= this.maxParallelism(stream.getKey().generator()), "too many items of " + stream.getKey() + " open");
             }
         }
 
@@ -430,22 +559,31 @@ class SchedulerReplayTest
             Assertions.assertTrue(this.dispatched.add(slot), "dispatched twice");
             Assertions.assertEquals(Optional.empty(), this.scheduler.ending(slot), "dispatched after it ended");
 
+            Scope waitsIn = isActivation(slot) ? ((Scope.Item) slot.scope()).parent() : slot.scope();
             for (Requirement requirement : this.requirements(slot))
             {
                 switch (requirement) {
-                    case Requirement.SameScope(var step) -> this.assertMet(new Slot(step, isActivation(slot) ? ((Scope.Item) slot.scope()).parent() : slot.scope()));
-                    case Requirement.Enclosing(var step, _) -> this.assertMet(new Slot(step, Scope.ROOT));
-                    case Requirement.StreamClosed(_, var generator) -> Assertions.assertTrue(this.closedStreams.contains(generator), "dispatched before " + generator + " closed");
+                    case Requirement.SameScope(var step) -> this.assertMet(new Slot(step, waitsIn));
+                    case Requirement.Enclosing(var step, var level) -> this.assertMet(new Slot(step, waitsIn.ancestor(level)));
+                    case Requirement.StreamClosed(_, var generator) -> Assertions.assertTrue(this.closedStreams.contains(this.instance(generator, waitsIn)), "dispatched before " + generator + " closed");
                 }
             }
 
             if (isActivation(slot))
             {
-                Assertions.assertEquals(this.activations.getOrDefault(slot.step(), 0L), ((Scope.Item) slot.scope()).index(), "activations numbered with a gap");
-                Assertions.assertTrue(this.inFlight.stream().noneMatch(f -> f.slot().step().equals(slot.step())), "two activations at once");
+                Assertions.assertEquals(this.activations.getOrDefault(Instance.of(slot), 0L), ((Scope.Item) slot.scope()).index(), "activations numbered with a gap");
+                Assertions.assertTrue(this.inFlight.stream().noneMatch(f -> isActivation(f.slot()) && Instance.of(f.slot()).equals(Instance.of(slot))), "two activations at once");
             }
             if (this.flow.flow().steps().get(slot.step()) instanceof Step.Accumulate(_, _, var input))
-                Assertions.assertEquals(this.items.getOrDefault(this.flow.flow().generatorOf(input).orElseThrow(), 0L), dispatch.items());
+                Assertions.assertEquals(this.items.getOrDefault(this.instance(this.flow.flow().generatorOf(input).orElseThrow(), slot.scope()), 0L), dispatch.items());
+        }
+
+        /**
+         * @return the instance of the generator's stream that runs within {@code scope} or a scope enclosing it
+         */
+        private Instance instance(NodeId generator, Scope scope)
+        {
+            return new Instance(generator, scope.ancestor(this.flow.flow().enclosingOf(generator)));
         }
 
         private void assertMet(Slot required)
@@ -544,11 +682,11 @@ class SchedulerReplayTest
                 case Event.Ended(var slot, var ending) -> Assertions.assertNull(this.applied.put(slot, ending));
                 case Event.Activated(var slot, var item, _) -> {
                     Assertions.assertNull(this.applied.put(slot, item == Event.ItemKind.INTERRUPTED ? Ending.INTERRUPTED : Ending.COMPLETED));
-                    this.activations.merge(slot.step(), 1L, Long::sum);
+                    this.activations.merge(Instance.of(slot), 1L, Long::sum);
                     if (item != Event.ItemKind.NONE)
-                        this.items.merge(slot.step(), 1L, Long::sum);
+                        this.items.merge(Instance.of(slot), 1L, Long::sum);
                     if (item == Event.ItemKind.VALUE && !this.failed)
-                        Assertions.assertTrue(this.openItems.computeIfAbsent(slot.step(), _ -> new HashSet<>()).add(((Scope.Item) slot.scope()).index()));
+                        Assertions.assertTrue(this.openItems.computeIfAbsent(Instance.of(slot), _ -> new HashSet<>()).add(((Scope.Item) slot.scope()).index()));
                 }
                 case Event.Aborted _ -> this.failed = true;
             }
@@ -564,14 +702,18 @@ class SchedulerReplayTest
             {
                 switch (command) {
                     case Command.ItemClosed(var item) -> {
-                        Assertions.assertTrue(this.openItems.get(item.generator()).remove(item.index()), "item " + item + " closed twice, or never opened");
+                        Assertions.assertTrue(this.openItems.get(new Instance(item.generator(), item.parent())).remove(item.index()), "item " + item + " closed twice, or never opened");
+                        /* An item outlives the streams it started */
+                        for (NodeId generator : this.nested.get(item.generator()))
+                            Assertions.assertTrue(this.closedStreams.contains(new Instance(generator, item)), "item " + item + " closed before its stream " + generator);
                         this.retain(new Slot(item.generator(), item));
                         for (NodeId step : this.members.get(item.generator()))
                             this.retain(new Slot(step, item));
                     }
-                    case Command.StreamClosed(var generator, _) -> {
-                        Assertions.assertTrue(this.closedStreams.add(generator), "stream " + generator + " closed twice");
-                        Assertions.assertTrue(this.openItems.getOrDefault(generator, Set.of()).isEmpty(), "stream " + generator + " closed with open items");
+                    case Command.StreamClosed(var generator, var parent) -> {
+                        var instance = new Instance(generator, parent);
+                        Assertions.assertTrue(this.closedStreams.add(instance), "stream " + instance + " closed twice");
+                        Assertions.assertTrue(this.openItems.getOrDefault(instance, Set.of()).isEmpty(), "stream " + instance + " closed with open items");
                     }
                     case Command.Dispatch dispatch -> Assertions.fail("dispatches are pulled, not pushed: " + dispatch);
                 }
@@ -603,7 +745,13 @@ class SchedulerReplayTest
 
             Assertions.assertEquals(Optional.empty(), this.scheduler.failure());
             Assertions.assertTrue(this.heap.holdsRootValuesOnly(), "the heap holds values of an item");
-            Assertions.assertEquals(this.members.keySet(), this.closedStreams, "a stream never closed");
+            for (Unit unit : this.flow.flow().order())
+            {
+                if (unit instanceof Unit.Segment segment)
+                    Assertions.assertTrue(this.closedStreams.contains(new Instance(segment.generator(), Scope.ROOT)), "stream " + segment.generator() + " never closed");
+            }
+            for (Instance instance : this.activations.keySet())
+                Assertions.assertTrue(this.closedStreams.contains(instance), "stream " + instance + " never closed");
             this.openItems.forEach((generator, open) -> Assertions.assertEquals(Set.of(), open, "items of " + generator + " never closed"));
             for (String identifier : this.flow.collected())
             {
@@ -629,6 +777,21 @@ class SchedulerReplayTest
     private static boolean isActivation(Slot slot)
     {
         return slot.scope() instanceof Scope.Item item && item.generator().equals(slot.step());
+    }
+
+    /**
+     * One instance of a stream: its generator, run within one scope.
+     */
+    private record Instance(NodeId generator, Scope parent)
+    {
+        /**
+         * @return the stream a generator activation belongs to
+         */
+        static Instance of(Slot activation)
+        {
+            var item = (Scope.Item) activation.scope();
+            return new Instance(item.generator(), item.parent());
+        }
     }
 
     /**
