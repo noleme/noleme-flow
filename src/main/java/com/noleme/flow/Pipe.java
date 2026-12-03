@@ -1,17 +1,17 @@
 package com.noleme.flow;
 
+import com.noleme.flow.actor.accumulator.Accumulator;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
-import com.noleme.flow.interruption.Interruption;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.node.SimpleNode;
+import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
 
 import java.util.function.Function;
-import java.util.function.Predicate;
 
 /**
  * Pipes are a point of passage in a DAG.
@@ -62,6 +62,14 @@ public final class Pipe<I, O> extends SimpleNode<Transformer<I, O>> implements F
     }
 
     @Override
+    public <N> StreamAccumulator<O, N> accumulate(Accumulator<O, N> accumulator)
+    {
+        var acc = new StreamAccumulator<>(accumulator);
+        this.bind(acc);
+        return acc;
+    }
+
+    @Override
     public Pipe<O, O> waitFor(Node... others)
     {
         return waitingFor(this.pipe(value -> value), others);
@@ -95,18 +103,6 @@ public final class Pipe<I, O> extends SimpleNode<Transformer<I, O>> implements F
     {
         this.collect(name);
         return this;
-    }
-
-    @Override
-    public Pipe<O, O> interrupt()
-    {
-        return this.pipe(new Interruption<>());
-    }
-
-    @Override
-    public Pipe<O, O> interruptIf(Predicate<O> predicate)
-    {
-        return this.pipe(new Interruption<>(predicate));
     }
 
     /**

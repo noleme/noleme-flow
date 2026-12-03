@@ -18,11 +18,11 @@ class SliceContractTest
 {
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
-    void testTypedFlow_asLead(Runtimes runtime) throws CompilationException, RunException
+    void testSliceOnASingleValue(Runtimes runtime) throws CompilationException, RunException
     {
         Recipient<String> f0 = Flow
             .from(new TestSource())
-            .pipe(new TestPipe()).asFlow()
+            .pipe(new TestPipe())
             .collect()
         ;
 
@@ -33,11 +33,11 @@ class SliceContractTest
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
-    void testTypedFlow_asStream(Runtimes runtime) throws CompilationException, RunException
+    void testSliceOnStreamItems(Runtimes runtime) throws CompilationException, RunException
     {
         Recipient<String> f0 = Flow
             .from(new TestStreamSource())
-            .pipe(new TestPipe()).asStream()
+            .pipe(new TestPipe())
             .accumulate(Object::toString)
             .collect()
         ;

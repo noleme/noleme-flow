@@ -49,9 +49,9 @@ public final class SerialLoop
         {
             switch (unit) {
                 case Unit.Single(var step) -> order.add(step);
-                case Unit.Segment(var generator, var members) -> {
-                    order.add(generator);
-                    order.addAll(members);
+                case Unit.Segment segment -> {
+                    order.add(segment.generator());
+                    order.addAll(segment.steps());
                 }
             }
         }
@@ -94,8 +94,8 @@ public final class SerialLoop
         }
         for (Unit unit : flow.order())
         {
-            if (unit instanceof Unit.Segment(var generator, var members))
-                this.segmentSizes[index.get(generator)] = members.size();
+            if (unit instanceof Unit.Segment segment)
+                this.segmentSizes[index.get(segment.generator())] = segment.steps().size();
         }
     }
 

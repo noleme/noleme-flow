@@ -349,6 +349,7 @@ class SchedulerTest
             Map.of(step, List.of(new Requirement.SameScope(ghost))),
             Map.of(),
             Map.of(),
+            Map.of(),
             Map.of()
         );
         var scheduler = new Scheduler(flow, OptionalInt.empty());

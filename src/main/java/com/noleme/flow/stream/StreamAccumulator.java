@@ -16,7 +16,7 @@ import java.util.function.Function;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/12/03
  */
-public final class StreamAccumulator<I, O> extends SimpleNode<Accumulator<I, O>> implements StreamIn<I>, FlowOut<O>
+public final class StreamAccumulator<I, O> extends SimpleNode<Accumulator<I, O>> implements FlowIn<I>, FlowOut<O>
 {
     /**
      * @param actor
@@ -54,6 +54,14 @@ public final class StreamAccumulator<I, O> extends SimpleNode<Accumulator<I, O>>
         var pipe = new StreamGenerator<>(generatorSupplier);
         this.bind(pipe);
         return pipe;
+    }
+
+    @Override
+    public <N> StreamAccumulator<O, N> accumulate(Accumulator<O, N> accumulator)
+    {
+        var acc = new StreamAccumulator<>(accumulator);
+        this.bind(acc);
+        return acc;
     }
 
     @Override

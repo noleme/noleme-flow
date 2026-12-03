@@ -8,13 +8,8 @@ import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.io.input.InputExtractor;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
-import com.noleme.flow.node.SimpleNode;
 import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
-import com.noleme.flow.stream.StreamJoin;
-import com.noleme.flow.stream.StreamNode;
-import com.noleme.flow.stream.StreamPipe;
-import com.noleme.flow.stream.StreamSink;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -41,8 +36,9 @@ public final class Compiler
      * Compiles the whole graph connected to the given nodes, including nodes attached only through {@code waitFor(…)}.
      * The result is deterministic: the same graph, built the same way, always compiles to the same order.
      *
-     * @throws CompilationException if the graph has a requirement cycle, a node no runtime can execute, or a node that
-     *                              waits for a stream node
+     * @throws CompilationException if the graph has a requirement cycle, or uses a node at a depth where its operation
+     *                              means nothing: accumulating outside any stream, collecting inside one, joining or
+     *                              waiting for a node of a stream that doesn't enclose the node that joins or waits
      */
     public static CompiledFlow compile(Collection<? extends Node> nodes)
     {
@@ -56,39 +52,45 @@ public final class Compiler
             rank.put(id, rank.size());
         }
 
+        List<NodeId> order = discovered.stream().map(ids::get).toList();
         Map<NodeId, Step> steps = new HashMap<>();
         Map<NodeId, List<NodeId>> requirements = new HashMap<>();
         Map<NodeId, List<NodeId>> dependents = new HashMap<>();
-        Map<NodeId, NodeId> generators = new HashMap<>();
         Map<NodeId, Integer> consumers = new HashMap<>();
-
         for (Node node : discovered)
         {
             NodeId id = ids.get(node);
             steps.put(id, toStep(node, id, ids::get));
             requirements.put(id, node.getRequirements().stream().map(ids::get).distinct().toList());
             dependents.put(id, node.getRequiredBy().stream().map(ids::get).distinct().toList());
-
-            if (node instanceof StreamGenerator<?, ?>)
-                generators.put(id, id);
-            else if (node instanceof StreamNode)
-                generators.put(id, ids.get(generatorOf(node)));
         }
         for (Step step : steps.values())
         {
             for (NodeId input : step.inputs())
                 consumers.merge(input, 1, Integer::sum);
         }
-        for (Node node : discovered)
-            checkWaits(steps.get(ids.get(node)), requirements.get(ids.get(node)), generators);
+
+        Map<NodeId, List<NodeId>> scopes = scopes(order, steps);
+        Map<NodeId, NodeId> generators = new HashMap<>();
+        Map<NodeId, NodeId> enclosing = new HashMap<>();
+        scopes.forEach((id, scope) -> {
+            if (!scope.isEmpty())
+                generators.put(id, scope.getLast());
+            if (steps.get(id) instanceof Step.Generate && scope.size() > 1)
+                enclosing.put(id, scope.get(scope.size() - 2));
+        });
 
         Map<NodeId, List<Requirement>> classified = new HashMap<>();
-        requirements.forEach((step, required) -> classified.put(step, required.stream()
-            .map(r -> classify(steps.get(step), r, generators))
-            .toList()
-        ));
+        for (NodeId id : order)
+        {
+            classified.put(id, requirements.get(id).stream()
+                .map(required -> classify(steps.get(id), required, scopes))
+                .toList()
+            );
+        }
 
-        return new CompiledFlow(steps, order(steps, requirements, generators, rank), classified, dependents, generators, consumers);
+        var units = level(List.of(), steps.keySet(), steps, requirements, scopes, rank);
+        return new CompiledFlow(steps, units, classified, dependents, generators, enclosing, consumers);
     }
 
     /**
@@ -122,11 +124,8 @@ public final class Compiler
             case Source<?> source when source.getActor() instanceof InputExtractor<?> input -> new Step.ReadInput(id, input.getKey());
             case Source<?> source -> new Step.Extract(id, source.getActor());
             case Pipe<?, ?> pipe -> new Step.Transform(id, erase(pipe.getActor()), ids.apply(pipe.getSimpleUpstream()));
-            case StreamPipe<?, ?> pipe -> new Step.Transform(id, erase(pipe.getActor()), ids.apply(pipe.getSimpleUpstream()));
             case Join<?, ?, ?> join -> new Step.Combine(id, erase(join.getActor()), ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
-            case StreamJoin<?, ?, ?> join -> new Step.Combine(id, erase(join.getActor()), ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
             case Sink<?> sink -> new Step.Load(id, erase(sink.getActor()), ids.apply(sink.getSimpleUpstream()));
-            case StreamSink<?> sink -> new Step.Load(id, erase(sink.getActor()), ids.apply(sink.getSimpleUpstream()));
             case StreamGenerator<?, ?> generator -> generate(id, erase(generator), ids);
             case StreamAccumulator<?, ?> accumulator -> new Step.Accumulate(id, erase(accumulator.getActor()), ids.apply(accumulator.getSimpleUpstream()));
         };
@@ -139,91 +138,171 @@ public final class Compiler
     }
 
     /**
-     * A step waits for the steps it requires without taking their values, through {@code waitFor(…)}, only if they run
-     * once per run: a step that runs once per stream item can only be waited for through its stream's accumulator.
+     * Where each step runs: the generators of the streams that enclose it, outermost first, and none for the root scope.
+     * A step's scope follows from its inputs': a generator adds itself, an accumulator removes the innermost stream, a
+     * join runs in the inner of its inputs' scopes, and any other step runs where its input does.
      */
-    private static void checkWaits(Step step, List<NodeId> requirements, Map<NodeId, NodeId> generators)
+    private static Map<NodeId, List<NodeId>> scopes(List<NodeId> order, Map<NodeId, Step> steps)
     {
-        for (NodeId required : requirements)
+        Map<NodeId, List<NodeId>> scopes = new HashMap<>();
+        Deque<NodeId> pending = new ArrayDeque<>();
+        for (NodeId start : order)
         {
-            if (!step.inputs().contains(required) && generators.containsKey(required))
-                throw new CompilationException("Node " + step.id() + " waits for " + required + ", which runs once per item of a stream: wait for that stream's accumulator instead");
+            pending.push(start);
+            /* Inputs before the steps that take them: every node is built after its inputs, so inputs form no cycle */
+            while (!pending.isEmpty())
+            {
+                NodeId id = pending.peek();
+                if (scopes.containsKey(id))
+                {
+                    pending.pop();
+                    continue;
+                }
+
+                Step step = steps.get(id);
+                List<NodeId> unresolved = step.inputs().stream()
+                    .filter(input -> !scopes.containsKey(input))
+                    .toList()
+                ;
+                if (unresolved.isEmpty())
+                    scopes.put(pending.pop(), scopeOf(step, scopes));
+                else
+                    unresolved.forEach(pending::push);
+            }
         }
+        return scopes;
+    }
+
+    private static List<NodeId> scopeOf(Step step, Map<NodeId, List<NodeId>> scopes)
+    {
+        return switch (step) {
+            case Step.ReadInput _, Step.Extract _ -> List.of();
+            case Step.Transform(_, _, var input) -> scopes.get(input);
+            case Step.Load(_, _, var input) -> scopes.get(input);
+            case Step.Collect(var id, _, var input) -> {
+                if (!scopes.get(input).isEmpty())
+                    throw new CompilationException("Node " + id + " collects " + input + ", which runs once per item of a stream: accumulate it first");
+                yield List.of();
+            }
+            case Step.Combine(var id, _, var left, var right) -> {
+                List<NodeId> leftScope = scopes.get(left);
+                List<NodeId> rightScope = scopes.get(right);
+                if (startsWith(rightScope, leftScope))
+                    yield rightScope;
+                if (startsWith(leftScope, rightScope))
+                    yield leftScope;
+                throw new CompilationException("Node " + id + " joins " + left + " and " + right + ", which run in different streams: neither encloses the other");
+            }
+            case Step.Generate(var id, _, var input, _) -> append(input.map(scopes::get).orElse(List.of()), id);
+            case Step.Accumulate(var id, _, var input) -> {
+                List<NodeId> scope = scopes.get(input);
+                if (scope.isEmpty())
+                    throw new CompilationException("Node " + id + " accumulates " + input + ", which doesn't run in a stream");
+                yield scope.subList(0, scope.size() - 1);
+            }
+        };
     }
 
     /**
      * Where the required step runs, seen from the step that waits: in the same scope, once in a scope enclosing the
-     * waiting step's stream, or in another stream, which the waiting step can only see whole.
+     * waiting step, or, for an accumulator's input, once per item of the stream it closes. A step can only wait for a
+     * step of another stream through that stream's accumulator.
+     *
+     * @throws CompilationException if the required step runs in a stream that doesn't enclose the waiting step
      */
-    private static Requirement classify(Step step, NodeId required, Map<NodeId, NodeId> generators)
+    private static Requirement classify(Step step, NodeId required, Map<NodeId, List<NodeId>> scopes)
     {
+        List<NodeId> waitsIn = scopes.get(step.id());
         /* A generator waits outside of its own stream */
-        Optional<NodeId> waitsIn = step instanceof Step.Generate ? Optional.empty() : Optional.ofNullable(generators.get(step.id()));
-        Optional<NodeId> runsIn = Optional.ofNullable(generators.get(required));
+        if (step instanceof Step.Generate)
+            waitsIn = waitsIn.subList(0, waitsIn.size() - 1);
+        List<NodeId> runsIn = scopes.get(required);
 
         if (runsIn.equals(waitsIn))
             return new Requirement.SameScope(required);
-        if (runsIn.isEmpty())
-            return new Requirement.Enclosing(required);
-        return new Requirement.StreamClosed(required, runsIn.get());
+        if (startsWith(waitsIn, runsIn))
+            return new Requirement.Enclosing(required, runsIn.isEmpty() ? Optional.empty() : Optional.of(runsIn.getLast()));
+        if (step instanceof Step.Accumulate(_, _, var input) && input.equals(required))
+            return new Requirement.StreamClosed(required, runsIn.getLast());
+        throw new CompilationException("Node " + step.id() + " waits for " + required + ", which runs once per item of a stream that doesn't enclose it: wait for that stream's accumulator instead");
     }
 
     /**
-     * Walks up the stream side of a stream node, a join's first upstream, until its generator.
+     * Sorts what runs in one scope: its own steps, and the segments of the streams started in it. A segment is one unit
+     * whose requirements are its members' requirements in this scope, so that everything a stream needs here comes
+     * before it, and everything that needs it comes after. Within a segment, the same happens one level down.
+     *
+     * @param scope the scope, as the generators that enclose it
+     * @param members the steps that run in that scope or deeper, apart from the scope's own generator
      */
-    private static StreamGenerator<?, ?> generatorOf(Node node)
+    private static List<Unit> level(
+        List<NodeId> scope,
+        Collection<NodeId> members,
+        Map<NodeId, Step> steps,
+        Map<NodeId, List<NodeId>> requirements,
+        Map<NodeId, List<NodeId>> scopes,
+        Map<NodeId, Integer> rank
+    )
     {
-        Node current = node;
-        while (current instanceof StreamNode)
-            current = current instanceof StreamJoin<?, ?, ?> join ? join.getUpstream1() : ((SimpleNode<?>) current).getSimpleUpstream();
+        Map<NodeId, List<NodeId>> groups = new HashMap<>();
+        for (NodeId member : members)
+            groups.computeIfAbsent(elementOf(member, scope, scopes), _ -> new ArrayList<>()).add(member);
 
-        if (current instanceof StreamGenerator<?, ?> generator)
-            return generator;
-        throw new CompilationException("No stream generator could be found upstream of stream node " + NodeId.of(node));
-    }
-
-    /**
-     * Sorts the condensed graph, where a stream segment (a generator and its stream steps) is one unit whose requirements
-     * are its members' requirements outside of it. Every consumer of a stream therefore comes after the whole segment.
-     */
-    private static List<Unit> order(Map<NodeId, Step> steps, Map<NodeId, List<NodeId>> requirements, Map<NodeId, NodeId> generators, Map<NodeId, Integer> rank)
-    {
         Map<NodeId, Set<NodeId>> unitRequirements = new HashMap<>();
-        Map<NodeId, List<NodeId>> members = new HashMap<>();
-        for (NodeId step : steps.keySet())
-        {
-            NodeId unit = generators.getOrDefault(step, step);
-            members.computeIfAbsent(unit, _ -> new ArrayList<>()).add(step);
-            Set<NodeId> unitRequired = unitRequirements.computeIfAbsent(unit, _ -> new HashSet<>());
-            for (NodeId required : requirements.get(step))
+        groups.forEach((element, grouped) -> {
+            Set<NodeId> required = new HashSet<>();
+            for (NodeId member : grouped)
             {
-                NodeId requiredUnit = generators.getOrDefault(required, required);
-                if (!requiredUnit.equals(unit))
-                    unitRequired.add(requiredUnit);
+                for (NodeId requirement : requirements.get(member))
+                {
+                    /* What runs in an enclosing scope, the stream's own generator included, is done before this scope runs */
+                    if (!startsWith(scopes.get(requirement), scope) || (!scope.isEmpty() && requirement.equals(scope.getLast())))
+                        continue;
+                    NodeId requiredElement = elementOf(requirement, scope, scopes);
+                    if (!requiredElement.equals(element))
+                        required.add(requiredElement);
+                }
             }
-        }
+            unitRequirements.put(element, required);
+        });
 
-        List<Unit> order = new ArrayList<>();
-        for (NodeId unit : sort(unitRequirements, rank))
+        List<Unit> units = new ArrayList<>();
+        for (NodeId element : sort(unitRequirements, rank))
         {
-            if (!(steps.get(unit) instanceof Step.Generate))
+            if (steps.get(element) instanceof Step.Generate)
             {
-                order.add(new Unit.Single(unit));
-                continue;
+                var inner = groups.get(element).stream()
+                    .filter(member -> !member.equals(element))
+                    .toList()
+                ;
+                units.add(new Unit.Segment(element, level(append(scope, element), inner, steps, requirements, scopes, rank)));
             }
-
-            Set<NodeId> segment = new HashSet<>(members.get(unit));
-            Map<NodeId, Set<NodeId>> inner = new HashMap<>();
-            for (NodeId member : segment)
-            {
-                Set<NodeId> required = new HashSet<>(requirements.get(member));
-                required.retainAll(segment);
-                inner.put(member, required);
-            }
-            List<NodeId> sorted = sort(inner, rank);
-            order.add(new Unit.Segment(unit, sorted.subList(1, sorted.size())));
+            else
+                units.add(new Unit.Single(element));
         }
-        return order;
+        return units;
+    }
+
+    /**
+     * @return what stands for the step in the given scope: itself if it runs there, otherwise the generator of the
+     *         stream started in that scope that it runs in, directly or not
+     */
+    private static NodeId elementOf(NodeId step, List<NodeId> scope, Map<NodeId, List<NodeId>> scopes)
+    {
+        List<NodeId> runsIn = scopes.get(step);
+        return runsIn.size() == scope.size() ? step : runsIn.get(scope.size());
+    }
+
+    private static boolean startsWith(List<NodeId> scope, List<NodeId> prefix)
+    {
+        return scope.size() >= prefix.size() && scope.subList(0, prefix.size()).equals(prefix);
+    }
+
+    private static List<NodeId> append(List<NodeId> scope, NodeId generator)
+    {
+        List<NodeId> appended = new ArrayList<>(scope);
+        appended.add(generator);
+        return List.copyOf(appended);
     }
 
     /**

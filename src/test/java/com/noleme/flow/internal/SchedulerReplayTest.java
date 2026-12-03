@@ -376,8 +376,8 @@ class SchedulerReplayTest
             }
             for (Unit unit : flow.flow().order())
             {
-                if (unit instanceof Unit.Segment(var generator, var steps))
-                    this.members.put(generator, steps);
+                if (unit instanceof Unit.Segment segment)
+                    this.members.put(segment.generator(), segment.steps());
             }
         }
 
@@ -434,7 +434,7 @@ class SchedulerReplayTest
             {
                 switch (requirement) {
                     case Requirement.SameScope(var step) -> this.assertMet(new Slot(step, isActivation(slot) ? ((Scope.Item) slot.scope()).parent() : slot.scope()));
-                    case Requirement.Enclosing(var step) -> this.assertMet(new Slot(step, Scope.ROOT));
+                    case Requirement.Enclosing(var step, _) -> this.assertMet(new Slot(step, Scope.ROOT));
                     case Requirement.StreamClosed(_, var generator) -> Assertions.assertTrue(this.closedStreams.contains(generator), "dispatched before " + generator + " closed");
                 }
             }

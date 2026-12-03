@@ -3,7 +3,6 @@ package com.noleme.flow.contract;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
-import com.noleme.flow.stream.StreamOut;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -153,7 +152,7 @@ class InterruptionContractTest
         return output.has(recipient) ? Optional.of(output.get(recipient)) : Optional.empty();
     }
 
-    private static List<Integer> streamed(Runtimes runtime, StreamOut<Integer> node) throws Exception
+    private static List<Integer> streamed(Runtimes runtime, FlowOut<Integer> node) throws Exception
     {
         var recipient = node.accumulate(items -> {
             var list = new ArrayList<>(items);

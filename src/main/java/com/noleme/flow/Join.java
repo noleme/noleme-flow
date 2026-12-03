@@ -1,17 +1,17 @@
 package com.noleme.flow;
 
+import com.noleme.flow.actor.accumulator.Accumulator;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
-import com.noleme.flow.interruption.Interruption;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.node.BiNode;
+import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
 
 import java.util.function.Function;
-import java.util.function.Predicate;
 
 /**
  * Joins are a point of passage joining two upstream branchs of a DAG.
@@ -30,7 +30,7 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
      * @param input2
      * @param actor
      */
-    public Join(CurrentOut<I1> input1, FlowOut<I2> input2, BiTransformer<I1, I2, O> actor)
+    public Join(FlowOut<I1> input1, FlowOut<I2> input2, BiTransformer<I1, I2, O> actor)
     {
         super(input1, input2);
         this.actor = actor;
@@ -76,6 +76,14 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
     }
 
     @Override
+    public <N> StreamAccumulator<O, N> accumulate(Accumulator<O, N> accumulator)
+    {
+        var acc = new StreamAccumulator<>(accumulator);
+        this.bind(acc);
+        return acc;
+    }
+
+    @Override
     public Pipe<O, O> waitFor(Node... others)
     {
         return waitingFor(this.pipe(value -> value), others);
@@ -109,19 +117,6 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
     {
         this.collect(name);
         return this;
-    }
-
-
-    @Override
-    public Pipe<O, O> interrupt()
-    {
-        return this.pipe(new Interruption<>());
-    }
-
-    @Override
-    public Pipe<O, O> interruptIf(Predicate<O> predicate)
-    {
-        return this.pipe(new Interruption<>(predicate));
     }
 
     /**

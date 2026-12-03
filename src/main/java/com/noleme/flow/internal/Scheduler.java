@@ -65,8 +65,8 @@ public final class Scheduler
         this.maxConcurrency = maxConcurrency.orElse(Integer.MAX_VALUE);
         for (Unit unit : flow.order())
         {
-            if (unit instanceof Unit.Segment(var generator, var steps))
-                this.members.put(generator, steps);
+            if (unit instanceof Unit.Segment segment)
+                this.members.put(segment.generator(), segment.steps());
         }
     }
 
@@ -237,7 +237,7 @@ public final class Scheduler
             var wait = switch (requirement) {
                 case Requirement.SameScope(var step) -> this.await(slot, new Slot(step, waitsIn(slot)));
                 /* See stream(): the enclosing scope is the root scope */
-                case Requirement.Enclosing(var step) -> this.await(slot, new Slot(step, Scope.ROOT));
+                case Requirement.Enclosing(var step, _) -> this.await(slot, new Slot(step, Scope.ROOT));
                 case Requirement.StreamClosed(_, var generator) -> this.awaitStream(slot, generator);
             };
             switch (wait) {

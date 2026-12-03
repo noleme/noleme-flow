@@ -1,7 +1,7 @@
 package com.noleme.flow.contract;
 
-import com.noleme.flow.CurrentIn;
-import com.noleme.flow.CurrentOut;
+import com.noleme.flow.FlowIn;
+import com.noleme.flow.FlowOut;
 import com.noleme.flow.Flow;
 import com.noleme.flow.actor.accumulator.AccumulationException;
 import com.noleme.flow.actor.generator.IntegerGenerator;
@@ -110,8 +110,8 @@ class ParityContractTest
     @EnumSource(Runtimes.class)
     void testSlices(Runtimes runtime) throws Exception
     {
-        var fromSource = Flow.from(new TestSource()).pipe(input -> input + "_append").asFlow().collect();
-        var throughPipe = Flow.from(() -> "some_input").pipe(new TestPipe()).asFlow().collect();
+        var fromSource = Flow.from(new TestSource()).pipe(input -> input + "_append").collect();
+        var throughPipe = Flow.from(() -> "some_input").pipe(new TestPipe()).collect();
         var intoSink = new Captured();
         Flow.from(() -> "some_input").pipe(input -> input + "_append").sink(intoSink);
         var allThree = new Captured();
@@ -149,10 +149,10 @@ class ParityContractTest
     private static class Captured extends SinkSlice<String>
     {
         private final Queue<String> values = new ConcurrentLinkedQueue<>();
-        private CurrentIn<?> node;
+        private FlowIn<?> node;
 
         @Override
-        public CurrentIn<?> out(CurrentOut<String> upstream)
+        public FlowIn<?> out(FlowOut<String> upstream)
         {
             this.node = upstream.pipe(v -> v + "_nop").sink(this.values::add);
             return this.node;
