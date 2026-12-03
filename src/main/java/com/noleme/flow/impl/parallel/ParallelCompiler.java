@@ -16,7 +16,7 @@ import java.util.Objects;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/03
  */
-public class ParallelCompiler implements FlowCompiler<ParallelRuntime>
+public final class ParallelCompiler implements FlowCompiler<ParallelRuntime>
 {
     private final ParallelOptions options;
 

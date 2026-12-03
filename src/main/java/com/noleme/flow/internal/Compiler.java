@@ -129,7 +129,6 @@ public final class Compiler
             case StreamSink<?> sink -> new Step.Load(id, erase(sink.getActor()), ids.apply(sink.getSimpleUpstream()));
             case StreamGenerator<?, ?> generator -> generate(id, erase(generator), ids);
             case StreamAccumulator<?, ?> accumulator -> new Step.Accumulate(id, erase(accumulator.getActor()), ids.apply(accumulator.getSimpleUpstream()));
-            default -> throw new CompilationException("Node " + id + " is of a type no runtime can execute: " + node.getClass().getName());
         };
     }
 

@@ -23,7 +23,7 @@ import java.util.function.Predicate;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/02/28
  */
-public class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut<O>
+public final class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut<O>
 {
     /**
      *

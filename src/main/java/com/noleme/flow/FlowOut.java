@@ -6,6 +6,7 @@ import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
+import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
 
 import java.util.UUID;
@@ -20,7 +21,7 @@ import java.util.function.Function;
  * @author Pierre Lecerf (pierre@illuin.tech)
  * Created on 2021/11/05
  */
-public interface FlowOut<O> extends CurrentOut<O>
+public sealed interface FlowOut<O> extends CurrentOut<O> permits Source, Pipe, Join, StreamAccumulator
 {
     /**
      * Binds the current node to a Transformer, resulting in a new Pipe node.

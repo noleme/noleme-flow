@@ -15,7 +15,7 @@ import java.util.function.Predicate;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/12/01
  */
-public class StreamPipe<I, O> extends SimpleNode<Transformer<I, O>> implements StreamIn<I>, StreamOut<O>, StreamNode
+public final class StreamPipe<I, O> extends SimpleNode<Transformer<I, O>> implements StreamIn<I>, StreamOut<O>, StreamNode
 {
     /**
      * @param actor

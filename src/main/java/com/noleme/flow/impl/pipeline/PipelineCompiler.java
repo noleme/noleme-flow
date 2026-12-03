@@ -10,7 +10,7 @@ import java.util.Collection;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/02
  */
-public class PipelineCompiler implements FlowCompiler<PipelineRuntime>
+public final class PipelineCompiler implements FlowCompiler<PipelineRuntime>
 {
     @Override
     public PipelineRuntime compile(Collection<Node> inputNodes)

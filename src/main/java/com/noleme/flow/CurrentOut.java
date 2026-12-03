@@ -20,7 +20,7 @@ import java.util.function.Predicate;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/01
  */
-public interface CurrentOut<O> extends Node
+public sealed interface CurrentOut<O> extends Node permits FlowOut, StreamOut
 {
     /**
      * Binds the current node to a {@link Transformer}, resulting in a new {@link CurrentOut} node.

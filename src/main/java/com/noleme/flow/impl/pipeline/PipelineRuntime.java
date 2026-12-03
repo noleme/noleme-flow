@@ -19,7 +19,7 @@ import java.time.Instant;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/02
  */
-public class PipelineRuntime implements FlowRuntime
+public final class PipelineRuntime implements FlowRuntime
 {
     private final SerialLoop loop;
 

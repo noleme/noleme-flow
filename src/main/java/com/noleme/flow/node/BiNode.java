@@ -1,12 +1,15 @@
 package com.noleme.flow.node;
 
+import com.noleme.flow.Join;
+import com.noleme.flow.stream.StreamJoin;
+
 import java.util.List;
 
 /**
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/02
  */
-public abstract class BiNode extends AbstractNode
+public abstract sealed class BiNode extends AbstractNode permits Join, StreamJoin
 {
     private final Node upstream1;
     private final Node upstream2;
@@ -22,8 +25,8 @@ public abstract class BiNode extends AbstractNode
     {
         this.upstream1 = upstream1;
         this.upstream2 = upstream2;
-        this.upstream1.getDownstream().add(this);
-        this.upstream2.getDownstream().add(this);
+        base(this.upstream1).downstream.add(this);
+        base(this.upstream2).downstream.add(this);
         this.upstreamList = List.of(upstream1, upstream2);
         this.require(this.upstream1);
         this.require(this.upstream2);

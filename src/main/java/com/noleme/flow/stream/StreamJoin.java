@@ -15,7 +15,7 @@ import java.util.function.Predicate;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/12/01
  */
-public class StreamJoin<I1, I2, O> extends BiNode implements StreamOut<O>, StreamNode
+public final class StreamJoin<I1, I2, O> extends BiNode implements StreamOut<O>, StreamNode
 {
     private final BiTransformer<I1, I2, O> actor;
 

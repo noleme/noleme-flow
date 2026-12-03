@@ -20,7 +20,7 @@ import java.util.function.Predicate;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/01
  */
-public class Join<I1, I2, O> extends BiNode implements FlowOut<O>
+public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
 {
     private final BiTransformer<I1, I2, O> actor;
 
