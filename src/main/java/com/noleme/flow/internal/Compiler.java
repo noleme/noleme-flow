@@ -36,9 +36,10 @@ public final class Compiler
      * Compiles the whole graph connected to the given nodes, including nodes attached only through {@code waitFor(…)}.
      * The result is deterministic: the same graph, built the same way, always compiles to the same order.
      *
-     * @throws CompilationException if the graph has a requirement cycle, or uses a node at a depth where its operation
-     *                              means nothing: accumulating outside any stream, collecting inside one, joining or
-     *                              waiting for a node of a stream that doesn't enclose the node that joins or waits
+     * @throws CompilationException if the graph has a requirement cycle, or uses a node where its operation means
+     *                              nothing: accumulating a node outside of any stream, collecting one inside a stream,
+     *                              joining or waiting for a node that runs neither in the same item, nor in an item that
+     *                              contains it, nor once per run
      */
     public static CompiledFlow compile(Collection<? extends Node> nodes)
     {
@@ -70,7 +71,8 @@ public final class Compiler
                 consumers.merge(input, 1, Integer::sum);
         }
 
-        Map<NodeId, List<NodeId>> scopes = scopes(order, steps);
+        Function<NodeId, String> describe = id -> Origins.describe(id, discovered);
+        Map<NodeId, List<NodeId>> scopes = scopes(order, steps, describe);
         Map<NodeId, NodeId> generators = new HashMap<>();
         Map<NodeId, NodeId> enclosing = new HashMap<>();
         scopes.forEach((id, scope) -> {
@@ -84,7 +86,7 @@ public final class Compiler
         for (NodeId id : order)
         {
             classified.put(id, requirements.get(id).stream()
-                .map(required -> classify(steps.get(id), required, scopes))
+                .map(required -> classify(steps.get(id), required, scopes, describe))
                 .toList()
             );
         }
@@ -142,7 +144,7 @@ public final class Compiler
      * A step's scope follows from its inputs': a generator adds itself, an accumulator removes the innermost stream, a
      * join runs in the inner of its inputs' scopes, and any other step runs where its input does.
      */
-    private static Map<NodeId, List<NodeId>> scopes(List<NodeId> order, Map<NodeId, Step> steps)
+    private static Map<NodeId, List<NodeId>> scopes(List<NodeId> order, Map<NodeId, Step> steps, Function<NodeId, String> describe)
     {
         Map<NodeId, List<NodeId>> scopes = new HashMap<>();
         Deque<NodeId> pending = new ArrayDeque<>();
@@ -165,7 +167,7 @@ public final class Compiler
                     .toList()
                 ;
                 if (unresolved.isEmpty())
-                    scopes.put(pending.pop(), scopeOf(step, scopes));
+                    scopes.put(pending.pop(), scopeOf(step, scopes, describe));
                 else
                     unresolved.forEach(pending::push);
             }
@@ -173,7 +175,7 @@ public final class Compiler
         return scopes;
     }
 
-    private static List<NodeId> scopeOf(Step step, Map<NodeId, List<NodeId>> scopes)
+    private static List<NodeId> scopeOf(Step step, Map<NodeId, List<NodeId>> scopes, Function<NodeId, String> describe)
     {
         return switch (step) {
             case Step.ReadInput _, Step.Extract _ -> List.of();
@@ -181,7 +183,7 @@ public final class Compiler
             case Step.Load(_, _, var input) -> scopes.get(input);
             case Step.Collect(var id, var identifier, var input) -> {
                 if (!scopes.get(input).isEmpty())
-                    throw new CompilationException("Node " + id + " collects " + input + " as \"" + identifier + "\", but " + input + " runs once per item of a stream: accumulate it first");
+                    throw new CompilationException("Node " + describe.apply(id) + " collects " + describe.apply(input) + " as \"" + identifier + "\", but " + input + " runs once per item of a stream: accumulate it first");
                 yield List.of();
             }
             case Step.Combine(var id, _, var left, var right) -> {
@@ -191,13 +193,13 @@ public final class Compiler
                     yield rightScope;
                 if (startsWith(leftScope, rightScope))
                     yield leftScope;
-                throw new CompilationException("Node " + id + " joins " + left + " and " + right + ", which run in different streams: neither encloses the other");
+                throw new CompilationException("Node " + describe.apply(id) + " joins " + describe.apply(left) + " and " + describe.apply(right) + ", which run in different streams: neither encloses the other");
             }
             case Step.Generate(var id, _, var input, _) -> append(input.map(scopes::get).orElse(List.of()), id);
             case Step.Accumulate(var id, _, var input) -> {
                 List<NodeId> scope = scopes.get(input);
                 if (scope.isEmpty())
-                    throw new CompilationException("Node " + id + " accumulates " + input + ", which doesn't run in a stream");
+                    throw new CompilationException("Node " + describe.apply(id) + " accumulates " + describe.apply(input) + ", which doesn't run in a stream");
                 yield scope.subList(0, scope.size() - 1);
             }
         };
@@ -210,7 +212,7 @@ public final class Compiler
      *
      * @throws CompilationException if the required step runs in a stream that doesn't enclose the waiting step
      */
-    private static Requirement classify(Step step, NodeId required, Map<NodeId, List<NodeId>> scopes)
+    private static Requirement classify(Step step, NodeId required, Map<NodeId, List<NodeId>> scopes, Function<NodeId, String> describe)
     {
         List<NodeId> waitsIn = scopes.get(step.id());
         /* A generator waits outside of its own stream */
@@ -224,7 +226,7 @@ public final class Compiler
             return new Requirement.Enclosing(required, runsIn.isEmpty() ? Optional.empty() : Optional.of(runsIn.getLast()));
         if (step instanceof Step.Accumulate(_, _, var input) && input.equals(required))
             return new Requirement.StreamClosed(required, runsIn.getLast());
-        throw new CompilationException("Node " + step.id() + " waits for " + required + ", which runs once per item of a stream that doesn't enclose it: wait for that stream's accumulator instead");
+        throw new CompilationException("Node " + describe.apply(step.id()) + " waits for " + describe.apply(required) + ", which runs once per item of a stream that doesn't enclose it: wait for that stream's accumulator instead");
     }
 
     /**

@@ -7,7 +7,7 @@ import com.noleme.flow.actor.accumulator.AccumulationException;
 import com.noleme.flow.actor.generator.IntegerGenerator;
 import com.noleme.flow.actor.generator.LongGenerator;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
-import com.noleme.flow.slice.SinkSlice;
+import com.noleme.flow.slice.Slice;
 import com.noleme.flow.slice.TestPipe;
 import com.noleme.flow.slice.TestSource;
 import com.noleme.flow.slice.TestStreamSource;
@@ -146,13 +146,13 @@ class ParityContractTest
     /**
      * A sink slice like TestSink, which keeps what it receives.
      */
-    private static class Captured extends SinkSlice<String>
+    private static class Captured extends Slice<FlowOut<String>, FlowIn<?>>
     {
         private final Queue<String> values = new ConcurrentLinkedQueue<>();
         private FlowIn<?> node;
 
         @Override
-        public FlowIn<?> out(FlowOut<String> upstream)
+        protected FlowIn<?> define(FlowOut<String> upstream)
         {
             this.node = upstream.pipe(v -> v + "_nop").sink(this.values::add);
             return this.node;

@@ -5,10 +5,10 @@ import com.noleme.flow.FlowOut;
 /**
  * @author Pierre Lecerf (pierre.lecerf@illuin.tech)
  */
-public class TestPipe extends PipeSlice<String, String>
+public class TestPipe extends Slice<FlowOut<String>, FlowOut<String>>
 {
     @Override
-    public FlowOut<String> out(FlowOut<String> upstream)
+    protected FlowOut<String> define(FlowOut<String> upstream)
     {
         return upstream
             .pipe(v -> v + "_ghi")

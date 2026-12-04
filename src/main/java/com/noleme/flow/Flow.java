@@ -16,7 +16,7 @@ import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.input.InputExtractor;
 import com.noleme.flow.io.input.Key;
 import com.noleme.flow.node.Node;
-import com.noleme.flow.slice.SourceSlice;
+import com.noleme.flow.slice.Slice;
 import com.noleme.flow.stream.StreamGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -150,16 +150,16 @@ public final class Flow
     }
 
     /**
-     * Returns the node the provided {@link SourceSlice} ends with.
+     * Applies a slice that has no input, and returns what the slice returns: the node to go on from, or a record of
+     * several.
      *
-     * @param slice
-     * @param <O>
-     * @return
+     * @param slice a slice with no input
+     * @param <O> what the slice returns
      */
     @Experimental
-    public static <O> FlowOut<O> from(SourceSlice<O> slice)
+    public static <O> O from(Slice<Void, O> slice)
     {
-        return slice.out();
+        return slice.apply(null);
     }
 
     /**

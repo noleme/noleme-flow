@@ -6,10 +6,10 @@ import com.noleme.flow.FlowOut;
 /**
  * @author Pierre Lecerf (pierre.lecerf@illuin.tech)
  */
-public class TestSource extends SourceSlice<String>
+public class TestSource extends Slice<Void, FlowOut<String>>
 {
     @Override
-    public FlowOut<String> out()
+    protected FlowOut<String> define(Void none)
     {
         return Flow
             .from(() -> "abc")

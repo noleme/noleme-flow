@@ -2,8 +2,10 @@ package com.noleme.flow.node;
 
 import com.noleme.flow.FlowIn;
 import com.noleme.flow.FlowOut;
+import com.noleme.flow.slice.SliceApplication;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
@@ -25,6 +27,13 @@ public sealed interface Node extends Comparable<Node> permits AbstractNode, Flow
      * @return the node name, null if none was specified
      */
     String getName();
+
+    /**
+     * Returns the slice application that created the node, for error messages and tools. No runtime reads it.
+     *
+     * @return the node's origin, empty if no slice created it
+     */
+    Optional<SliceApplication> getOrigin();
 
     /**
      * Returns the list of downstream nodes, ie. nodes which require the current node's output in order to be executed.
