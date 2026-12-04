@@ -2,8 +2,11 @@ package com.noleme.flow.contract;
 
 import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
+import com.noleme.flow.FlowOut;
 import com.noleme.flow.ParallelOptions;
 import com.noleme.flow.PipelineOptions;
+import com.noleme.flow.compiler.CompilationException;
+import com.noleme.flow.slice.Slice;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.node.Node;
@@ -24,6 +27,40 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  */
 class FluentApiTest
 {
+    /* After a slice, the node is only known as a FlowOut: naming, drifting and sampling still work on it */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testDecoratorsAfterASlice(Runtimes runtime) throws Exception
+    {
+        var drifted = new ConcurrentLinkedQueue<Integer>();
+        Slice<FlowOut<Integer>, FlowOut<Integer>> slice = Slice.of(upstream -> upstream.pipe(i -> i + 1));
+        FlowOut<Integer> sliced = Flow.from(() -> 1).pipe(slice);
+
+        Assertions.assertSame(sliced, sliced.name("sliced"));
+        Assertions.assertSame(sliced, sliced.driftSink(drifted::add));
+        Assertions.assertSame(sliced, sliced.sample("sliced-sample"));
+        var output = runtime.run(sliced.pipe(i -> i * 10).collect("result"));
+
+        Assertions.assertEquals("sliced", sliced.getName());
+        Assertions.assertEquals(List.of(2), List.copyOf(drifted));
+        Assertions.assertEquals(2, output.get("sliced-sample", Integer.class));
+        Assertions.assertEquals(20, output.get("result", Integer.class));
+    }
+
+    /* A stream's items are sampled like they are collected: the compilation rejects it, naming the node */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSamplingStreamItemsIsRejected(Runtimes runtime)
+    {
+        FlowOut<Integer> items = Flow.from(() -> List.of(1, 2)).stream(IterableGenerator::new);
+        var sampled = items.name("items").sample("items-sample").accumulate();
+
+        var thrown = Assertions.assertThrows(CompilationException.class, () -> runtime.compile(sampled));
+
+        Assertions.assertTrue(thrown.getMessage().contains("items#"), thrown.getMessage());
+        Assertions.assertTrue(thrown.getMessage().contains("\"items-sample\""), thrown.getMessage());
+    }
+
     @Test
     void testDecoratorsReturnTheSameNode()
     {

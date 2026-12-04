@@ -1,15 +1,15 @@
 package com.noleme.flow.slice;
 
-import com.noleme.flow.FlowIn;
 import com.noleme.flow.FlowOut;
+import com.noleme.flow.Sink;
 
 /**
  * @author Pierre Lecerf (pierre.lecerf@illuin.tech)
  */
-public class TestSink extends SinkSlice<String>
+public class TestSink extends Slice<FlowOut<String>, Sink<String>>
 {
     @Override
-    public FlowIn<?> out(FlowOut<String> upstream)
+    protected Sink<String> define(FlowOut<String> upstream)
     {
         return upstream
             .pipe(v -> v + "_nop")

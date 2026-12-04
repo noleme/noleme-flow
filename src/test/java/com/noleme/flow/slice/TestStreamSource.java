@@ -9,10 +9,10 @@ import java.util.List;
 /**
  * @author Pierre Lecerf (pierre.lecerf@illuin.tech)
  */
-public class TestStreamSource extends SourceSlice<String>
+public class TestStreamSource extends Slice<Void, FlowOut<String>>
 {
     @Override
-    public FlowOut<String> out()
+    protected FlowOut<String> define(Void none)
     {
         return Flow
             .from(() -> List.of("abc", "def", "ghi", "klm", "nop"))

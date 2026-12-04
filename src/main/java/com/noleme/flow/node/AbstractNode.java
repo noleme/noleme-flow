@@ -1,5 +1,7 @@
 package com.noleme.flow.node;
 
+import com.noleme.flow.slice.SliceApplication;
+
 import java.util.*;
 
 /**
@@ -9,6 +11,7 @@ import java.util.*;
 public abstract sealed class AbstractNode implements Node permits SimpleNode, BiNode
 {
     private final String uid;
+    private final Optional<SliceApplication> origin;
     protected String name;
     final List<Node> downstream;
     final List<Node> requirements;
@@ -20,6 +23,7 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     public AbstractNode()
     {
         this.uid = UUID.randomUUID().toString();
+        this.origin = SliceApplication.current();
         this.downstream = new ArrayList<>();
         this.requirements = new ArrayList<>();
         this.requiredBy = new ArrayList<>();
@@ -34,6 +38,12 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     public String getName()
     {
         return this.name;
+    }
+
+    @Override
+    public Optional<SliceApplication> getOrigin()
+    {
+        return this.origin;
     }
 
     @Override

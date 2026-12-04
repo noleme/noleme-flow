@@ -10,8 +10,7 @@ import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.interruption.Interruption;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
-import com.noleme.flow.slice.PipeSlice;
-import com.noleme.flow.slice.SinkSlice;
+import com.noleme.flow.slice.Slice;
 import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
 
@@ -23,10 +22,15 @@ import java.util.function.Predicate;
 /**
  * A node whose value can go on downstream.
  * <p>
- * Each node's value lives at a <em>depth</em>: once per run at depth 0, or once per item of each enclosing stream.
- * {@link #stream} adds a level, {@link #accumulate} removes one, and every other operation keeps the depth of the node it
- * starts from. The depth isn't part of the type: compiling the flow ({@link Flow#createPipeline}, {@link Flow#createParallel})
- * checks it, and rejects with a {@link CompilationException} an operation used at a depth where it means nothing.
+ * A node runs once per run, or once per item of the stream it is in. A node bound to another runs where that one does,
+ * with two exceptions: {@link #stream} starts a stream, whose nodes run once per item of it, and {@link #accumulate}
+ * closes one, and runs where the stream was started. A stream started from the items of another stream runs once per
+ * item of that outer stream.
+ * <p>
+ * Some operations need a node in a given place: {@link #accumulate} needs a node inside a stream, {@link #collect} and
+ * {@code sample} a node outside of any stream, and {@link #join} and {@link #waitFor} pair a node with one that runs in
+ * the same item, in an item that contains it, or once per run. Compiling the flow ({@link Flow#createPipeline},
+ * {@link Flow#createParallel}) checks this, and fails with a {@link CompilationException} otherwise.
  */
 public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, StreamGenerator, StreamAccumulator
 {
@@ -80,8 +84,8 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
 
     /**
      * Closes the innermost stream this node runs in: the accumulator receives the items that completed the branch
-     * leading to it, in generation order, once per instance of that stream. Its value lives one level up: once per run
-     * for a stream started at depth 0, once per item of the enclosing stream otherwise.
+     * leading to it, in generation order, once per instance of that stream. It runs where the stream was started: once
+     * per run, or once per item of the outer stream, for a stream started from the items of another.
      * <p>
      * Accumulating a node that doesn't run in a stream makes the compilation fail with a {@link CompilationException}.
      *
@@ -132,6 +136,37 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     }
 
     /**
+     * Names this node, for logs, traces and error messages.
+     *
+     * @return this node
+     */
+    FlowOut<O> name(String name);
+
+    /**
+     * Binds a loader to this node, and returns this node, so the flow can go on from it.
+     *
+     * @return this node
+     */
+    default FlowOut<O> driftSink(Loader<O> loader)
+    {
+        this.sink(loader);
+        return this;
+    }
+
+    /**
+     * Collects this node's value under {@code name}, like {@link #collect(String)} does, and returns this node, so the
+     * flow can go on from it. Like collecting, sampling a node that runs in a stream makes the compilation fail with a
+     * {@link CompilationException}.
+     *
+     * @return this node
+     */
+    default FlowOut<O> sample(String name)
+    {
+        this.collect(name);
+        return this;
+    }
+
+    /**
      * Binds the current node into an {@link Interruption}: it interrupts its branch, and lets the rest of the flow go on.
      */
     default Pipe<O, O> interrupt()
@@ -149,20 +184,20 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     }
 
     /**
-     * Binds the current node into the provided {@link PipeSlice}.
+     * Applies a slice to this node, and returns what the slice returns: the node to go on from, or a record of several.
      */
     @Experimental
-    default <NO> FlowOut<NO> pipe(PipeSlice<O, NO> slice)
+    default <R> R pipe(Slice<FlowOut<O>, R> slice)
     {
-        return slice.out(this);
+        return slice.apply(this);
     }
 
     /**
-     * Binds the current node into the provided {@link SinkSlice}.
+     * Applies a slice that ends the branch to this node, and returns the node it ends with.
      */
     @Experimental
-    default FlowIn<?> sink(SinkSlice<O> slice)
+    default <R extends FlowIn<?>> R sink(Slice<FlowOut<O>, R> slice)
     {
-        return slice.out(this);
+        return slice.apply(this);
     }
 }
