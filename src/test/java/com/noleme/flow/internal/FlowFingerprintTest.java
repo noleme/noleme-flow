@@ -3,12 +3,17 @@ package com.noleme.flow.internal;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.Latest;
+import com.noleme.flow.Pipe;
+import com.noleme.flow.Watermarks;
+import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.state.StepId;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -94,7 +99,22 @@ class FlowFingerprintTest
             () -> {
                 var other = Flow.stream(() -> Next::<Integer>end);
                 return withLatest(Flow.stream(() -> Next::<Integer>end), other.until(other, i -> i == 0));
-            }
+            },
+            /* A stream with a time, then the ways to relate it to another over the same steps */
+            FlowFingerprintTest::timed,
+            () -> timed().join(window(timed()), Integer::sum),
+            () -> timed().join(Latest.of(window(timed())), (i, _) -> i),
+            /* Two latest values, of a step then of the next one, or the other way round */
+            () -> {
+                var other = timed();
+                return timed().join(Latest.of(window(other)), (i, _) -> i).join(Latest.of(window(other.pipe(i -> i))), (i, _) -> i);
+            },
+            () -> {
+                var other = timed();
+                return timed().join(Latest.of(window(other.pipe(i -> i))), (i, _) -> i).join(Latest.of(window(other)), (i, _) -> i);
+            },
+            () -> timed().waitFor(timed()),
+            () -> timed().accumulate(Window.tumbling(Duration.ofHours(1)), (_, items) -> items)
         );
 
         var fingerprints = shapes.stream().map(FlowFingerprintTest::fingerprint).toList();
@@ -110,6 +130,16 @@ class FlowFingerprintTest
         var count = items.accumulate(all -> all.size()).name("count");
         items.pipe(i -> i * 2).name("doubled").accumulate(all -> all.size()).name("sizes");
         return offset.pipe(i -> i).name("next").waitFor(count);
+    }
+
+    private static Pipe<Integer, Integer> timed()
+    {
+        return Flow.stream(() -> Next::<Integer>end).timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO));
+    }
+
+    private static Window.Keyed<Integer, Integer> window(FlowOut<Integer> other)
+    {
+        return Window.within(Duration.ofMinutes(1), other).on(i -> i, i -> i);
     }
 
     private static Node withLatest(FlowOut<Integer> stream, FlowOut<Integer> other)

@@ -1,5 +1,6 @@
 package com.noleme.flow.internal;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -53,4 +54,32 @@ public sealed interface Requirement
      * @param generator the generator of the stream it runs in
      */
     record StreamClosed(NodeId step, NodeId generator) implements Requirement {}
+
+    /**
+     * The waiting step is a {@link Step.Match}: each of its items needs the required step in one item of each side.
+     *
+     * @param step the required step
+     * @param generator the generator of the side it runs in
+     */
+    record Matched(NodeId step, NodeId generator) implements Requirement {}
+
+    /**
+     * The waiting step is a {@link Step.AccumulateWindow}: each of its items waits for the required step to have run for
+     * every item of a window, that is for the stream's watermark there to pass the window's end.
+     *
+     * @param step the required step
+     * @param generator the generator of the stream it runs in
+     */
+    record WindowClosed(NodeId step, NodeId generator) implements Requirement {}
+
+    /**
+     * Both steps run in timed streams, two different ones: the waiting step waits for the required one to have run for
+     * every item of its stream up to its own item's time plus {@code distance}. An item that is interrupted there has
+     * passed too, so this never blocks the waiting step.
+     *
+     * @param step the required step
+     * @param generator the generator of the stream it runs in
+     * @param distance how far past the waiting item's time the other stream has to be
+     */
+    record Passed(NodeId step, NodeId generator, Duration distance) implements Requirement {}
 }

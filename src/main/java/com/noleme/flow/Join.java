@@ -11,6 +11,7 @@ import com.noleme.flow.node.BiNode;
 import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
 
+import java.util.Optional;
 import java.util.function.Function;
 
 /**
@@ -24,6 +25,7 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
 {
     private final BiTransformer<I1, I2, O> actor;
     private final boolean latest;
+    private final Optional<Window.Keyed<?, ?>> window;
 
     /**
      *
@@ -36,6 +38,7 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
         super(input1, input2);
         this.actor = actor;
         this.latest = false;
+        this.window = Optional.empty();
     }
 
     /**
@@ -46,6 +49,18 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
         super(input, latest);
         this.actor = actor;
         this.latest = true;
+        this.window = Optional.empty();
+    }
+
+    /**
+     * Joins with the latest value of a window: {@code I2} is then an {@code Optional} of the other stream's values.
+     */
+    Join(FlowOut<I1> input, Window.Keyed<I1, ?> window, BiTransformer<I1, I2, O> actor)
+    {
+        super(input, new Latest<>(window.window().other()));
+        this.actor = actor;
+        this.latest = true;
+        this.window = Optional.of(window);
     }
 
     /**
@@ -63,6 +78,14 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
     public boolean joinsLatest()
     {
         return this.latest;
+    }
+
+    /**
+     * @return the window the latest value is read from, if it is read from one
+     */
+    public Optional<Window.Keyed<?, ?>> getWindow()
+    {
+        return this.window;
     }
 
     @Override

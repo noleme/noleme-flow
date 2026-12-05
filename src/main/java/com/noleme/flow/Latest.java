@@ -23,4 +23,24 @@ public record Latest<T>(FlowOut<T> stream)
     {
         return new Latest<>(stream);
     }
+
+    /**
+     * The latest value in a window, for each key. The window's distance is also how long a value is kept: it is dropped
+     * once the stream that joins has gone past it by that much.
+     */
+    public static <O, T> Keyed<O, T> of(Window.Keyed<O, T> window)
+    {
+        return new Keyed<>(window);
+    }
+
+    /**
+     * The latest value of a window, for each key.
+     */
+    public record Keyed<O, T>(Window.Keyed<O, T> window)
+    {
+        public Keyed
+        {
+            Objects.requireNonNull(window, "window cannot be null");
+        }
+    }
 }

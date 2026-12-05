@@ -27,10 +27,13 @@ import java.util.stream.Stream;
  *                   generator maps to itself
  * @param enclosing for each generator of a stream started once per item of another stream, that other stream's
  *                  generator
- * @param consumers for each step, how many steps take its value as an input
+ * @param consumers for each step, how many steps take its value as an input, once each. A {@link Step.Match} isn't one:
+ *                  it takes a value as many times as it has matches
  * @param stops for each step that ends a stream by completing, that stream's generator
  * @param serves for each stream that exists only for the streams that read its latest value, or that it ends, their
  *               generators: it ends once they have
+ * @param times for the generator of each stream that is given a time, the {@link Step.ItemTime} step that tells it. A stream
+ *              made from the items of others takes its times from theirs, and isn't there
  */
 public record CompiledFlow(
     Map<NodeId, Step> steps,
@@ -41,7 +44,8 @@ public record CompiledFlow(
     Map<NodeId, NodeId> enclosing,
     Map<NodeId, Integer> consumers,
     Map<NodeId, NodeId> stops,
-    Map<NodeId, List<NodeId>> serves
+    Map<NodeId, List<NodeId>> serves,
+    Map<NodeId, NodeId> times
 )
 {
     public CompiledFlow
@@ -55,6 +59,7 @@ public record CompiledFlow(
         consumers = Map.copyOf(consumers);
         stops = Map.copyOf(stops);
         serves = Map.copyOf(serves);
+        times = Map.copyOf(times);
     }
 
     /**

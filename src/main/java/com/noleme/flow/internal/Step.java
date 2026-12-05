@@ -1,5 +1,6 @@
 package com.noleme.flow.internal;
 
+import com.noleme.flow.Watermarks;
 import com.noleme.flow.actor.accumulator.Accumulator;
 import com.noleme.flow.actor.extractor.Extractor;
 import com.noleme.flow.actor.generator.Generator;
@@ -8,6 +9,7 @@ import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.io.input.Key;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
@@ -29,10 +31,26 @@ public sealed interface Step
             case Transform(_, _, var input) -> List.of(input);
             case Combine(_, _, var left, var right) -> List.of(left, right);
             case CombineLatest(_, _, var input, _) -> List.of(input);
+            case CombineLatestWithin(_, _, var input, _, _) -> List.of(input.value());
+            case Match(_, _, var left, var right, _, _) -> List.of(left.value(), right.value());
+            case ItemTime(_, _, var input, _) -> List.of(input);
+            case ItemKey(_, _, var input) -> List.of(input);
+            case AccumulateWindow(_, _, var input, _) -> List.of(input);
             case Load(_, _, var input) -> List.of(input);
             case Collect(_, _, var input) -> List.of(input);
             case Generate(_, _, var input, _) -> input.map(List::of).orElse(List.of());
             case Accumulate(_, _, var input) -> List.of(input);
+        };
+    }
+
+    /**
+     * @return whether this step starts a stream, whose items it generates or makes from those of other streams
+     */
+    default boolean startsStream()
+    {
+        return switch (this) {
+            case Generate _, Match _, AccumulateWindow _ -> true;
+            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, CombineLatest _, CombineLatestWithin _, Load _, Collect _, Accumulate _ -> false;
         };
     }
 
@@ -48,6 +66,33 @@ public sealed interface Step
 
     record Transform(NodeId id, Transformer<Object, Object> actor, NodeId input) implements Step {}
 
+    /**
+     * Passes its input through, and tells the time of its item.
+     *
+     * @param id the step's id
+     * @param actor gives the time, an {@code Instant}, of the input's value
+     * @param input the step whose value passes through
+     * @param watermarks how far the stream has got, given the times of its items
+     */
+    record ItemTime(NodeId id, Transformer<Object, Object> actor, NodeId input, Watermarks watermarks) implements Step {}
+
+    /**
+     * Tells the key of its item, for a window. The compiler adds it: it has no node of its own.
+     *
+     * @param id the step's id
+     * @param actor gives the key of the input's value
+     * @param input the step whose values the window relates
+     */
+    record ItemKey(NodeId id, Transformer<Object, Object> actor, NodeId input) implements Step {}
+
+    /**
+     * One of the two streams that a window relates.
+     *
+     * @param value the step whose values are related
+     * @param key the {@link ItemKey} step that tells the key of each
+     */
+    record Side(NodeId value, NodeId key) {}
+
     record Combine(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId left, NodeId right) implements Step {}
 
     /**
@@ -60,6 +105,31 @@ public sealed interface Step
      * @param latest the step whose latest value it reads
      */
     record CombineLatest(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId input, NodeId latest) implements Step {}
+
+    /**
+     * Combines its input with the latest value of another stream that has the same key, and a time at most
+     * {@code distance} away, if there is one. It doesn't wait for that stream.
+     *
+     * @param id the step's id
+     * @param actor receives the input's value, then an {@code Optional} of the latest one
+     * @param input what it consumes
+     * @param latest what it reads the latest value of
+     * @param distance how far apart the times of the two may be
+     */
+    record CombineLatestWithin(NodeId id, BiTransformer<Object, Object, Object> actor, Side input, Side latest, Duration distance) implements Step {}
+
+    /**
+     * Starts a stream with an item per pair of items, one from each side, that have the same key and times at most
+     * {@code distance} apart.
+     *
+     * @param id the step's id
+     * @param actor makes the item from the two values
+     * @param left the stream that joins
+     * @param right the stream it joins with
+     * @param distance how far apart the times of the two may be
+     * @param maxParallelism how many of the stream's items may be in flight at once
+     */
+    record Match(NodeId id, BiTransformer<Object, Object, Object> actor, Side left, Side right, Duration distance, int maxParallelism) implements Step {}
 
     record Load(NodeId id, Loader<Object> actor, NodeId input) implements Step {}
 
@@ -90,4 +160,14 @@ public sealed interface Step
      * @param input the stream step whose items it receives
      */
     record Accumulate(NodeId id, Accumulator<Object, Object> actor, NodeId input) implements Step {}
+
+    /**
+     * Starts a stream with an item per window of its input's stream that has items.
+     *
+     * @param id the step's id
+     * @param actor makes the item from the window's start, an {@code Instant}, and the collection of its items
+     * @param input the stream step whose items it receives
+     * @param size how long each window is
+     */
+    record AccumulateWindow(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId input, Duration size) implements Step {}
 }

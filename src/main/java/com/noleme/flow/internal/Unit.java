@@ -66,10 +66,12 @@ public sealed interface Unit
     }
 
     /**
-     * Streams of the root scope that advance together, since a step of one reads another's latest value, or ends it.
+     * Streams of the root scope that advance together, since a step of one reads another's values without the other
+     * having closed, waits for it, or ends it.
      * What any of them needs comes before the group, and what needs any of them comes after.
      *
-     * @param segments two segments or more, in the order they were declared
+     * @param segments two segments or more, in the order they were declared, apart from a stream made from the items of
+     *                 others, which comes after them
      */
     record Group(List<Segment> segments) implements Unit
     {
