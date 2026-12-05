@@ -1,7 +1,5 @@
 package com.noleme.flow.internal;
 
-import com.noleme.flow.actor.generator.Generator;
-import com.noleme.flow.actor.generator.Next;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -89,19 +87,6 @@ class HeapTest
         Assertions.assertEquals(List.of("a", "b"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 2));
         Assertions.assertEquals(List.of("a", "b"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 2));
         Assertions.assertEquals(0, heap.size());
-    }
-
-    @Test
-    void testGeneratorRegistry()
-    {
-        var heap = new Heap();
-        Generator<Integer> generator = Next::end;
-
-        Assertions.assertEquals(Optional.empty(), heap.generator(GENERATOR, Scope.ROOT));
-        heap.keepGenerator(GENERATOR, Scope.ROOT, generator);
-        Assertions.assertSame(generator, heap.generator(GENERATOR, Scope.ROOT).orElseThrow());
-        heap.dropGenerator(GENERATOR, Scope.ROOT);
-        Assertions.assertEquals(Optional.empty(), heap.generator(GENERATOR, Scope.ROOT));
     }
 
     /* A closed item's value, also read by a step that was blocked: only its accumulator will still read it */

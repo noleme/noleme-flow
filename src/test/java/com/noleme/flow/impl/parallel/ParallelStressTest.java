@@ -190,6 +190,33 @@ class ParallelStressTest
         }
     }
 
+    /* Closing a generator counts against the cap as a step does, and none is left open */
+    @Test
+    void testClosingsCountAgainstTheConcurrencyCap() throws Exception
+    {
+        for (int cap : List.of(1, 3))
+        {
+            var gauge = new Gauge();
+            var open = new AtomicInteger();
+            var result = Flow.from(() -> 24)
+                .stream(Confined::new).setMaxParallelism(8)
+                .stream(i -> new Gauged(new Confined(i % 3), gauge, open)).setMaxParallelism(2)
+                .pipe(i -> gauge.during(() -> jitter(i)))
+                .accumulate(List::copyOf)
+                .accumulate(Collection::size)
+                .collect()
+            ;
+            var runtime = Flow.createParallel(Concurrency.of(cap), result);
+
+            for (int run = 0; run < 10; run++)
+            {
+                Assertions.assertEquals(24, runtime.run().get(result));
+                Assertions.assertEquals(0, open.get(), "generators were left open");
+            }
+            Assertions.assertTrue(gauge.max() <= cap, gauge.max() + " at once, above " + cap);
+        }
+    }
+
     /**
      * Pauses the calling thread for up to 200µs, half of the time.
      */
@@ -271,6 +298,36 @@ class ParallelStressTest
             finally {
                 this.inside.set(null);
             }
+        }
+    }
+
+    /**
+     * A generator whose closing takes a while, and is gauged.
+     */
+    private static final class Gauged implements Generator<Integer>, AutoCloseable
+    {
+        private final Generator<Integer> generator;
+        private final Gauge gauge;
+        private final AtomicInteger open;
+
+        Gauged(Generator<Integer> generator, Gauge gauge, AtomicInteger open)
+        {
+            this.generator = generator;
+            this.gauge = gauge;
+            this.open = open;
+            this.open.incrementAndGet();
+        }
+
+        @Override
+        public Next<Integer> next() throws Exception
+        {
+            return this.gauge.during(this.generator::next);
+        }
+
+        @Override
+        public void close() throws Exception
+        {
+            this.gauge.during(() -> jitter(this.open.decrementAndGet()));
         }
     }
 

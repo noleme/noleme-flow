@@ -1,5 +1,8 @@
 package com.noleme.flow.actor.generator;
 
+import java.util.Objects;
+import java.util.Optional;
+
 /**
  * What one call to {@link Generator#next()} yields: an item, nothing this time, or the end of the stream.
  */
@@ -7,12 +10,44 @@ public sealed interface Next<O>
 {
     /**
      * An item, which runs the stream's steps. Its value may be null.
+     *
+     * @param value the item's value
+     * @param onDone what to run once the item is done, if anything
      */
-    record Item<O>(O value) implements Next<O> {}
+    record Item<O>(O value, Optional<Runnable> onDone) implements Next<O>
+    {
+        public Item
+        {
+            Objects.requireNonNull(onDone, "onDone cannot be null");
+        }
+
+        /**
+         * Runs {@code callback} once this item is done: once its steps have ended, and so has everything derived from it.
+         * <ul>
+         *     <li>How its steps ended doesn't matter, an interruption included.</li>
+         *     <li>An item that went into an accumulation is done along with what accumulated it: the enclosing item, for a
+         *     nested stream, or the whole run.</li>
+         *     <li>An item whose value is read through {@code Latest} isn't done until a later one replaces it.</li>
+         * </ul>
+         * If the run fails first, or ends while the item is still held, the callback never runs.
+         * <p>
+         * It runs on the runtime's own thread, possibly during a call to {@code next()}: it must be quick, and only record
+         * that the item is done, in a thread-safe way. An exception from it fails the run.
+         *
+         * @return this item, with that callback
+         */
+        public Item<O> onDone(Runnable callback)
+        {
+            return new Item<>(this.value, Optional.of(callback));
+        }
+    }
 
     /**
      * No item from this call, and the stream goes on: for a record the generator drops, such as a header line or a
-     * tombstone.
+     * tombstone, or when nothing has arrived yet.
+     * <p>
+     * The runtime calls {@code next()} again at once. A generator that has nothing yet waits first, up to a timeout of
+     * its own, such as a poll's: otherwise the runtime spins.
      */
     record Skip<O>() implements Next<O> {}
 
@@ -21,9 +56,9 @@ public sealed interface Next<O>
      */
     record End<O>() implements Next<O> {}
 
-    static <O> Next<O> item(O value)
+    static <O> Item<O> item(O value)
     {
-        return new Item<>(value);
+        return new Item<>(value, Optional.empty());
     }
 
     static <O> Next<O> skip()

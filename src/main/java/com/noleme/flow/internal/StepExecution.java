@@ -59,24 +59,48 @@ public final class StepExecution
 
     /**
      * The first activation creates the generator, so that a supplier failure is an outcome like any other, and a
-     * supplier that interrupts yields an empty stream. Then one call to {@code next()}: an interruption there ends the
-     * stream after the items already generated.
+     * supplier that interrupts yields an empty stream. Then one call to {@code next()}.
      */
     private static Outcome generate(Step.Generate step, Slot slot, List<Object> inputs, Optional<Generator<?>> existing) throws Exception
     {
         /* A generator without an upstream gets a null input, as its supplier ignores it */
         Generator<?> generator = existing.isPresent() ? existing.get() : step.supplier().apply(inputs.isEmpty() ? null : inputs.getFirst());
 
-        Next<?> next;
         try {
-            next = generator.next();
+            return new Outcome.Generated(slot, generator, next(step, generator));
+        }
+        catch (Exception | Error e) {
+            /* A failure doesn't carry the generator: nobody else knows about one created here */
+            if (existing.isEmpty() && generator instanceof AutoCloseable closeable)
+                closeAfter(e, new Generators.Closing(slot, closeable));
+            throw e;
+        }
+    }
+
+    /**
+     * An interruption ends the stream after the items already generated.
+     */
+    private static Next<?> next(Step.Generate step, Generator<?> generator) throws Exception
+    {
+        try {
+            var next = generator.next();
+            if (next == null)
+                throw new IllegalStateException("The generator of " + step.id() + " returned null from next(): it returns Next.end() to end its stream");
+            return next;
         }
         catch (InterruptionException _) {
-            next = Next.end();
+            return Next.end();
         }
-        if (next == null)
-            throw new IllegalStateException("The generator of " + step.id() + " returned null from next(): it returns Next.end() to end its stream");
-        return new Outcome.Generated(slot, generator, next);
+    }
+
+    private static void closeAfter(Throwable failure, Generators.Closing closing)
+    {
+        try {
+            closing.run();
+        }
+        catch (StepFailure e) {
+            failure.addSuppressed(e.getCause());
+        }
     }
 
     @SuppressWarnings("unchecked")

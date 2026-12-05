@@ -61,7 +61,7 @@ public final class PipelineRuntime implements FlowRuntime
     {
         var failure = new PipelineRunException(e.getMessage(), e.getCause());
         for (Throwable suppressed : e.getSuppressed())
-            failure.addSuppressed(suppressed);
+            failure.addSuppressed(suppressed instanceof StepFailure ? suppressed.getCause() : suppressed);
         return failure;
     }
 }
