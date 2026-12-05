@@ -3,6 +3,7 @@ package com.noleme.flow.contract;
 import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
 import com.noleme.flow.ParallelOptions;
+import com.noleme.flow.PipelineOptions;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.compiler.RunException;
@@ -11,6 +12,9 @@ import com.noleme.flow.impl.pipeline.PipelineCompiler;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.Output;
 import com.noleme.flow.node.Node;
+import com.noleme.flow.state.Codecs;
+import com.noleme.flow.state.store.MapStore;
+import com.noleme.flow.state.store.OffHeapStore;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -27,6 +31,12 @@ enum Runtimes
     CREATE_PIPELINE(Flow::createPipeline),
     CREATE_PARALLEL_UNBOUNDED(nodes -> Flow.createParallel(Concurrency.Strategy.UNBOUNDED, nodes)),
     CREATE_PARALLEL_2(nodes -> Flow.createParallel(Concurrency.of(2), nodes)),
+    /* Every value goes through a codec and a store, which shows that nothing depends on sharing an instance */
+    CODED_PIPELINE(nodes -> Flow.createPipeline(new PipelineOptions().withStore(_ -> new MapStore(), Codecs.of(Object.class, new SerializedCodec())), nodes)),
+    CODED_PARALLEL(nodes -> Flow.createParallel(ParallelOptions.of(Concurrency.Strategy.UNBOUNDED).withStore(_ -> new MapStore(), Codecs.of(Object.class, new SerializedCodec())), nodes)),
+    /* The same, in the stores the library ships: small values don't leave the heap by default */
+    CODED_DEFAULT(nodes -> Flow.createPipeline(new PipelineOptions().withStore(Codecs.of(Object.class, new SerializedCodec())), nodes)),
+    CODED_OFF_HEAP(nodes -> Flow.createParallel(ParallelOptions.of(Concurrency.Strategy.UNBOUNDED).withStore(_ -> new OffHeapStore(), Codecs.of(Object.class, new SerializedCodec())), nodes)),
     ;
 
     private final Factory factory;
@@ -53,7 +63,7 @@ enum Runtimes
 
     public boolean isParallel()
     {
-        return this != PIPELINE && this != CREATE_PIPELINE;
+        return this != PIPELINE && this != CREATE_PIPELINE && this != CODED_PIPELINE && this != CODED_DEFAULT;
     }
 
     private interface Factory

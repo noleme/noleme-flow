@@ -4,6 +4,7 @@ import com.noleme.flow.ParallelOptions;
 import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.internal.CompiledFlow;
+import com.noleme.flow.internal.Heap;
 import com.noleme.flow.internal.ParallelLoop;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.Output;
@@ -36,7 +37,7 @@ public final class ParallelRuntime implements FlowRuntime
 
     ParallelRuntime(CompiledFlow flow, ParallelOptions options)
     {
-        this.loop = new ParallelLoop(flow);
+        this.loop = new ParallelLoop(flow, Heap.factory(flow, options.storage()));
         this.options = options;
     }
 

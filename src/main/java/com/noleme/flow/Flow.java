@@ -61,8 +61,7 @@ public final class Flow
      */
     public static FlowRuntime createPipeline(PipelineOptions options, Node... nodes)
     {
-        Objects.requireNonNull(options, "options cannot be null");
-        return new PipelineCompiler().compile(nodes);
+        return new PipelineCompiler(options).compile(nodes);
     }
 
     /**

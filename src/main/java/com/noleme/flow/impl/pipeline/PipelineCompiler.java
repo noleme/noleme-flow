@@ -1,10 +1,12 @@
 package com.noleme.flow.impl.pipeline;
 
+import com.noleme.flow.PipelineOptions;
 import com.noleme.flow.compiler.FlowCompiler;
 import com.noleme.flow.internal.Compiler;
 import com.noleme.flow.node.Node;
 
 import java.util.Collection;
+import java.util.Objects;
 
 /**
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
@@ -12,9 +14,24 @@ import java.util.Collection;
  */
 public final class PipelineCompiler implements FlowCompiler<PipelineRuntime>
 {
+    private final PipelineOptions options;
+
+    public PipelineCompiler()
+    {
+        this(new PipelineOptions());
+    }
+
+    /**
+     * @param options the runtimes' settings
+     */
+    public PipelineCompiler(PipelineOptions options)
+    {
+        this.options = Objects.requireNonNull(options, "options cannot be null");
+    }
+
     @Override
     public PipelineRuntime compile(Collection<Node> inputNodes)
     {
-        return new PipelineRuntime(Compiler.compile(inputNodes));
+        return new PipelineRuntime(Compiler.compile(inputNodes), this.options);
     }
 }

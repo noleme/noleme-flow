@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.function.Supplier;
 
 /**
  * Runs a compiled flow on worker threads, as a {@link Scheduler} decides. The calling thread is the loop: it owns the
@@ -38,10 +39,15 @@ public final class ParallelLoop
     private final Map<NodeId, List<NodeId>> members = new HashMap<>();
     /* For each step whose items a stream's accumulators read, how many of them do */
     private final Map<NodeId, Integer> accumulators = new HashMap<>();
+    private final Supplier<Heap> heaps;
 
-    public ParallelLoop(CompiledFlow flow)
+    /**
+     * @param heaps creates each run's heap
+     */
+    public ParallelLoop(CompiledFlow flow, Supplier<Heap> heaps)
     {
         this.flow = Objects.requireNonNull(flow, "flow cannot be null");
+        this.heaps = Objects.requireNonNull(heaps, "heaps cannot be null");
         Unit.segments(flow.order()).forEach(segment -> this.members.put(segment.generator(), segment.steps()));
         for (Step step : flow.steps().values())
         {
@@ -57,12 +63,19 @@ public final class ParallelLoop
      * @param maxConcurrency how many slots may run at once; empty for no cap
      * @throws RunException if an actor failed: the first failure's exception is the direct cause, and later failures are
      *                      suppressed. Also if the calling thread was interrupted, whose interrupt flag is then set
-     *                      again; if the run stalled; or if its state turned out inconsistent.
+     *                      again; if the run's store or a codec failed; if the run stalled; or if its state turned out
+     *                      inconsistent.
      * @throws Error an actor's {@link Error}, as is: it wins over any exception
      */
     public void run(Input input, WriteableOutput output, Executor executor, OptionalInt maxConcurrency) throws RunException
     {
-        new Run(input, output, executor, new Scheduler(this.flow, maxConcurrency)).run();
+        try (var heap = this.heaps.get()) {
+            new Run(input, output, executor, heap, new Scheduler(this.flow, maxConcurrency)).run();
+        }
+        /* The store failed as it was created or closed: during the run, it is one of the run's failures */
+        catch (StorageFailure e) {
+            throw new RunException(e.getMessage(), e.getCause());
+        }
     }
 
     /**
@@ -74,7 +87,7 @@ public final class ParallelLoop
         private final WriteableOutput output;
         private final Executor executor;
         private final Scheduler scheduler;
-        private final Heap heap = new Heap();
+        private final Heap heap;
         /* Each dispatch gets exactly one report: from its worker, or from the loop if it couldn't be submitted */
         private final BlockingQueue<Report> reports = new LinkedBlockingQueue<>();
         /* Dispatched slots whose report hasn't been taken */
@@ -82,11 +95,12 @@ public final class ParallelLoop
         /* In the order they were taken */
         private final List<Failure> failures = new ArrayList<>();
 
-        Run(Input input, WriteableOutput output, Executor executor, Scheduler scheduler)
+        Run(Input input, WriteableOutput output, Executor executor, Heap heap, Scheduler scheduler)
         {
             this.input = input;
             this.output = output;
             this.executor = executor;
+            this.heap = heap;
             this.scheduler = scheduler;
         }
 
@@ -105,6 +119,9 @@ public final class ParallelLoop
             catch (InterruptedException e) {
                 interrupted = true;
                 this.failures.add(new Failure("The run was interrupted", e));
+            }
+            catch (StorageFailure e) {
+                this.failures.add(new Failure(e.getMessage(), e.getCause()));
             }
             /* The scheduler or the heap found the run inconsistent: it fails as if an actor had */
             catch (RuntimeException | Error e) {

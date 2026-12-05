@@ -198,7 +198,7 @@ class ParallelLoopTest
             Map.of()
         );
 
-        var thrown = Assertions.assertThrows(RunException.class, () -> new ParallelLoop(flow).run(Input.empty(), new OutputMap(), Runnable::run, OptionalInt.empty()));
+        var thrown = Assertions.assertThrows(RunException.class, () -> new ParallelLoop(flow, Heap::new).run(Input.empty(), new OutputMap(), Runnable::run, OptionalInt.empty()));
 
         Assertions.assertTrue(thrown.getMessage().startsWith("run stalled"), thrown.getMessage());
     }
@@ -278,7 +278,7 @@ class ParallelLoopTest
 
         Caller(Executor executor, Node... nodes) throws Exception
         {
-            var loop = new ParallelLoop(Compiler.compile(List.of(nodes)));
+            var loop = new ParallelLoop(Compiler.compile(List.of(nodes)), Heap::new);
             this.thread = Thread.ofPlatform().start(() -> {
                 try {
                     loop.run(Input.empty(), new OutputMap(), executor, OptionalInt.empty());

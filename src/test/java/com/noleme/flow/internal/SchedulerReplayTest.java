@@ -441,7 +441,7 @@ class SchedulerReplayTest
             var expected = new OutputMap();
             Optional<Throwable> failure = Optional.empty();
             try {
-                new SerialLoop(flow).run(Input.empty(), expected);
+                new SerialLoop(flow, Heap::new).run(Input.empty(), expected);
             }
             catch (StepFailure e) {
                 failure = Optional.of(e.getCause());

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.function.Supplier;
 
 /**
  * Runs a compiled flow on the calling thread: a walk over its order, where a stream segment loops over its items and
@@ -47,9 +48,15 @@ public final class SerialLoop
     private final int[] accumulators;
     /* How many levels the flow's scopes have, the root one included */
     private final int depth;
+    private final Supplier<Heap> heaps;
 
-    public SerialLoop(CompiledFlow flow)
+    /**
+     * @param heaps creates each run's heap
+     */
+    public SerialLoop(CompiledFlow flow, Supplier<Heap> heaps)
     {
+        this.heaps = heaps;
+
         List<NodeId> order = new ArrayList<>();
         Map<NodeId, Integer> levels = new HashMap<>();
         Map<NodeId, Integer> sizes = new HashMap<>();
@@ -101,14 +108,17 @@ public final class SerialLoop
 
     /**
      * @throws StepFailure as soon as an actor fails
+     * @throws StorageFailure as soon as the run's store or a codec fails; if a step failed first, and closing the store
+     *                        fails then, it is suppressed
      */
     public void run(Input input, WriteableOutput output) throws StepFailure
     {
-        var run = new Run(input, output, this.steps.length, this.depth);
-        this.runUnits(0, this.steps.length, Scope.ROOT, run);
+        try (var heap = this.heaps.get()) {
+            this.runUnits(0, this.steps.length, Scope.ROOT, new Run(input, output, heap, this.steps.length, this.depth));
 
-        if (!run.heap.holdsRootValuesOnly())
-            throw new IllegalStateException("Internal error: the run ended with values of stream items left");
+            if (!heap.holdsRootValuesOnly())
+                throw new IllegalStateException("Internal error: the run ended with values of stream items left");
+        }
     }
 
     /**
@@ -302,16 +312,17 @@ public final class SerialLoop
     {
         final Input input;
         final WriteableOutput output;
-        final Heap heap = new Heap();
+        final Heap heap;
         /* By level, what interruptions blocked: in the root scope, then in the current item of each level, cleared after that item */
         final boolean[][] blocked;
         /* For each generator, how many items its latest stream generated */
         final long[] items;
 
-        Run(Input input, WriteableOutput output, int steps, int depth)
+        Run(Input input, WriteableOutput output, Heap heap, int steps, int depth)
         {
             this.input = input;
             this.output = output;
+            this.heap = heap;
             this.blocked = new boolean[depth][steps];
             this.items = new long[steps];
         }

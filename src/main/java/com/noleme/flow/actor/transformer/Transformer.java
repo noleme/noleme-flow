@@ -3,6 +3,8 @@ package com.noleme.flow.actor.transformer;
 import com.noleme.flow.actor.extractor.Extractor;
 
 /**
+ * Turns one value into another. It must not mutate its input: other steps may read the same instance.
+ *
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/02/26
  */
