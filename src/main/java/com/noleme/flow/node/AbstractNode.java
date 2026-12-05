@@ -16,6 +16,7 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     final List<Node> downstream;
     final List<Node> requirements;
     final List<Node> requiredBy;
+    private final List<Node> related;
 
     /**
      *
@@ -27,6 +28,7 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
         this.downstream = new ArrayList<>();
         this.requirements = new ArrayList<>();
         this.requiredBy = new ArrayList<>();
+        this.related = new ArrayList<>();
     }
 
     @Override
@@ -64,6 +66,12 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
         return Collections.unmodifiableList(this.requiredBy);
     }
 
+    @Override
+    public List<Node> getRelated()
+    {
+        return Collections.unmodifiableList(this.related);
+    }
+
     /**
      * Makes {@code node} wait for each of {@code others} to complete, as for inputs whose values it ignores: the
      * building block of {@code waitFor(…)}.
@@ -84,6 +92,15 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     {
         this.requirements.add(other);
         base(other).requiredBy.add(this);
+    }
+
+    /**
+     * Relates this node and {@code other}, without either waiting for the other.
+     */
+    protected void relate(Node other)
+    {
+        this.related.add(other);
+        base(other).related.add(this);
     }
 
     /**

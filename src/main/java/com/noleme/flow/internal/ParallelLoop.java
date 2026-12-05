@@ -9,6 +9,7 @@ import com.noleme.flow.io.output.WriteableOutput;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +40,8 @@ public final class ParallelLoop
     private final Map<NodeId, List<NodeId>> members = new HashMap<>();
     /* For each step whose items a stream's accumulators read, how many of them do */
     private final Map<NodeId, Integer> accumulators = new HashMap<>();
+    /* The steps read through Latest */
+    private final Set<NodeId> latest = new HashSet<>();
     private final Supplier<Heap> heaps;
 
     /**
@@ -53,6 +56,8 @@ public final class ParallelLoop
         {
             if (step instanceof Step.Accumulate(_, _, var input))
                 this.accumulators.merge(input, 1, Integer::sum);
+            if (step instanceof Step.CombineLatest(_, _, _, var read))
+                this.latest.add(read);
         }
     }
 
@@ -176,6 +181,11 @@ public final class ParallelLoop
                     NodeId generator = ParallelLoop.this.flow.generatorOf(stream).orElseThrow();
                     yield new Worker(slot, step, List.<Object>of(this.heap.consumeAll(stream, generator, slot.scope(), dispatch.items())), Optional.empty());
                 }
+                case Step.CombineLatest(_, _, _, var read) -> {
+                    var inputs = this.consume(step, slot.scope());
+                    inputs.add(this.heap.latest(read));
+                    yield new Worker(slot, step, inputs, Optional.empty());
+                }
                 default -> new Worker(slot, step, this.consume(step, slot.scope()), Optional.empty());
             };
         }
@@ -215,16 +225,25 @@ public final class ParallelLoop
                 case Outcome.Completed(var slot, var value) -> {
                     if (flow.steps().get(slot.step()) instanceof Step.Collect(_, var identifier, _))
                         this.output.set(identifier, value);
-                    this.heap.push(slot, value, flow.consumersOf(slot.step()));
+                    this.keep(slot, value);
                 }
                 case Outcome.Generated(var slot, var generator, var next) -> {
                     var scope = (Scope.Item) slot.scope();
                     this.heap.keepGenerator(scope.generator(), scope.parent(), generator);
                     if (next instanceof Next.Item<?>(var value))
-                        this.heap.push(slot, value, flow.consumersOf(slot.step()));
+                        this.keep(slot, value);
                 }
                 case Outcome.Interrupted _, Outcome.Failed _ -> {}
             }
+        }
+
+        private void keep(Slot slot, Object value)
+        {
+            int consumers = ParallelLoop.this.flow.consumersOf(slot.step());
+            if (ParallelLoop.this.latest.contains(slot.step()))
+                this.heap.pushLatest(slot, value, consumers);
+            else
+                this.heap.push(slot, value, consumers);
         }
 
         private void handle(List<Command> commands)
@@ -305,7 +324,7 @@ public final class ParallelLoop
                 throw new RunException(this.scheduler.stall().orElseThrow());
             if (status != Scheduler.Status.FINISHED)
                 throw new RunException("Internal error: the run ended " + status);
-            if (!this.heap.holdsRootValuesOnly())
+            if (this.heap.holdsItemValues())
                 throw new RunException("Internal error: the run ended with values of stream items left");
         }
 

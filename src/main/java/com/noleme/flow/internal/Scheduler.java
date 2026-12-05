@@ -25,6 +25,9 @@ import java.util.Set;
  *     <li>A stream's activations run one at a time, in order. Each one that generates a value opens an item, whose slots
  *     are created at once. An item closes when all of its slots ended. A stream closes when its generator is done and
  *     none of its items is open: its accumulators run then, even when it generated nothing.</li>
+ *     <li>A stream may be stopped before its generator is done: by a step that ends it, or, if it only serves other
+ *     streams, once those have closed. Its generator isn't activated again. An activation in flight goes on, as does
+ *     the item it may open.</li>
  *     <li>Ready slots are pulled through {@link #poll(int)}, oldest first, with at most {@code maxConcurrency} in flight.
  *     A stream has at most {@code maxParallelism} items open, its outstanding activation counting as one.</li>
  *     <li>After a failure, nothing more is dispatched, and events only bring slots back from flight.</li>
@@ -117,7 +120,11 @@ public final class Scheduler
                 this.streams.get(streamOf(slot)).exhausted = true;
                 this.end(slot, ending);
             }
-            case Event.Ended(var slot, var ending) -> this.end(slot, ending);
+            case Event.Ended(var slot, var ending) -> {
+                this.end(slot, ending);
+                if (ending == Ending.COMPLETED && this.flow.stops().containsKey(slot.step()))
+                    this.stop(this.flow.stops().get(slot.step()));
+            }
             case Event.Activated(var slot, var next) -> this.activated(slot, next);
         }
         return this.conclude();
@@ -376,7 +383,7 @@ public final class Scheduler
      * Opens what runs in a scope, in the order's order: a slot per step, and a stream per segment, with its first
      * activation. A stream's state exists before the steps that wait for it to close are created.
      */
-    private void open(List<Unit> units, Scope scope)
+    private void open(List<? extends Unit> units, Scope scope)
     {
         for (Unit unit : units)
         {
@@ -389,6 +396,7 @@ public final class Scheduler
                         throw new IllegalStateException("stream " + generator + " in " + scope + " started twice");
                     this.activate(key, stream);
                 }
+                case Unit.Group(var segments) -> this.open(segments, scope);
             }
         }
     }
@@ -429,7 +437,25 @@ public final class Scheduler
     private void activate(StreamKey key, StreamState stream)
     {
         stream.activationOutstanding = true;
-        this.create(new Slot(key.generator(), new Scope.Item(key.parent(), key.generator(), stream.items)));
+        this.create(activation(key, stream));
+    }
+
+    /**
+     * Keeps a stream of the root scope from generating again. If it has an activation that wasn't dispatched, that one
+     * never runs. The stream closes as any other, once its items have.
+     */
+    private void stop(NodeId generator)
+    {
+        var key = new StreamKey(generator, Scope.ROOT);
+        var stream = this.streams.get(key);
+        stream.exhausted = true;
+
+        var activation = activation(key, stream);
+        if (stream.activationOutstanding && !this.inFlight.contains(activation))
+        {
+            this.ready.remove(activation);
+            this.end(activation, Ending.BLOCKED);
+        }
     }
 
     /**
@@ -470,6 +496,12 @@ public final class Scheduler
         stream.waiters.clear();
         if (key.parent() instanceof Scope.Item item)
             this.countDown(item, "stream " + key.generator());
+
+        /* What only served this stream may have nothing left to serve */
+        this.flow.serves().forEach((other, served) -> {
+            if (served.contains(key.generator()) && served.stream().allMatch(s -> this.streams.get(new StreamKey(s, Scope.ROOT)).closed))
+                this.stop(other);
+        });
     }
 
     private List<Command> conclude()
@@ -507,6 +539,14 @@ public final class Scheduler
     private StreamKey stream(NodeId generator, Scope scope)
     {
         return new StreamKey(generator, scope.ancestor(this.flow.enclosingOf(generator)));
+    }
+
+    /**
+     * @return the stream's next activation, or the one outstanding
+     */
+    private static Slot activation(StreamKey key, StreamState stream)
+    {
+        return new Slot(key.generator(), new Scope.Item(key.parent(), key.generator(), stream.items));
     }
 
     private static StreamKey streamOf(Slot slot)

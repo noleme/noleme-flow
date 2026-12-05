@@ -4,29 +4,32 @@ import java.util.List;
 import java.util.stream.Stream;
 
 /**
- * An element of a compiled flow's order: a single step, or a stream segment that runs as one unit.
+ * An element of a compiled flow's order: a single step, a stream segment that runs as one unit, or a group of segments
+ * that run together.
  */
 public sealed interface Unit
 {
     /**
      * @return every segment of the order, nested ones included, each before those it holds
      */
-    static Stream<Segment> segments(List<Unit> units)
+    static Stream<Segment> segments(List<? extends Unit> units)
     {
         return units.stream().flatMap(unit -> switch (unit) {
             case Single _ -> Stream.empty();
             case Segment segment -> Stream.concat(Stream.of(segment), segments(segment.units()));
+            case Group(var segments) -> segments(segments);
         });
     }
 
     /**
      * @return every step of the order, a segment's generator right before the units of its items
      */
-    static Stream<NodeId> steps(List<Unit> units)
+    static Stream<NodeId> steps(List<? extends Unit> units)
     {
         return units.stream().flatMap(unit -> switch (unit) {
             case Single(var step) -> Stream.of(step);
             case Segment(var generator, var inner) -> Stream.concat(Stream.of(generator), steps(inner));
+            case Group(var segments) -> steps(segments);
         });
     }
 
@@ -59,6 +62,22 @@ public sealed interface Unit
                 })
                 .toList()
             ;
+        }
+    }
+
+    /**
+     * Streams of the root scope that advance together, since a step of one reads another's latest value, or ends it.
+     * What any of them needs comes before the group, and what needs any of them comes after.
+     *
+     * @param segments two segments or more, in the order they were declared
+     */
+    record Group(List<Segment> segments) implements Unit
+    {
+        public Group
+        {
+            segments = List.copyOf(segments);
+            if (segments.size() < 2)
+                throw new IllegalArgumentException("a group holds two segments or more, got " + segments);
         }
     }
 }

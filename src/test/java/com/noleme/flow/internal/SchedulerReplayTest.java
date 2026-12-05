@@ -1,6 +1,7 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
+import com.noleme.flow.Latest;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
@@ -10,8 +11,10 @@ import com.noleme.flow.node.Node;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -30,7 +33,8 @@ import static com.noleme.flow.interruption.InterruptionException.interrupt;
 /**
  * Replays representative flows in many orders of events, the way a loop would drive the scheduler: it executes each
  * dispatched slot with inputs from a heap it keeps, then hands the outcomes back in an order of its choosing. The
- * scheduler's invariants are checked after every event, and every run must collect what {@link SerialLoop} collects.
+ * scheduler's invariants are checked after every event, and every run must collect what {@link SerialLoop} collects. What
+ * related streams compute depends on the order: {@link SerialLoop} then follows the order of the run, when turns can.
  * Small flows are run in every order, larger ones in seeded random orders.
  */
 class SchedulerReplayTest
@@ -96,6 +100,176 @@ class SchedulerReplayTest
                 }
             }
         }
+    }
+
+    /* Which items of one stream meet which of another depends on the order: each is checked against its own. About 85,000 orders */
+    @Test
+    void testRelatedStreamsInEveryOrder() throws Exception
+    {
+        long runs = 0;
+        for (Case flow : List.of(
+            Case.inTurns("signal", OptionalInt.empty(), signal(3, 1)),
+            Case.inTurns("latest", OptionalInt.empty(), latest(2, 2, 1, 1)),
+            Case.inTurns("latest-unordered", OptionalInt.empty(), latest(2, 2, 1, 2)),
+            Case.inTurns("signal-latest", OptionalInt.empty(), signalAndLatest(1, 1, 1, 1)),
+            Case.inTurns("signal-latest-capped", OptionalInt.of(2), signalAndLatest(2, 1, 1, 1)),
+            Case.modelled("signal-parallel", OptionalInt.empty(), signal(3, 2)),
+            Case.modelled("latest-parallel", OptionalInt.empty(), latest(2, 2, 2, 2)),
+            Case.modelled("own-signal", OptionalInt.empty(), ownSignal(4, 2)),
+            Case.modelled("chain", OptionalInt.of(2), chain(2, 1)),
+            Case.modelled("late-start", OptionalInt.of(2), lateStart(2)),
+            Case.modelled("two-served", OptionalInt.of(2), twoServed(1, 1))
+        ))
+        {
+            var orders = new Exhaustive();
+            long before = runs;
+            do {
+                new Replay(flow, orders, () -> Integer.MAX_VALUE, "order " + orders.choices).run();
+                runs++;
+            }
+            while (orders.next());
+            Assertions.assertTrue(runs - before > 1, flow.name() + " has a single order");
+        }
+        Assertions.assertTrue(runs > 80_000, "only " + runs + " orders were run");
+    }
+
+    @Test
+    void testRelatedStreamsInSeededOrders() throws Exception
+    {
+        for (OptionalInt maxConcurrency : List.of(OptionalInt.empty(), OptionalInt.of(1), OptionalInt.of(3)))
+        {
+            for (Case flow : List.of(
+                Case.inTurns("signal-latest", maxConcurrency, signalAndLatest(8, 6, 1, 1)),
+                Case.inTurns("signal-latest-unordered", maxConcurrency, signalAndLatest(8, 6, 1, 4)),
+                Case.modelled("all", maxConcurrency, signalAndLatest(8, 6, 4, 4), ownSignal(6, 4), chain(5, 4), lateStart(4), twoServed(5, 4), nested(2, 3, 4))
+            ))
+            {
+                for (int seed = 0; seed < SEEDS; seed++)
+                {
+                    var random = new Random(seed);
+                    new Replay(flow, random::nextInt, () -> random.nextBoolean() ? Integer.MAX_VALUE : random.nextInt(1, 4), "seed " + seed).run();
+                }
+            }
+        }
+    }
+
+    /**
+     * A stream that the second item of another one ends.
+     */
+    private static Part signal(int items, int parallelism)
+    {
+        var control = Flow.stream(() -> new IterableGenerator<>(range(2))).name("signal-control");
+        var all = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("signal-gen")
+            .until(control, i -> i == 2)
+            .pipe(i -> i * 10).name("signal-pipe")
+            .accumulate(List::copyOf).name("signal-all")
+            .collect("signal-all")
+        ;
+
+        return new Part(List.of(all), List.of("signal-all"));
+    }
+
+    /**
+     * Items that read the latest value of a step of another stream.
+     */
+    private static Part latest(int items, int statuses, int parallelism, int statusParallelism)
+    {
+        var status = Flow.stream(() -> new IterableGenerator<>(range(statuses))).setMaxParallelism(statusParallelism).name("status-gen").pipe(i -> i * 100).name("status");
+        var all = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("latest-gen")
+            .join(Latest.of(status), (i, latest) -> i + latest.orElse(0)).name("latest-join")
+            .accumulate(List::copyOf).name("latest-all")
+            .collect("latest-all")
+        ;
+
+        return new Part(List.of(all), List.of("latest-all"));
+    }
+
+    /**
+     * Both at once, from two streams. An interrupted item of the one that is read leaves the value before it.
+     */
+    private static Part signalAndLatest(int items, int statuses, int parallelism, int statusParallelism)
+    {
+        var control = Flow.stream(() -> new IterableGenerator<>(range(2))).name("both-control");
+        var status = Flow.stream(() -> new IterableGenerator<>(range(statuses))).setMaxParallelism(statusParallelism).name("both-status-gen").interruptIf(i -> i == 3).name("both-status");
+        var all = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("both-gen")
+            .until(control, i -> i == 2)
+            .join(Latest.of(status), (i, latest) -> i * 100 + latest.orElse(0)).name("both-join")
+            .accumulate(List::copyOf).name("both-all")
+            .collect("both-all")
+        ;
+
+        return new Part(List.of(all), List.of("both-all"));
+    }
+
+    /**
+     * A stream that one of its own items ends, while later ones may be open.
+     */
+    private static Part ownSignal(int items, int parallelism)
+    {
+        var numbers = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("own-gen");
+        var all = numbers.until(numbers, i -> i == 2).accumulate(List::copyOf).name("own-all").collect("own-all");
+
+        return new Part(List.of(all), List.of("own-all"));
+    }
+
+    /**
+     * A stream that serves another only through a third, which reads the generated values directly.
+     */
+    private static Part chain(int items, int parallelism)
+    {
+        var far = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("far-gen");
+        var near = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("near-gen")
+            .join(Latest.of(far), (i, latest) -> i * 10 + latest.orElse(0)).name("near")
+        ;
+        var all = Flow.stream(() -> new IterableGenerator<>(range(1))).setMaxParallelism(parallelism).name("chain-gen")
+            .join(Latest.of(near), (i, latest) -> i * 100 + latest.orElse(0)).name("chain-join")
+            .accumulate(List::copyOf).name("chain-all")
+            .collect("chain-all")
+        ;
+
+        return new Part(List.of(all), List.of("chain-all"));
+    }
+
+    /**
+     * A stream that may be ended before its input is there, and one that never starts, which a third only serves.
+     */
+    private static Part lateStart(int parallelism)
+    {
+        var control = Flow.stream(() -> new IterableGenerator<>(range(1))).name("late-control");
+        var late = Flow.from(() -> range(2)).name("late-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("late-gen")
+            .until(control, _ -> true)
+            .accumulate(List::copyOf).name("late-all")
+            .collect("late-all")
+        ;
+        var useless = Flow.stream(() -> new IterableGenerator<>(range(1))).name("useless-control");
+        var never = Flow.from(() -> range(2)).name("never-source").interruptIf(_ -> true).name("never-cut")
+            .stream(IterableGenerator::new).name("never-gen")
+            .until(useless, _ -> true)
+            .accumulate(List::copyOf).name("never-all")
+            .collect("never-all")
+        ;
+
+        return new Part(List.of(late, never), List.of("late-all", "never-all"));
+    }
+
+    /**
+     * A stream that serves two others, and has a consumer of its own in neither.
+     */
+    private static Part twoServed(int items, int parallelism)
+    {
+        var status = Flow.stream(() -> new IterableGenerator<>(range(items + 1))).setMaxParallelism(parallelism).name("served-status");
+        List<Node> nodes = new ArrayList<>();
+        for (String name : List.of("left", "right"))
+        {
+            nodes.add(Flow.stream(() -> new IterableGenerator<>(range(name.equals("left") ? 1 : items))).setMaxParallelism(parallelism).name(name + "-gen")
+                .join(Latest.of(status), (i, latest) -> i * 100 + latest.orElse(0)).name(name + "-join")
+                .accumulate(List::copyOf).name(name + "-all")
+                .collect(name + "-all")
+            );
+        }
+
+        return new Part(nodes, List.of("left-all", "right-all"));
     }
 
     /**
@@ -423,10 +597,38 @@ class SchedulerReplayTest
     private record Part(List<Node> nodes, List<String> collected) {}
 
     /**
+     * What a run's outputs are compared to, on top of the invariants.
+     */
+    private enum Oracle
+    {
+        /* What SerialLoop collects, whatever the order */
+        SERIAL,
+        /* What SerialLoop collects in the turns the run took: for streams that run one item at a time, each reading one latest value */
+        TURNS,
+        /* Nothing: no sequence of turns may do the same. Each value read, each accumulation and each closing is still checked */
+        MODEL,
+    }
+
+    /**
      * A flow to replay, and what {@link SerialLoop} collects from it, or how it fails.
      */
-    private record Case(String name, CompiledFlow flow, OptionalInt maxConcurrency, List<String> collected, OutputMap expected, Optional<Throwable> failure)
+    private record Case(String name, CompiledFlow flow, OptionalInt maxConcurrency, List<String> collected, Oracle oracle, OutputMap expected, Optional<Throwable> failure)
     {
+        static Case inTurns(String name, OptionalInt maxConcurrency, Part... parts) throws Exception
+        {
+            return of(name, maxConcurrency, parts).with(Oracle.TURNS);
+        }
+
+        static Case modelled(String name, OptionalInt maxConcurrency, Part... parts) throws Exception
+        {
+            return of(name, maxConcurrency, parts).with(Oracle.MODEL);
+        }
+
+        private Case with(Oracle oracle)
+        {
+            return new Case(this.name, this.flow, this.maxConcurrency, this.collected, oracle, this.expected, this.failure);
+        }
+
         static Case of(String name, OptionalInt maxConcurrency, Part... parts) throws Exception
         {
             List<Node> nodes = new ArrayList<>();
@@ -450,7 +652,7 @@ class SchedulerReplayTest
             catch (AssertionError e) {
                 failure = Optional.of(e);
             }
-            return new Case(name, flow, maxConcurrency, collected, expected, failure);
+            return new Case(name, flow, maxConcurrency, collected, Oracle.SERIAL, expected, failure);
         }
     }
 
@@ -485,6 +687,15 @@ class SchedulerReplayTest
         private final Map<NodeId, List<NodeId>> members = new HashMap<>();
         /* For each generator, the generators of the streams each of its items starts */
         private final Map<NodeId, List<NodeId>> nested = new HashMap<>();
+        /* The steps read through Latest, and, for each, how many turns SerialLoop needs to have the value read last */
+        private final Set<NodeId> latest = new HashSet<>();
+        private final Map<NodeId, Long> latestTurns = new HashMap<>();
+        /* Streams whose generator is done, and those a signal ended */
+        private final Set<NodeId> exhausted = new HashSet<>();
+        private final Set<NodeId> stopped = new HashSet<>();
+        /* The turns this run amounts to: signals apart, since an item generated before one may run after it */
+        private final List<NodeId> turns = new ArrayList<>();
+        private final List<NodeId> signals = new ArrayList<>();
         private boolean failed;
         private boolean errorDispatched;
 
@@ -499,6 +710,8 @@ class SchedulerReplayTest
             {
                 if (step instanceof Step.Accumulate(_, _, var input))
                     this.accumulators.merge(input, 1, Integer::sum);
+                if (step instanceof Step.CombineLatest(_, _, _, var read))
+                    this.latest.add(read);
             }
             Unit.segments(flow.flow().order()).forEach(segment -> {
                 this.members.put(segment.generator(), segment.steps());
@@ -573,6 +786,8 @@ class SchedulerReplayTest
             {
                 Assertions.assertEquals(this.items.getOrDefault(Instance.of(slot), 0L), ((Scope.Item) slot.scope()).index(), "items numbered with a gap");
                 Assertions.assertTrue(this.inFlight.stream().noneMatch(f -> isActivation(f.slot()) && Instance.of(f.slot()).equals(Instance.of(slot))), "two activations at once");
+                Assertions.assertFalse(this.stopped.contains(slot.step()), "generates after the signal that ends it");
+                Assertions.assertFalse(this.servesNobody(slot.step()), "generates after the streams it serves closed");
             }
             if (this.flow.flow().steps().get(slot.step()) instanceof Step.Accumulate(_, _, var input))
                 Assertions.assertEquals(this.items.getOrDefault(this.instance(this.flow.flow().generatorOf(input).orElseThrow(), slot.scope()), 0L), dispatch.items());
@@ -591,6 +806,86 @@ class SchedulerReplayTest
             var ending = Optional.ofNullable(this.applied.get(required)).or(() -> this.scheduler.ending(required));
             Assertions.assertTrue(ending.isPresent(), "dispatched before " + required + " ended");
             Assertions.assertEquals(Ending.COMPLETED, ending.get(), "dispatched before " + required + " completed");
+        }
+
+        /**
+         * @return whether a stream only serves others, and all of them closed
+         */
+        private boolean servesNobody(NodeId generator)
+        {
+            var served = this.flow.flow().serves().getOrDefault(generator, List.of());
+            return !served.isEmpty() && served.stream().allMatch(other -> this.closedStreams.contains(new Instance(other, Scope.ROOT)));
+        }
+
+        /**
+         * Reads a latest value as the loop does, and checks that it's the one of the highest item whose step completed.
+         */
+        private Optional<Object> readLatest(NodeId step, NodeId reader)
+        {
+            var read = this.heap.latest(step);
+            var expected = this.values.entrySet().stream()
+                .filter(entry -> entry.getKey().step().equals(step))
+                .max(Comparator.comparing(entry -> ((Scope.Item) entry.getKey().scope()).index()))
+                .map(Map.Entry::getValue)
+            ;
+            Assertions.assertEquals(expected, read, reader + " reads another value than the latest of " + step);
+            return read;
+        }
+
+        /**
+         * Translates what just happened to turns of {@link SerialLoop}: a stream that reads a latest value takes its turn
+         * as it reads it, one that is read as its value completes, and one that ends another as its signal does.
+         */
+        private void turn(Slot slot, boolean dispatch)
+        {
+            if (this.flow.oracle() != Oracle.TURNS)
+                return;
+
+            var step = this.flow.flow().steps().get(slot.step());
+            NodeId stream = ((Scope.Item) slot.scope()).generator();
+            boolean reads = this.members.get(stream).stream().anyMatch(member -> this.flow.flow().steps().get(member) instanceof Step.CombineLatest);
+            if (dispatch)
+            {
+                if (step instanceof Step.CombineLatest)
+                    this.turns.add(stream);
+            }
+            else if (this.flow.flow().stops().containsKey(slot.step()))
+                this.signals.add(stream);
+            else if (this.latest.contains(slot.step()))
+            {
+                /* Turns go in generation order: a later item's value takes those of the items before it too */
+                long before = this.latestTurns.getOrDefault(slot.step(), 0L);
+                long after = Math.max(before, ((Scope.Item) slot.scope()).index() + 1);
+                for (long i = before; i < after; i++)
+                    this.turns.add(stream);
+                this.latestTurns.put(slot.step(), after);
+            }
+            else if (isActivation(slot) && !reads && !this.flow.flow().serves().containsKey(stream))
+                this.turns.add(stream);
+        }
+
+        /**
+         * What {@link SerialLoop} collects when it takes the turns of this run, then goes on as it does by default.
+         */
+        private OutputMap followed() throws Exception
+        {
+            var script = new ArrayDeque<>(this.turns);
+            script.addAll(this.signals);
+            int[] declined = { 0 };
+            var output = new OutputMap();
+            new SerialLoop(this.flow.flow(), Heap::new, generator -> {
+                if (script.isEmpty())
+                    return true;
+                if (!script.peek().equals(generator))
+                {
+                    Assertions.assertTrue(++declined[0] < 100, () -> "SerialLoop can't follow the turns " + script);
+                    return false;
+                }
+                declined[0] = 0;
+                script.poll();
+                return true;
+            }).run(Input.empty(), output);
+            return output;
         }
 
         /**
@@ -623,6 +918,13 @@ class SchedulerReplayTest
                     Assertions.assertEquals(expected, received, "accumulator " + slot.step() + " received other items");
                     outcome = StepExecution.execute(step, slot, List.of(received), Input.empty(), Optional.empty());
                 }
+                else if (step instanceof Step.CombineLatest(_, _, _, var read))
+                {
+                    var inputs = this.consume(step, slot.scope());
+                    inputs.add(this.readLatest(read, slot.step()));
+                    this.turn(slot, true);
+                    outcome = StepExecution.execute(step, slot, inputs, Input.empty(), Optional.empty());
+                }
                 else
                     outcome = StepExecution.execute(step, slot, this.consume(step, slot.scope()), Input.empty(), Optional.empty());
 
@@ -654,17 +956,13 @@ class SchedulerReplayTest
                 case Outcome.Completed(var slot, var value) -> {
                     if (this.flow.flow().steps().get(slot.step()) instanceof Step.Collect(_, var identifier, _))
                         this.output.set(identifier, value);
-                    this.heap.push(slot, value, this.flow.flow().consumersOf(slot.step()));
-                    this.values.put(slot, value);
+                    this.keep(slot, value);
                 }
                 case Outcome.Generated(var slot, var generator, var next) -> {
                     var scope = (Scope.Item) slot.scope();
                     this.heap.keepGenerator(scope.generator(), scope.parent(), generator);
                     if (next instanceof Next.Item<?>(var value))
-                    {
-                        this.heap.push(slot, value, this.flow.flow().consumersOf(slot.step()));
-                        this.values.put(slot, value);
-                    }
+                        this.keep(slot, value);
                 }
                 case null, default -> {}
             }
@@ -676,16 +974,41 @@ class SchedulerReplayTest
             this.handle(commands);
         }
 
+        private void keep(Slot slot, Object value)
+        {
+            int consumers = this.flow.flow().consumersOf(slot.step());
+            if (this.latest.contains(slot.step()))
+                this.heap.pushLatest(slot, value, consumers);
+            else
+                this.heap.push(slot, value, consumers);
+            this.values.put(slot, value);
+        }
+
         private void track(Event event)
         {
+            /* An interrupted item leaves no value to read: it takes no turn until a later one completes */
+            if (event instanceof Event.Ended(var slot, var ending) && slot.scope() instanceof Scope.Item && (ending == Ending.COMPLETED || !this.latest.contains(slot.step())))
+                this.turn(slot, false);
+            if (event instanceof Event.Activated(var slot, var next) && next == Event.Yield.ITEM)
+                this.turn(slot, false);
+
             switch (event) {
-                case Event.Ended(var slot, var ending) -> Assertions.assertNull(this.applied.put(slot, ending));
+                case Event.Ended(var slot, var ending) -> {
+                    Assertions.assertNull(this.applied.put(slot, ending));
+                    if (ending == Ending.COMPLETED && this.flow.flow().stops().containsKey(slot.step()))
+                        this.stopped.add(this.flow.flow().stops().get(slot.step()));
+                    if (isActivation(slot))
+                        this.exhausted.add(slot.step());
+                }
                 case Event.Activated(var slot, var next) -> {
                     this.activations.merge(Instance.of(slot), 1L, Long::sum);
                     switch (next) {
                         /* The next activation is the same slot again */
                         case SKIP -> this.dispatched.remove(slot);
-                        case END -> Assertions.assertNull(this.applied.put(slot, Ending.COMPLETED));
+                        case END -> {
+                            Assertions.assertNull(this.applied.put(slot, Ending.COMPLETED));
+                            this.exhausted.add(slot.step());
+                        }
                         case ITEM -> {
                             Assertions.assertNull(this.applied.put(slot, Ending.COMPLETED));
                             this.items.merge(Instance.of(slot), 1L, Long::sum);
@@ -720,6 +1043,10 @@ class SchedulerReplayTest
                         var instance = new Instance(generator, parent);
                         Assertions.assertTrue(this.closedStreams.add(instance), "stream " + instance + " closed twice");
                         Assertions.assertTrue(this.openItems.getOrDefault(instance, Set.of()).isEmpty(), "stream " + instance + " closed with open items");
+                        Assertions.assertTrue(
+                            this.exhausted.contains(generator) || this.stopped.contains(generator) || this.servesNobody(generator) || !this.activations.containsKey(instance),
+                            "stream " + instance + " closed, and nothing ended it"
+                        );
                     }
                     case Command.Dispatch dispatch -> Assertions.fail("dispatches are pulled, not pushed: " + dispatch);
                 }
@@ -734,7 +1061,7 @@ class SchedulerReplayTest
         /**
          * Invariants 7 and 8, and the comparison with {@link SerialLoop}.
          */
-        private void checkEnd()
+        private void checkEnd() throws Exception
         {
             Assertions.assertEquals(Scheduler.Status.FINISHED, this.scheduler.status());
             Assertions.assertTrue(this.inFlight.isEmpty());
@@ -750,20 +1077,21 @@ class SchedulerReplayTest
             }
 
             Assertions.assertEquals(Optional.empty(), this.scheduler.failure());
-            Assertions.assertTrue(this.heap.holdsRootValuesOnly(), "the heap holds values of an item");
-            for (Unit unit : this.flow.flow().order())
-            {
-                if (unit instanceof Unit.Segment segment)
-                    Assertions.assertTrue(this.closedStreams.contains(new Instance(segment.generator(), Scope.ROOT)), "stream " + segment.generator() + " never closed");
-            }
+            Assertions.assertFalse(this.heap.holdsItemValues(), "the heap holds values of an item");
+            Unit.segments(this.flow.flow().order())
+                .map(Unit.Segment::generator)
+                .filter(generator -> this.flow.flow().enclosingOf(generator).isEmpty())
+                .forEach(generator -> Assertions.assertTrue(this.closedStreams.contains(new Instance(generator, Scope.ROOT)), "stream " + generator + " never closed"))
+            ;
             for (Instance instance : this.activations.keySet())
                 Assertions.assertTrue(this.closedStreams.contains(instance), "stream " + instance + " never closed");
             this.openItems.forEach((generator, open) -> Assertions.assertEquals(Set.of(), open, "items of " + generator + " never closed"));
+            var expected = this.flow.oracle() == Oracle.TURNS ? this.followed() : this.flow.expected();
             for (String identifier : this.flow.collected())
             {
-                Assertions.assertEquals(this.flow.expected().has(identifier), this.output.has(identifier), identifier);
-                if (this.output.has(identifier))
-                    Assertions.assertEquals(this.flow.expected().get(identifier), this.output.get(identifier), identifier);
+                Assertions.assertEquals(expected.has(identifier), this.output.has(identifier), identifier);
+                if (this.output.has(identifier) && this.flow.oracle() != Oracle.MODEL)
+                    Assertions.assertEquals(expected.get(identifier), this.output.get(identifier), () -> identifier + ", after the turns " + this.turns + " then " + this.signals);
             }
         }
 

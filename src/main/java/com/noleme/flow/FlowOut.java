@@ -15,6 +15,7 @@ import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
 
 import java.util.Collection;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -59,7 +60,8 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      *     paired with that value, and waits for it;</li>
      *     <li>two branches of the same item: they rejoin within that item.</li>
      * </ul>
-     * Joining the items of two different streams makes the compilation fail with a {@link CompilationException}.
+     * Joining the items of two different streams makes the compilation fail with a {@link CompilationException}: see
+     * {@link #join(Latest, BiTransformer)}.
      *
      * @param input the node whose value to join with
      * @param transformer a bi-transformer function for performing the join
@@ -70,6 +72,25 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     default <JI, JO> Join<O, JI, JO> join(FlowOut<JI> input, BiTransformer<O, JI, JO> transformer)
     {
         return new Join<>(this, input, transformer);
+    }
+
+    /**
+     * Joins this node's value with the latest value another stream has produced when the join runs, or none if it
+     * hasn't produced any: the join never waits for one. It runs where this node does, once per value of this node.
+     * <p>
+     * Which value is the latest depends on how the two streams advance, so two runs over the same items may differ. Both
+     * must be streams started once per run: otherwise the compilation fails with a {@link CompilationException}.
+     *
+     * @param latest the node of another stream whose latest value to join with
+     * @param transformer a bi-transformer function for performing the join
+     * @param <JI> the type of the other stream's value
+     * @param <JO> the output type of the join
+     * @return the resulting Join node
+     */
+    @Experimental
+    default <JI, JO> Join<O, Optional<JI>, JO> join(Latest<JI> latest, BiTransformer<O, Optional<JI>, JO> transformer)
+    {
+        return new Join<>(this, latest, transformer);
     }
 
     /**

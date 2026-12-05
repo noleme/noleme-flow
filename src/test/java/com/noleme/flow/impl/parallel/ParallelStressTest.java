@@ -2,6 +2,7 @@ package com.noleme.flow.impl.parallel;
 
 import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
+import com.noleme.flow.Latest;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.FlowRuntime;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -129,6 +131,63 @@ class ParallelStressTest
         for (int run = 0; run < 20; run++)
             Assertions.assertEquals(expected, runtime.run().get(result));
         Assertions.assertTrue(gauge.max() <= 6, gauge.max() + " inner items ran at once, above 3 × 2");
+    }
+
+    /* The control stream generates again only once its signal was taken into account: the item running by then finishes */
+    @Test
+    void testTheItemInFlightWhenAStreamEndsFinishes() throws Exception
+    {
+        var running = new CountDownLatch(1);
+        var ended = new CountDownLatch(1);
+        var generated = new AtomicInteger();
+        var control = Flow.stream(() -> {
+            var calls = new AtomicInteger();
+            return () -> {
+                if (calls.getAndIncrement() == 0)
+                {
+                    running.await();
+                    return Next.item("stop");
+                }
+                ended.countDown();
+                return Next.end();
+            };
+        });
+        var result = Flow.stream(() -> () -> Next.item(generated.getAndIncrement()))
+            .until(control, _ -> true)
+            .pipe(i -> {
+                running.countDown();
+                ended.await();
+                return i;
+            })
+            .accumulate(List::copyOf)
+            .collect()
+        ;
+
+        Assertions.assertEquals(List.of(0), Flow.createParallel(Concurrency.Strategy.UNBOUNDED, result).run().get(result));
+        Assertions.assertEquals(1, generated.get());
+    }
+
+    /* Where an endless stream ends varies, but it has no gap, and what its items read from the other never goes back */
+    @Test
+    void testRelatedStreamsStayInOrder() throws Exception
+    {
+        var control = Flow.stream(() -> new Confined(10));
+        var status = Flow.stream(() -> new Confined(Integer.MAX_VALUE)).setMaxParallelism(3).pipe(ParallelStressTest::jitter);
+        var result = Flow.stream(() -> new Confined(Integer.MAX_VALUE)).setMaxParallelism(4)
+            .until(control, i -> i == 9)
+            .join(Latest.of(status), (i, latest) -> jitter(List.of(i, latest.orElse(-1))))
+            .accumulate(List::copyOf)
+            .collect()
+        ;
+        var runtime = Flow.createParallel(Concurrency.Strategy.UNBOUNDED, result);
+
+        for (int run = 0; run < RUNS; run++)
+        {
+            var pairs = runtime.run().get(result);
+            Assertions.assertEquals(IntStream.range(0, pairs.size()).boxed().toList(), pairs.stream().map(List::getFirst).toList());
+            var read = pairs.stream().map(List::getLast).toList();
+            Assertions.assertEquals(read.stream().sorted().toList(), read);
+        }
     }
 
     /**

@@ -23,6 +23,8 @@ public final class Heap implements AutoCloseable
 {
     private final Map<Slot, Entry> values = new HashMap<>();
     private final Map<Slot, Generator<?>> generators = new HashMap<>();
+    /* For each step read through Latest, the slot of its latest value, which counts as one more consumer of it */
+    private final Map<NodeId, Slot> latest = new HashMap<>();
     private final Optional<EncodedValues> encoded;
 
     private sealed interface Entry
@@ -87,6 +89,40 @@ public final class Heap implements AutoCloseable
     }
 
     /**
+     * Keeps a step's value for its consumers, and as the latest value of that step, until a later item of its stream
+     * replaces it, or the run ends. The one it replaces goes away, unless consumers of it are still to come.
+     *
+     * @throws StorageFailure if the value goes to the store, and storing it fails, or if removing the one it replaces does
+     */
+    public void pushLatest(Slot slot, Object value, int consumers)
+    {
+        var previous = this.latest.get(slot.step());
+        /* Items may complete out of order: this one is already outdated */
+        if (previous != null && index(previous) > index(slot))
+        {
+            this.push(slot, value, consumers);
+            return;
+        }
+
+        this.push(slot, value, consumers + 1);
+        this.latest.put(slot.step(), slot);
+        if (previous != null)
+        {
+            var entry = this.values.get(previous);
+            this.keep(previous, entry, entry.remaining() - 1);
+        }
+    }
+
+    /**
+     * @return the latest value of a step, empty if it has produced none, or a null one
+     * @throws StorageFailure if the value is in the store, and reading it back fails
+     */
+    public Optional<Object> latest(NodeId step)
+    {
+        return Optional.ofNullable(this.latest.get(step)).map(slot -> this.read(slot, this.values.get(slot)));
+    }
+
+    /**
      * Provides a step's value to one consumer running in {@code scope}: the step's value in the nearest enclosing scope.
      * A value from the consumer's own scope counts that consumption, and goes away after its last consumer. A value from
      * an enclosing scope is shared by every item, and stays.
@@ -138,7 +174,7 @@ public final class Heap implements AutoCloseable
 
     /**
      * Keeps a value only for the consumers still to come, such as the accumulators that read a closed item: the
-     * others won't run. A value that is already gone stays gone.
+     * others won't run. A value that is already gone stays gone, and the latest value of a step stays.
      *
      * @throws StorageFailure if the value is in the store, and removing it fails
      */
@@ -146,7 +182,7 @@ public final class Heap implements AutoCloseable
     {
         var entry = this.values.get(slot);
         if (entry != null)
-            this.keep(slot, entry, consumers);
+            this.keep(slot, entry, this.isLatest(slot) ? consumers + 1 : consumers);
     }
 
     /**
@@ -179,11 +215,11 @@ public final class Heap implements AutoCloseable
     }
 
     /**
-     * @return whether every value still held belongs to the root scope, which is all a finished run may leave
+     * @return whether an item still holds a value, apart from the latest value of a step: a finished run leaves none
      */
-    public boolean holdsRootValuesOnly()
+    public boolean holdsItemValues()
     {
-        return this.values.keySet().stream().allMatch(slot -> slot.scope() instanceof Scope.Root);
+        return this.values.keySet().stream().anyMatch(slot -> slot.scope() instanceof Scope.Item && !this.isLatest(slot));
     }
 
     /**
@@ -195,6 +231,16 @@ public final class Heap implements AutoCloseable
     public void close()
     {
         this.encoded.ifPresent(EncodedValues::close);
+    }
+
+    private boolean isLatest(Slot slot)
+    {
+        return slot.equals(this.latest.get(slot.step()));
+    }
+
+    private static long index(Slot slot)
+    {
+        return ((Scope.Item) slot.scope()).index();
     }
 
     private Object read(Slot slot, Entry entry)
