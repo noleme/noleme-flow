@@ -250,6 +250,8 @@ public final class Scheduler
                 case Requirement.SameScope(var step) -> this.await(slot, new Slot(step, waitsIn(slot)));
                 case Requirement.Enclosing(var step, var level) -> this.await(slot, new Slot(step, waitsIn(slot).ancestor(level)));
                 case Requirement.StreamClosed(_, var generator) -> this.awaitStream(slot, this.stream(generator, waitsIn(slot)));
+                /* shortcut: the runtime rejects these flows, replace once it runs timed streams */
+                case Requirement.Matched _, Requirement.WindowClosed _, Requirement.Passed _ -> throw new IllegalStateException("Timed streams aren't supported by this runtime");
             };
             switch (wait) {
                 case WAITS -> unmet++;

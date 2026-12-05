@@ -782,6 +782,7 @@ class SchedulerReplayTest
                     case Requirement.SameScope(var step) -> this.assertMet(new Slot(step, waitsIn));
                     case Requirement.Enclosing(var step, var level) -> this.assertMet(new Slot(step, waitsIn.ancestor(level)));
                     case Requirement.StreamClosed(_, var generator) -> Assertions.assertTrue(this.closedStreams.contains(this.instance(generator, waitsIn)), "dispatched before " + generator + " closed");
+                    case Requirement.Matched _, Requirement.WindowClosed _, Requirement.Passed _ -> Assertions.fail("the scheduler doesn't run timed streams");
                 }
             }
 

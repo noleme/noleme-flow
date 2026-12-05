@@ -40,6 +40,8 @@ public final class StepExecution
                 case Step.Transform(_, var actor, _) -> new Outcome.Completed(slot, actor.transform(inputs.getFirst()));
                 case Step.Combine(_, var actor, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
                 case Step.CombineLatest(_, var actor, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
+                /* shortcut: no loop gives these what they need, remove once both run timed streams */
+                case Step.ItemTime _, Step.ItemKey _, Step.CombineLatestWithin _, Step.Match _, Step.AccumulateWindow _ -> throw new IllegalStateException("Timed streams aren't supported by the runtimes");
                 case Step.Load(_, var actor, _) -> {
                     actor.load(inputs.getFirst());
                     yield new Outcome.Completed(slot, null);

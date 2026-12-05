@@ -31,6 +31,14 @@ public final class Pipe<I, O> extends SimpleNode<Transformer<I, O>> implements F
         super(actor);
     }
 
+    /**
+     * Makes this node wait for {@code other}, as {@code waitFor(…)} does, without creating a node for it.
+     */
+    Pipe<I, O> requiring(Node other)
+    {
+        return waitingFor(this, other);
+    }
+
     @Override
     public <N> Pipe<O, N> pipe(Transformer<O, N> transformer)
     {

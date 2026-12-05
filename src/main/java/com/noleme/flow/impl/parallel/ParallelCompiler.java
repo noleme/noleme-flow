@@ -2,6 +2,7 @@ package com.noleme.flow.impl.parallel;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.ParallelOptions;
+import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.FlowCompiler;
 import com.noleme.flow.internal.Compiler;
 import com.noleme.flow.node.Node;
@@ -31,6 +32,10 @@ public final class ParallelCompiler implements FlowCompiler<ParallelRuntime>
     @Override
     public ParallelRuntime compile(Collection<Node> inputNodes)
     {
-        return new ParallelRuntime(Compiler.compile(inputNodes), this.options);
+        var flow = Compiler.compile(inputNodes);
+        /* shortcut: this runtime doesn't run timed streams, remove once its loop does */
+        if (!flow.times().isEmpty())
+            throw new CompilationException("Timed streams aren't supported by this runtime");
+        return new ParallelRuntime(flow, this.options);
     }
 }

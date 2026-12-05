@@ -1,0 +1,129 @@
+package com.noleme.flow.stream;
+
+import com.noleme.flow.FlowOut;
+import com.noleme.flow.Pipe;
+import com.noleme.flow.Sink;
+import com.noleme.flow.Window;
+import com.noleme.flow.actor.accumulator.Accumulator;
+import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.loader.Loader;
+import com.noleme.flow.actor.transformer.BiTransformer;
+import com.noleme.flow.actor.transformer.Transformer;
+import com.noleme.flow.annotation.Experimental;
+import com.noleme.flow.io.output.Recipient;
+import com.noleme.flow.node.BiNode;
+import com.noleme.flow.node.Node;
+
+import java.util.Objects;
+import java.util.function.Function;
+
+/**
+ * Joins the items of two streams that are in the same window, and starts a stream of its own: one item per match, in the
+ * order the matches are found. An item without a match yields nothing.
+ */
+@Experimental
+public final class StreamJoin<I1, I2, O> extends BiNode implements FlowOut<O>
+{
+    private final Window.Keyed<I1, I2> window;
+    private final BiTransformer<I1, I2, O> actor;
+    private int maxParallelism = 1;
+
+    /**
+     * @param input the node whose items join
+     * @param window what each of them joins with
+     * @param actor makes an item of the resulting stream from the two that match
+     */
+    public StreamJoin(FlowOut<I1> input, Window.Keyed<I1, I2> window, BiTransformer<I1, I2, O> actor)
+    {
+        super(input, Objects.requireNonNull(window, "window cannot be null").window().other());
+        this.window = window;
+        this.actor = actor;
+    }
+
+    public BiTransformer<I1, I2, O> getActor()
+    {
+        return this.actor;
+    }
+
+    public Window.Keyed<I1, I2> getWindow()
+    {
+        return this.window;
+    }
+
+    public int getMaxParallelism()
+    {
+        return this.maxParallelism;
+    }
+
+    /**
+     * Sets how many matches may be in flight at once, as for a generated stream.
+     */
+    public StreamJoin<I1, I2, O> setMaxParallelism(int factor)
+    {
+        if (factor < 1)
+            throw new IllegalArgumentException("maxParallelism must be 1 or more, got " + factor);
+
+        this.maxParallelism = factor;
+        return this;
+    }
+
+    @Override
+    public <NO> Pipe<O, NO> pipe(Transformer<O, NO> transformer)
+    {
+        var pipe = new Pipe<>(transformer);
+        this.bind(pipe);
+        return pipe;
+    }
+
+    @Override
+    public Sink<O> sink(Loader<O> loader)
+    {
+        var sink = new Sink<>(loader);
+        this.bind(sink);
+        return sink;
+    }
+
+    @Override
+    public <NO> StreamGenerator<O, NO> stream(Function<O, Generator<NO>> generatorSupplier)
+    {
+        var generator = new StreamGenerator<>(generatorSupplier);
+        this.bind(generator);
+        return generator;
+    }
+
+    @Override
+    public <N> StreamAccumulator<O, N> accumulate(Accumulator<O, N> accumulator)
+    {
+        var acc = new StreamAccumulator<>(accumulator);
+        this.bind(acc);
+        return acc;
+    }
+
+    @Override
+    public Pipe<O, O> waitFor(Node... others)
+    {
+        return waitingFor(this.pipe(value -> value), others);
+    }
+
+    @Override
+    public Recipient<O> collect(String name)
+    {
+        var recipient = new Recipient<O>(name);
+        this.bind(recipient);
+        return recipient;
+    }
+
+    @Override
+    public StreamJoin<I1, I2, O> driftSink(Loader<O> loader)
+    {
+        this.sink(loader);
+        return this;
+    }
+
+    @Override
+    public StreamJoin<I1, I2, O> name(String name)
+    {
+        this.name = name;
+        return this;
+    }
+}

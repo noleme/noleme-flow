@@ -7,13 +7,17 @@ import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
 import com.noleme.flow.compiler.CompilationException;
+import com.noleme.flow.internal.Marker;
 import com.noleme.flow.interruption.Interruption;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.slice.Slice;
 import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
+import com.noleme.flow.stream.StreamJoin;
+import com.noleme.flow.stream.WindowAccumulator;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Optional;
 import java.util.UUID;
@@ -26,14 +30,15 @@ import java.util.function.Predicate;
  * A node runs once per run, or once per item of the stream it is in. A node bound to another runs where that one does,
  * with two exceptions: {@link #stream} starts a stream, whose nodes run once per item of it, and {@link #accumulate}
  * closes one, and runs where the stream was started. A stream started from the items of another stream runs once per
- * item of that outer stream.
+ * item of that outer stream. A join with a window, and an accumulation by window, start a stream too: once per run, from
+ * the items of the streams they read.
  * <p>
  * Some operations need a node in a given place: {@link #accumulate} needs a node inside a stream, {@link #collect} and
  * {@code sample} a node outside of any stream, and {@link #join} and {@link #waitFor} pair a node with one that runs in
  * the same item, in an item that contains it, or once per run. Compiling the flow ({@link Flow#createPipeline},
  * {@link Flow#createParallel}) checks this, and fails with a {@link CompilationException} otherwise.
  */
-public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, StreamGenerator, StreamAccumulator
+public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, StreamJoin, StreamGenerator, StreamAccumulator, WindowAccumulator
 {
     /**
      * Binds a transformer, which runs once per value of this node: once per item, inside a stream.
@@ -61,7 +66,7 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      *     <li>two branches of the same item: they rejoin within that item.</li>
      * </ul>
      * Joining the items of two different streams makes the compilation fail with a {@link CompilationException}: see
-     * {@link #join(Latest, BiTransformer)}.
+     * {@link #join(Window.Keyed, BiTransformer)} and {@link #join(Latest, BiTransformer)}.
      *
      * @param input the node whose value to join with
      * @param transformer a bi-transformer function for performing the join
@@ -91,6 +96,83 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     default <JI, JO> Join<O, Optional<JI>, JO> join(Latest<JI> latest, BiTransformer<O, Optional<JI>, JO> transformer)
     {
         return new Join<>(this, latest, transformer);
+    }
+
+    /**
+     * Gives this stream a time, which its items keep downstream. A window needs one on both of its streams.
+     * <ul>
+     *     <li>The items of a window join take the later of their two times, and those of a window accumulation the end of
+     *     their window.</li>
+     *     <li>An item behind the stream's watermark is late: it has missed the windows it was in, which leave it out, and
+     *     its other steps run.</li>
+     *     <li>A stream is timed once: otherwise the compilation fails with a {@link CompilationException}.</li>
+     * </ul>
+     *
+     * @param time the time of an item, as the source knows it
+     * @param watermarks how far out of order items may come
+     * @return a node with the same value
+     */
+    @Experimental
+    default Pipe<O, O> timed(Transformer<O, Instant> time, Watermarks watermarks)
+    {
+        return this.pipe(new Marker.Timed<>(time, watermarks));
+    }
+
+    /**
+     * Joins each item of this stream with every item of another one that has the same key, and a time at most the
+     * window's distance away. The matches are a stream of their own, one item each: an item with three matches yields
+     * three, and an item without any yields none.
+     * <p>
+     * Both sides keep their items for as long as a match may come. A side that gets ahead of the other by more than the
+     * window's distance isn't read further until the other catches up.
+     *
+     * @param window what each item joins with, and the keys to compare
+     * @param transformer makes an item of the resulting stream from the two that match
+     * @param <JI> the type of the other stream's value
+     * @param <JO> the output type of the join
+     */
+    @Experimental
+    default <JI, JO> StreamJoin<O, JI, JO> join(Window.Keyed<O, JI> window, BiTransformer<O, JI, JO> transformer)
+    {
+        return new StreamJoin<>(this, window, transformer);
+    }
+
+    /**
+     * Joins this node's value with the latest value of a window, among those with the same key: like
+     * {@link #join(Latest, BiTransformer)}, it takes what is there, and never waits. A value is dropped once this stream
+     * is past it by more than the window's distance.
+     */
+    @Experimental
+    default <JI, JO> Join<O, Optional<JI>, JO> join(Latest.Keyed<O, JI> latest, BiTransformer<O, Optional<JI>, JO> transformer)
+    {
+        return new Join<>(this, latest.window(), transformer);
+    }
+
+    /**
+     * Accumulates this stream window by window, once its watermark passes the end of each. The results are a stream of
+     * their own, one item per window that has items, in order. Windows start at multiples of their size since
+     * 1970-01-01T00:00Z: those of a day are UTC days.
+     *
+     * @param accumulator takes the window's start and its items, in generation order
+     */
+    @Experimental
+    default <N> WindowAccumulator<O, N> accumulate(Window.Tumbling window, BiTransformer<Instant, Collection<O>, N> accumulator)
+    {
+        return new WindowAccumulator<>(this, window, accumulator);
+    }
+
+    /**
+     * Passes each item through once a node of another timed stream is past the item's window: once everything that stream
+     * has up to the item's time plus the window's distance has gone through that node. An item that waits doesn't count
+     * against the stream's {@code maxParallelism}.
+     * <p>
+     * {@code waitFor(node)} is the same with a distance of zero, if both streams are timed.
+     */
+    @Experimental
+    default Pipe<O, O> waitFor(Window window)
+    {
+        Pipe<O, O> held = this.pipe(new Marker.Held<>(window.distance()));
+        return held.requiring(window.other());
     }
 
     /**
@@ -131,8 +213,9 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      * Like a join, the resulting node is blocked if one of {@code others} was interrupted or blocked.
      * <p>
      * Each of {@code others} must run in a scope that encloses the current node's, or in the same one: to wait for a
-     * whole stream, wait for its accumulator. Waiting for a node of another stream, or waiting in a way that creates a
-     * cycle, makes the compilation fail with a {@link CompilationException}.
+     * whole stream, wait for its accumulator. Waiting for a node of another stream, unless both are timed (see
+     * {@link #waitFor(Window)}), or waiting in a way that creates a cycle, makes the compilation fail with a
+     * {@link CompilationException}.
      *
      * @param others the nodes to wait for
      * @return the resulting node, whose value is the current node's

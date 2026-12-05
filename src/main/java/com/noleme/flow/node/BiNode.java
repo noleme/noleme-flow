@@ -2,6 +2,7 @@ package com.noleme.flow.node;
 
 import com.noleme.flow.Join;
 import com.noleme.flow.Latest;
+import com.noleme.flow.stream.StreamJoin;
 
 import java.util.List;
 
@@ -9,7 +10,7 @@ import java.util.List;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/02
  */
-public abstract sealed class BiNode extends AbstractNode permits Join
+public abstract sealed class BiNode extends AbstractNode permits Join, StreamJoin
 {
     private final Node upstream1;
     private final Node upstream2;

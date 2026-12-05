@@ -1,6 +1,7 @@
 package com.noleme.flow.impl.pipeline;
 
 import com.noleme.flow.PipelineOptions;
+import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.FlowCompiler;
 import com.noleme.flow.internal.Compiler;
 import com.noleme.flow.node.Node;
@@ -32,6 +33,10 @@ public final class PipelineCompiler implements FlowCompiler<PipelineRuntime>
     @Override
     public PipelineRuntime compile(Collection<Node> inputNodes)
     {
-        return new PipelineRuntime(Compiler.compile(inputNodes), this.options);
+        var flow = Compiler.compile(inputNodes);
+        /* shortcut: this runtime doesn't run timed streams, remove once its loop does */
+        if (!flow.times().isEmpty())
+            throw new CompilationException("Timed streams aren't supported by this runtime");
+        return new PipelineRuntime(flow, this.options);
     }
 }

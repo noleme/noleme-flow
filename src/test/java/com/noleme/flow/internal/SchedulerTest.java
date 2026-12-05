@@ -388,6 +388,7 @@ class SchedulerTest
             Map.of(),
             Map.of(),
             Map.of(),
+            Map.of(),
             Map.of()
         );
         var scheduler = new Scheduler(flow, OptionalInt.empty());
