@@ -1,6 +1,8 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
+import com.noleme.flow.FlowOut;
+import com.noleme.flow.Latest;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.state.StepId;
@@ -72,6 +74,26 @@ class FlowFingerprintTest
             () -> {
                 var source = Flow.from(() -> 1);
                 return source.pipe(i -> i).join(source, Integer::sum);
+            },
+            /* The latest value of a step, or of the next one, over the same steps */
+            () -> {
+                var other = Flow.stream(() -> Next::<Integer>end);
+                other.pipe(i -> i).sink(_ -> {});
+                return withLatest(Flow.stream(() -> Next::<Integer>end), other);
+            },
+            () -> {
+                var next = Flow.stream(() -> Next::<Integer>end).pipe(i -> i);
+                next.sink(_ -> {});
+                return withLatest(Flow.stream(() -> Next::<Integer>end), next);
+            },
+            /* A signal that ends the other stream, or its own, over the same steps */
+            () -> {
+                var other = Flow.stream(() -> Next::<Integer>end);
+                return withLatest(Flow.stream(() -> Next::<Integer>end).until(other, i -> i == 0), other);
+            },
+            () -> {
+                var other = Flow.stream(() -> Next::<Integer>end);
+                return withLatest(Flow.stream(() -> Next::<Integer>end), other.until(other, i -> i == 0));
             }
         );
 
@@ -88,6 +110,11 @@ class FlowFingerprintTest
         var count = items.accumulate(all -> all.size()).name("count");
         items.pipe(i -> i * 2).name("doubled").accumulate(all -> all.size()).name("sizes");
         return offset.pipe(i -> i).name("next").waitFor(count);
+    }
+
+    private static Node withLatest(FlowOut<Integer> stream, FlowOut<Integer> other)
+    {
+        return stream.join(Latest.of(other), (i, _) -> i).accumulate();
     }
 
     private static CompiledFlow compile(Node node)

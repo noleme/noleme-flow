@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * A flow compiled for execution, shared by every runtime.
@@ -27,6 +28,9 @@ import java.util.stream.Collectors;
  * @param enclosing for each generator of a stream started once per item of another stream, that other stream's
  *                  generator
  * @param consumers for each step, how many steps take its value as an input
+ * @param stops for each step that ends a stream by completing, that stream's generator
+ * @param serves for each stream that exists only for the streams that read its latest value, or that it ends, their
+ *               generators: it ends once they have
  */
 public record CompiledFlow(
     Map<NodeId, Step> steps,
@@ -35,7 +39,9 @@ public record CompiledFlow(
     Map<NodeId, List<NodeId>> dependents,
     Map<NodeId, NodeId> generators,
     Map<NodeId, NodeId> enclosing,
-    Map<NodeId, Integer> consumers
+    Map<NodeId, Integer> consumers,
+    Map<NodeId, NodeId> stops,
+    Map<NodeId, List<NodeId>> serves
 )
 {
     public CompiledFlow
@@ -47,6 +53,8 @@ public record CompiledFlow(
         generators = Map.copyOf(generators);
         enclosing = Map.copyOf(enclosing);
         consumers = Map.copyOf(consumers);
+        stops = Map.copyOf(stops);
+        serves = Map.copyOf(serves);
     }
 
     /**
@@ -93,7 +101,7 @@ public record CompiledFlow(
     }
 
     /**
-     * @return a hash of what each step is, what it takes and what it waits for, by rank
+     * @return a hash of what each step is, what it takes, what it waits for and what it relates to, by rank
      */
     public FlowFingerprint fingerprint()
     {
@@ -103,7 +111,11 @@ public record CompiledFlow(
                 var step = this.steps.get(id);
                 var inputs = step.inputs().stream().map(input -> ranks.get(input).rank()).toList();
                 var requirements = this.requirements.get(id).stream().map(requirement -> ranks.get(requirement.step()).rank()).sorted().toList();
-                return step.getClass().getSimpleName() + inputs + requirements;
+                var related = Stream.concat(
+                    step instanceof Step.CombineLatest(_, _, _, var latest) ? Stream.of(latest) : Stream.empty(),
+                    Stream.ofNullable(this.stops.get(id))
+                ).map(other -> ranks.get(other).rank()).toList();
+                return step.getClass().getSimpleName() + inputs + requirements + related;
             })
             .collect(Collectors.joining("\n"))
         ;

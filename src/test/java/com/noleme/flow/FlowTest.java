@@ -1,5 +1,6 @@
 package com.noleme.flow;
 
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.actor.generator.IntegerGenerator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.Transformer;
@@ -221,5 +222,28 @@ public class FlowTest
         Assertions.assertThrows(UnsupportedOperationException.class, () -> source.getDownstream().add(sink));
         Assertions.assertThrows(UnsupportedOperationException.class, () -> source.getRequiredBy().clear());
         Assertions.assertThrows(UnsupportedOperationException.class, () -> pipe.getRequirements().clear());
+    }
+
+    /* Neither side of a relation waits for the other: it is no requirement, and both know about it */
+    @Test
+    void testRelatedStreamsDontRequireEachOther()
+    {
+        var control = Flow.stream(() -> Next::<Integer>end);
+        var stream = Flow.stream(() -> Next::<Integer>end).until(control, i -> i == 0);
+        var joined = stream.join(Latest.of(control), (i, latest) -> i + latest.orElse(0));
+        var plain = stream.join(stream, Integer::sum);
+
+        var signal = stream.getSignals().getFirst();
+        Assertions.assertEquals(List.of(signal), stream.getRelated());
+        Assertions.assertEquals(List.of(stream), signal.getRelated());
+        Assertions.assertEquals(List.of(), stream.getRequirements());
+
+        Assertions.assertTrue(joined.joinsLatest());
+        Assertions.assertFalse(plain.joinsLatest());
+        Assertions.assertEquals(List.of(stream), joined.getRequirements());
+        Assertions.assertEquals(List.of(stream, control), joined.getUpstream());
+        Assertions.assertEquals(List.of(control), joined.getRelated());
+        Assertions.assertEquals(List.of(joined), control.getRelated());
+        Assertions.assertThrows(UnsupportedOperationException.class, () -> control.getRelated().clear());
     }
 }

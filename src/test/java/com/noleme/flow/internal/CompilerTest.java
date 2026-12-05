@@ -2,19 +2,24 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
+import com.noleme.flow.Latest;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.node.Node;
+import com.noleme.flow.stream.StreamGenerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -436,6 +441,218 @@ class CompilerTest
         assertRespectsRequirements(Compiler.compile(List.of(build.get())));
     }
 
+    /* The step that ends the stream is one of the signal's stream, and it only completes on a match */
+    @Test
+    void testUntilGroupsTheStreamAndItsSignal() throws Exception
+    {
+        var control = stream("control").pipe(i -> i).name("signal");
+        var total = stream("gen").until(control, i -> i == 0).pipe(i -> i).name("pipe").accumulate().name("acc");
+
+        var flow = Compiler.compile(List.of(total));
+
+        Assertions.assertEquals(List.of("{[gen,pipe],[control,signal,?]}", "acc"), names(flow));
+        Assertions.assertEquals(List.of(id(flow, "gen")), List.copyOf(flow.stops().values()));
+        Assertions.assertEquals(Map.of(id(flow, "control"), List.of(id(flow, "gen"))), flow.serves());
+        assertRespectsRequirements(flow);
+
+        var stop = flow.steps().get(flow.stops().keySet().iterator().next());
+        Assertions.assertEquals(List.of(id(flow, "signal")), stop.inputs());
+        var slot = new Slot(stop.id(), Scope.ROOT);
+        Assertions.assertInstanceOf(Outcome.Completed.class, StepExecution.execute(stop, slot, List.of(0), Input.empty(), Optional.empty()));
+        Assertions.assertInstanceOf(Outcome.Interrupted.class, StepExecution.execute(stop, slot, List.of(1), Input.empty(), Optional.empty()));
+    }
+
+    /* The join doesn't wait for the other stream, and isn't a consumer of its values */
+    @Test
+    void testLatestGroupsTheTwoStreams() throws Exception
+    {
+        var status = stream("carrier").pipe(i -> i).name("status");
+        var total = stream("gen").join(Latest.of(status), (i, latest) -> i + latest.orElse(0)).name("joined").accumulate().name("acc");
+
+        var flow = Compiler.compile(List.of(total));
+
+        Assertions.assertEquals(List.of("{[gen,joined],[carrier,status]}", "acc"), names(flow));
+        var step = Assertions.assertInstanceOf(Step.CombineLatest.class, flow.steps().get(id(flow, "joined")));
+        Assertions.assertEquals(id(flow, "status"), step.latest());
+        Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "gen"))), flow.requirements().get(id(flow, "joined")));
+        Assertions.assertEquals(0, flow.consumersOf(id(flow, "status")));
+        Assertions.assertEquals(List.of(), flow.dependents().get(id(flow, "status")));
+        Assertions.assertEquals(Map.of(id(flow, "carrier"), List.of(id(flow, "gen"))), flow.serves());
+        assertRespectsRequirements(flow);
+    }
+
+    /* A relation is found from either of its ends */
+    @Test
+    void testRelatedStreamsAreFoundFromAnyNode()
+    {
+        var control = stream("control");
+        var status = stream("carrier");
+        var total = stream("gen").until(control, i -> i == 0).join(Latest.of(status), (i, _) -> i).name("joined").accumulate().name("acc");
+
+        for (Node node : List.of(control, status, total))
+            Assertions.assertEquals(6, Compiler.compile(List.of(node)).steps().size());
+    }
+
+    /* A stream related to no other keeps its shape, one that ends itself included */
+    @Test
+    void testAStreamOnItsOwnStaysASegment() throws Exception
+    {
+        var gen = stream("gen");
+        gen.until(gen, i -> i == 0);
+        var acc = gen.pipe(i -> i).name("pipe").accumulate().name("acc");
+
+        var flow = Compiler.compile(List.of(acc));
+
+        var segment = Assertions.assertInstanceOf(Unit.Segment.class, flow.order().getFirst());
+        Assertions.assertEquals(id(flow, "gen"), segment.generator());
+        Assertions.assertEquals(List.of(id(flow, "gen")), List.copyOf(flow.stops().values()));
+        Assertions.assertEquals(Map.of(), flow.serves());
+
+        var alone = Compiler.compile(List.of(stream("gen").pipe(i -> i).name("pipe").accumulate().name("acc")));
+        Assertions.assertEquals(List.of("[gen,pipe]", "acc"), names(alone));
+        Assertions.assertEquals(Map.of(), alone.stops());
+    }
+
+    /* Streams related through another one are one group, others aren't, and two builds give the same order */
+    @Test
+    void testGroupsAreConnectedStreams() throws Exception
+    {
+        Supplier<Node> build = () -> {
+            var control = stream("control");
+            var a = stream("a").until(control, i -> i == 0).accumulate().name("acc-a");
+            var b = stream("b").until(control, i -> i == 0).join(Latest.of(stream("c")), (i, _) -> i).name("joined").accumulate().name("acc-b");
+            var d = stream("d").join(Latest.of(stream("e")), (i, _) -> i).name("other").accumulate().name("acc-d");
+            var f = stream("f").accumulate().name("acc-f");
+            return a.join(b, List::of).name("ab").join(d, List::of).name("abd").join(f, List::of).name("all");
+        };
+
+        var flow = Compiler.compile(List.of(build.get()));
+        var order = names(flow);
+
+        Assertions.assertEquals(
+            List.of(Set.of("a", "b", "c", "control"), Set.of("d", "e")),
+            flow.order().stream()
+                .filter(Unit.Group.class::isInstance)
+                .map(group -> Unit.segments(List.of(group)).map(segment -> name(segment.generator())).collect(Collectors.toSet()))
+                .sorted(Comparator.comparing(group -> -group.size()))
+                .toList()
+        );
+        Assertions.assertTrue(order.contains("[f]"), order::toString);
+        assertRespectsRequirements(flow);
+        for (int i = 0; i < 20; i++)
+            Assertions.assertEquals(order, names(Compiler.compile(List.of(build.get()))));
+    }
+
+    /* The group comes after what any of its streams needs, and before what needs any of them */
+    @Test
+    void testAGroupIsOrderedAsAWhole() throws Exception
+    {
+        var first = stream("first").accumulate().name("first-acc");
+        var control = first.stream(IterableGenerator::new).name("control");
+        var acc = stream("gen").until(control, i -> i == 0).accumulate().name("acc");
+        var last = Flow.from(() -> 1).name("one").waitFor(acc).name("last");
+
+        var flow = Compiler.compile(List.of(last));
+
+        var order = names(flow);
+        var group = order.stream().filter(name -> name.startsWith("{")).findFirst().orElseThrow();
+        Assertions.assertTrue(order.indexOf("first-acc") < order.indexOf(group), order::toString);
+        Assertions.assertTrue(order.indexOf(group) < order.indexOf("acc"), order::toString);
+        Assertions.assertTrue(order.indexOf("acc") < order.indexOf("last"), order::toString);
+        assertRespectsRequirements(flow);
+
+        /* The signal's stream needs the stream it ends to have closed */
+        assertCycleRejected(() -> {
+            var gen = stream("gen");
+            gen.until(gen.accumulate().stream(IterableGenerator::new), i -> i == 0);
+            return gen;
+        });
+    }
+
+    @Test
+    void testSideOnlyStreams()
+    {
+        Assertions.assertTrue(servesGen(_ -> {}));
+        /* Steps that nothing outside of the relation makes use of keep it a plain stream */
+        Assertions.assertFalse(servesGen(control -> control.sink(_ -> {})));
+        Assertions.assertFalse(servesGen(control -> control.pipe(i -> i)));
+        Assertions.assertFalse(servesGen(control -> control.accumulate()));
+        Assertions.assertFalse(servesGen(control -> control.stream(i -> new IterableGenerator<>(List.of(i))).sink(_ -> {})));
+        /* A stream that also ends itself still serves the other */
+        Assertions.assertTrue(servesGen(control -> control.until(control, i -> i == 1)));
+        /* So does one that serves another side-only stream too */
+        Assertions.assertTrue(servesGen(control -> stream("other").until(control, i -> i == 1).sink(_ -> {})));
+    }
+
+    /* A signal may come from an accumulation within the item: the stream it closed runs in that item */
+    @Test
+    void testASignalComputedFromANestedStream()
+    {
+        var control = stream("control");
+        var size = control.stream(i -> new IterableGenerator<>(List.of(i))).name("inner").accumulate().name("size");
+        var flow = Compiler.compile(List.of(stream("gen").until(size, items -> items.isEmpty()).sink(_ -> {})));
+
+        Assertions.assertEquals(Map.of(id(flow, "control"), List.of(id(flow, "gen"))), flow.serves());
+    }
+
+    @Test
+    void testStreamsThatOnlyServeEachOtherAreRejected()
+    {
+        assertRejected("None of the streams", () -> {
+            var a = stream("a");
+            var b = stream("b").until(a, i -> i == 0);
+            return a.until(b, i -> i == 0);
+        });
+
+        var a = stream("a");
+        var b = stream("b").until(a, i -> i == 0);
+        a.until(b, i -> i == 0).sink(_ -> {});
+        var flow = Compiler.compile(List.of(a));
+        Assertions.assertEquals(Map.of(id(flow, "b"), List.of(id(flow, "a"))), flow.serves());
+    }
+
+    @Test
+    void testRelationsOutsideOfTwoRootStreamsAreRejected()
+    {
+        assertRejected("signal", () -> stream("gen").until(Flow.from(() -> 1).name("signal"), i -> i == 0));
+        assertRejected("doesn't run in a stream", () -> stream("gen").until(stream("control").accumulate(), Collection::isEmpty));
+        assertRejected("started from the items of another", () -> stream("gen").until(nested(stream("control")), i -> i == 0));
+        assertRejected("started from the items of another", () -> nested(stream("outer")).until(stream("control"), i -> i == 0));
+        assertRejected("joins single", () -> Flow.from(() -> 1).name("single").join(Latest.of(stream("other")), (i, _) -> i));
+        assertRejected("latest value of single", () -> stream("gen").join(Latest.of(Flow.from(() -> 1).name("single")), (i, _) -> i));
+        assertRejected("started from the items of another", () -> stream("gen").join(Latest.of(nested(stream("other"))), (i, _) -> i));
+        assertRejected("started from the items of another", () -> nested(stream("outer")).join(Latest.of(stream("other")), (i, _) -> i));
+        assertRejected("join it directly", () -> {
+            var gen = stream("gen");
+            return gen.join(Latest.of(gen.pipe(i -> i)), (i, _) -> i);
+        });
+    }
+
+    private static StreamGenerator<?, Integer> stream(String name)
+    {
+        return Flow.<Integer>stream(() -> new IterableGenerator<>(List.of(1, 2))).name(name);
+    }
+
+    private static StreamGenerator<Integer, Integer> nested(FlowOut<Integer> outer)
+    {
+        return outer.stream(i -> new IterableGenerator<>(List.of(i)));
+    }
+
+    /**
+     * @param use what else is bound to the stream that ends another one
+     * @return whether that stream only serves the other
+     */
+    private static boolean servesGen(Consumer<StreamGenerator<?, Integer>> use)
+    {
+        var control = stream("control");
+        var gen = stream("gen").until(control, i -> i == 0);
+        gen.sink(_ -> {});
+        use.accept(control);
+
+        var flow = Compiler.compile(List.of(gen));
+        return flow.serves().getOrDefault(id(flow, "control"), List.of()).contains(id(flow, "gen"));
+    }
+
     private static void assertRejected(String message, Supplier<Node> graph)
     {
         Node node = graph.get();
@@ -472,11 +689,13 @@ class CompilerTest
         return units.stream().flatMap(unit -> switch (unit) {
             case Unit.Single(var step) -> Stream.of(step);
             case Unit.Segment(var generator, var inner) -> Stream.concat(Stream.of(generator), flatten(inner));
+            case Unit.Group(var segments) -> flatten(List.copyOf(segments));
         });
     }
 
     /**
-     * The order as names, a segment as its generator then its units, in brackets: {@code [gen,pipe,[inner,leaf],acc]}.
+     * The order as names, a segment as its generator then its units, in brackets: {@code [gen,pipe,[inner,leaf],acc]},
+     * and a group as its segments, in braces: {@code {[gen,pipe],[control]}}.
      */
     private static List<String> names(CompiledFlow flow)
     {
@@ -493,6 +712,7 @@ class CompilerTest
             case Unit.Segment(var generator, var units) -> Stream.concat(Stream.of(name(generator)), units.stream().map(CompilerTest::name))
                 .collect(Collectors.joining(",", "[", "]"))
             ;
+            case Unit.Group(var segments) -> segments.stream().map(CompilerTest::name).collect(Collectors.joining(",", "{", "}"));
         };
     }
 

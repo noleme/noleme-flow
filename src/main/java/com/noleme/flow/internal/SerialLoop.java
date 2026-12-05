@@ -13,12 +13,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
  * Runs a compiled flow on the calling thread: a walk over its order, where a stream segment loops over its items and
  * runs its units once per item, a nested segment looping over its own items within each of them, so that one item per
  * level is in memory.
+ *
+ * Related streams take turns: each turn activates one of them, and runs the item it generated to its end. A generator
+ * that waits for its next item delays the others.
  *
  * An interruption blocks the steps that wait for the interrupted step, directly or not, in the same scope: those that
  * consume its value, and those that wait for it through {@code waitFor(…)}. The rest of the run, and the other items of a
@@ -36,6 +40,14 @@ public final class SerialLoop
     private final NodeId[][] inputs;
     /* For each step, how many steps consume its value */
     private final int[] consumers;
+    /* For the first generator of each group of streams that run together, all of them: itself alone, unless related to others */
+    private final int[][] groups;
+    /* For each generator of a stream that only serves others, those of the streams it serves */
+    private final int[][] served;
+    /* For each step that ends a stream, that stream's generator, and -1 for the others */
+    private final int[] stops;
+    /* Which steps are read through Latest */
+    private final boolean[] latest;
     /* For each generator, how many steps run per item of its stream, nested ones included: they are the indices right after it */
     private final int[] segmentSizes;
     /* For each step, how many streams enclose the scope it runs in; for a generator, the scope its stream runs within */
@@ -49,13 +61,25 @@ public final class SerialLoop
     /* How many levels the flow's scopes have, the root one included */
     private final int depth;
     private final Supplier<Heap> heaps;
+    private final Predicate<NodeId> turns;
 
     /**
      * @param heaps creates each run's heap
      */
     public SerialLoop(CompiledFlow flow, Supplier<Heap> heaps)
     {
+        this(flow, heaps, _ -> true);
+    }
+
+    /**
+     * @param heaps creates each run's heap
+     * @param turns whether a stream, known by its generator, takes the turn it is offered: the streams of a group are
+     *              offered one each, in order, again and again
+     */
+    SerialLoop(CompiledFlow flow, Supplier<Heap> heaps, Predicate<NodeId> turns)
+    {
         this.heaps = heaps;
+        this.turns = turns;
 
         List<NodeId> order = new ArrayList<>();
         Map<NodeId, Integer> levels = new HashMap<>();
@@ -76,6 +100,10 @@ public final class SerialLoop
         this.streams = new int[size];
         this.waiters = new int[size][];
         this.accumulators = new int[size];
+        this.groups = new int[size][];
+        this.served = new int[size][];
+        this.stops = new int[size];
+        this.latest = new boolean[size];
 
         Map<NodeId, List<Integer>> waiting = new HashMap<>();
         flow.requirements().forEach((step, requirements) -> {
@@ -96,6 +124,11 @@ public final class SerialLoop
                 .mapToInt(Integer::intValue)
                 .toArray()
             ;
+            this.stops[i] = Optional.ofNullable(flow.stops().get(id)).map(index::get).orElse(-1);
+            this.served[i] = indices(flow.serves().getOrDefault(id, List.of()), index);
+            this.groups[i] = new int[] { i };
+            if (step instanceof Step.CombineLatest(_, _, _, var read))
+                this.latest[index.get(read)] = true;
             if (step instanceof Step.Accumulate(_, _, var stream))
             {
                 this.streams[i] = index.get(flow.generatorOf(stream).orElseThrow());
@@ -104,6 +137,14 @@ public final class SerialLoop
             deepest = Math.max(deepest, this.levels[i] + (step instanceof Step.Generate ? 1 : 0));
         }
         this.depth = deepest + 1;
+        for (Unit unit : flow.order())
+        {
+            if (unit instanceof Unit.Group(var segments))
+            {
+                var generators = segments.stream().map(Unit.Segment::generator).toList();
+                this.groups[index.get(generators.getFirst())] = indices(generators, index);
+            }
+        }
     }
 
     /**
@@ -116,13 +157,14 @@ public final class SerialLoop
         try (var heap = this.heaps.get()) {
             this.runUnits(0, this.steps.length, Scope.ROOT, new Run(input, output, heap, this.steps.length, this.depth));
 
-            if (!heap.holdsRootValuesOnly())
+            if (heap.holdsItemValues())
                 throw new IllegalStateException("Internal error: the run ended with values of stream items left");
         }
     }
 
     /**
-     * Runs the steps of one scope, in order: the root scope, or one item. A segment runs its whole stream in place.
+     * Runs the steps of one scope, in order: the root scope, or one item. A segment runs its whole stream in place, and
+     * a group all of its streams.
      *
      * @param from the first index of the scope's units
      * @param to the index after its last one
@@ -131,11 +173,12 @@ public final class SerialLoop
     {
         for (int i = from; i < to; i++)
         {
-            if (this.steps[i] instanceof Step.Generate generate)
+            if (this.steps[i] instanceof Step.Generate)
             {
-                this.runSegment(i, generate, scope, run);
-                /* The segment's steps, which ran once per item */
-                i += this.segmentSizes[i];
+                int[] group = this.groups[i];
+                this.runGroup(group, scope, run);
+                /* The streams' steps, which ran once per item: the segments of a group follow each other */
+                i = group[group.length - 1] + this.segmentSizes[group[group.length - 1]];
             }
             else
                 this.runStep(i, scope, from, to, run);
@@ -157,6 +200,8 @@ public final class SerialLoop
         else {
             for (NodeId required : this.inputs[index])
                 inputs.add(run.heap.consume(required, scope));
+            if (step instanceof Step.CombineLatest(_, _, _, var read))
+                inputs.add(run.heap.latest(read));
         }
 
         var slot = new Slot(this.ids[index], scope);
@@ -164,54 +209,89 @@ public final class SerialLoop
     }
 
     /**
-     * A segment whose generator is blocked doesn't start, and its generator isn't created. Its accumulators then receive
-     * no items.
+     * Runs a stream to its end, or several related ones in turns until each has ended. A stream whose generator is
+     * blocked doesn't start, and its generator isn't created. Its accumulators then receive no items.
      *
-     * @param parent the scope the stream runs within
+     * @param group the streams' generators
+     * @param parent the scope the streams run within
      */
-    private void runSegment(int index, Step.Generate step, Scope parent, Run run) throws StepFailure
+    private void runGroup(int[] group, Scope parent, Run run) throws StepFailure
     {
-        if (this.isBlocked(index, run))
+        for (int generator : group)
         {
-            run.items[index] = 0;
-            return;
+            run.items[generator] = 0;
+            run.ended[generator] = this.isBlocked(generator, run);
         }
 
-        NodeId generatorId = this.ids[index];
-        List<Object> generatorInputs = new ArrayList<>(this.inputs[index].length);
-        for (NodeId required : this.inputs[index])
-            generatorInputs.add(run.heap.consume(required, parent));
-
-        Optional<Generator<?>> generator = Optional.empty();
-        long items = 0;
-        boolean hasNext = true;
-        while (hasNext)
+        boolean open = true;
+        while (open)
         {
-            var scope = new Scope.Item(parent, generatorId, items);
-            var slot = new Slot(generatorId, scope);
-            var outcome = StepExecution.execute(step, slot, generator.isEmpty() ? generatorInputs : List.of(), run.input, generator);
+            open = false;
+            for (int generator : group)
+            {
+                if (this.isOver(generator, run))
+                    continue;
+                open = true;
+                if (this.turns.test(this.ids[generator]))
+                    this.activate(generator, parent, run);
+            }
+        }
 
-            switch (outcome) {
-                case Outcome.Failed(_, var error) -> throw new StepFailure(slot, error);
-                /* The supplier itself interrupted: the stream doesn't start */
-                case Outcome.Interrupted _ -> hasNext = false;
-                case Outcome.Completed _ -> throw new IllegalStateException("A generator step completed without generating: " + generatorId);
-                case Outcome.Generated(_, var created, var next) -> {
-                    generator = Optional.of(created);
-                    switch (next) {
-                        case Next.Item<?>(var value) -> {
-                            run.heap.push(slot, value, this.consumers[index]);
-                            this.runItem(index, scope, run);
-                            items++;
-                        }
-                        /* The next activation tries the same item again */
-                        case Next.Skip<?> _ -> {}
-                        case Next.End<?> _ -> hasNext = false;
+        for (int generator : group)
+            run.generators[generator] = null;
+    }
+
+    /**
+     * @return whether a stream won't generate again: it ended, or it only serves streams that are over
+     */
+    private boolean isOver(int generator, Run run)
+    {
+        if (run.ended[generator])
+            return true;
+        for (int other : this.served[generator])
+        {
+            if (!this.isOver(other, run))
+                return false;
+        }
+        return this.served[generator].length > 0;
+    }
+
+    /**
+     * Calls a stream's generator once, and runs the item it generated, if any.
+     */
+    private void activate(int index, Scope parent, Run run) throws StepFailure
+    {
+        NodeId generatorId = this.ids[index];
+        Optional<Generator<?>> generator = Optional.ofNullable(run.generators[index]);
+        List<Object> inputs = List.of();
+        if (generator.isEmpty())
+        {
+            inputs = new ArrayList<>(this.inputs[index].length);
+            for (NodeId required : this.inputs[index])
+                inputs.add(run.heap.consume(required, parent));
+        }
+
+        var scope = new Scope.Item(parent, generatorId, run.items[index]);
+        var slot = new Slot(generatorId, scope);
+        switch (StepExecution.execute(this.steps[index], slot, inputs, run.input, generator)) {
+            case Outcome.Failed(_, var error) -> throw new StepFailure(slot, error);
+            /* The supplier itself interrupted: the stream doesn't start */
+            case Outcome.Interrupted _ -> run.ended[index] = true;
+            case Outcome.Completed _ -> throw new IllegalStateException("A generator step completed without generating: " + generatorId);
+            case Outcome.Generated(_, var created, var next) -> {
+                run.generators[index] = created;
+                switch (next) {
+                    case Next.Item<?>(var value) -> {
+                        run.items[index]++;
+                        this.keep(index, slot, value, run);
+                        this.runItem(index, scope, run);
                     }
+                    /* The next activation tries the same item again */
+                    case Next.Skip<?> _ -> {}
+                    case Next.End<?> _ -> run.ended[index] = true;
                 }
             }
         }
-        run.items[index] = items;
     }
 
     /**
@@ -245,12 +325,22 @@ public final class SerialLoop
             case Outcome.Completed(var slot, var value) -> {
                 if (this.steps[index] instanceof Step.Collect(_, var identifier, _))
                     run.output.set(identifier, value);
-                run.heap.push(slot, value, this.consumers[index]);
+                this.keep(index, slot, value, run);
+                if (this.stops[index] >= 0)
+                    run.ended[this.stops[index]] = true;
             }
             case Outcome.Interrupted _ -> this.block(index, run.blocked[this.levels[index]], from, to);
             case Outcome.Failed(var slot, var error) -> throw new StepFailure(slot, error);
             case Outcome.Generated(var slot, _, _) -> throw new IllegalStateException("Only a generator step generates: " + slot.step());
         }
+    }
+
+    private void keep(int index, Slot slot, Object value, Run run)
+    {
+        if (this.latest[index])
+            run.heap.pushLatest(slot, value, this.consumers[index]);
+        else
+            run.heap.push(slot, value, this.consumers[index]);
     }
 
     private void block(int interrupted, boolean[] blocked, int from, int to)
@@ -282,10 +372,18 @@ public final class SerialLoop
         return false;
     }
 
+    private static int[] indices(List<NodeId> steps, Map<NodeId, Integer> index)
+    {
+        return steps.stream()
+            .mapToInt(index::get)
+            .toArray()
+        ;
+    }
+
     /**
      * Lays the order's units out as one sequence, each segment's generator right before its items' units.
      */
-    private static void flatten(List<Unit> units, int level, List<NodeId> order, Map<NodeId, Integer> levels, Map<NodeId, Integer> sizes)
+    private static void flatten(List<? extends Unit> units, int level, List<NodeId> order, Map<NodeId, Integer> levels, Map<NodeId, Integer> sizes)
     {
         for (Unit unit : units)
         {
@@ -301,6 +399,7 @@ public final class SerialLoop
                     flatten(inner, level + 1, order, levels, sizes);
                     sizes.put(generator, order.size() - start);
                 }
+                case Unit.Group(var segments) -> flatten(segments, level, order, levels, sizes);
             }
         }
     }
@@ -315,8 +414,10 @@ public final class SerialLoop
         final Heap heap;
         /* By level, what interruptions blocked: in the root scope, then in the current item of each level, cleared after that item */
         final boolean[][] blocked;
-        /* For each generator, how many items its latest stream generated */
+        /* For each generator, how many items its latest stream generated, whether it won't generate more, and its instance */
         final long[] items;
+        final boolean[] ended;
+        final Generator<?>[] generators;
 
         Run(Input input, WriteableOutput output, Heap heap, int steps, int depth)
         {
@@ -325,6 +426,8 @@ public final class SerialLoop
             this.heap = heap;
             this.blocked = new boolean[depth][steps];
             this.items = new long[steps];
+            this.ended = new boolean[steps];
+            this.generators = new Generator<?>[steps];
         }
     }
 }

@@ -8,11 +8,17 @@ import com.noleme.flow.actor.accumulator.Accumulator;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.Transformer;
+import com.noleme.flow.annotation.Experimental;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.node.SimpleNode;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Starts a stream: its supplier runs once per value of the node upstream, and the generator it creates yields this
@@ -25,6 +31,7 @@ import java.util.function.Function;
 public final class StreamGenerator<I, O> extends SimpleNode<Function<I, Generator<O>>> implements FlowIn<I>, FlowOut<O>
 {
     private int maxParallelism = 1;
+    private final List<Node> signals = new ArrayList<>();
 
     /**
      * @param generatorSupplier
@@ -116,6 +123,37 @@ public final class StreamGenerator<I, O> extends SimpleNode<Function<I, Generato
 
         this.maxParallelism = factor;
         return this;
+    }
+
+    /**
+     * Ends this stream once {@code signal} produces a value that matches: the generator isn't called again, the items
+     * already generated finish, and the accumulators run on those. If the generator is being called as the signal comes,
+     * that call finishes too, along with the item it may return. Called several times, the first match ends it.
+     * <p>
+     * A stream that only serves others, as a signal or as a {@code Latest}, ends with the last stream it serves. Both
+     * streams must be started once per run: otherwise the compilation fails with a {@code CompilationException}.
+     *
+     * @param signal a node of another stream, or of this one
+     * @return this node
+     */
+    @Experimental
+    public <S> StreamGenerator<I, O> until(FlowOut<S> signal, Predicate<S> predicate)
+    {
+        Objects.requireNonNull(signal, "signal cannot be null");
+        Objects.requireNonNull(predicate, "predicate cannot be null");
+
+        var match = signal.interruptIf(predicate.negate());
+        this.signals.add(match);
+        this.relate(match);
+        return this;
+    }
+
+    /**
+     * @return the nodes that end this stream as soon as one of them completes, read-only
+     */
+    public List<Node> getSignals()
+    {
+        return Collections.unmodifiableList(this.signals);
     }
 
     /**

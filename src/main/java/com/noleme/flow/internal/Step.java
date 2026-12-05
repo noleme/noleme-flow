@@ -28,6 +28,7 @@ public sealed interface Step
             case ReadInput _, Extract _ -> List.of();
             case Transform(_, _, var input) -> List.of(input);
             case Combine(_, _, var left, var right) -> List.of(left, right);
+            case CombineLatest(_, _, var input, _) -> List.of(input);
             case Load(_, _, var input) -> List.of(input);
             case Collect(_, _, var input) -> List.of(input);
             case Generate(_, _, var input, _) -> input.map(List::of).orElse(List.of());
@@ -48,6 +49,17 @@ public sealed interface Step
     record Transform(NodeId id, Transformer<Object, Object> actor, NodeId input) implements Step {}
 
     record Combine(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId left, NodeId right) implements Step {}
+
+    /**
+     * Combines its input with the latest value of a step of another stream, if there is one. It doesn't wait for that
+     * step, which is no input of its own.
+     *
+     * @param id the step's id
+     * @param actor receives the input's value, then an {@code Optional} of the latest one
+     * @param input the step whose value it consumes
+     * @param latest the step whose latest value it reads
+     */
+    record CombineLatest(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId input, NodeId latest) implements Step {}
 
     record Load(NodeId id, Loader<Object> actor, NodeId input) implements Step {}
 

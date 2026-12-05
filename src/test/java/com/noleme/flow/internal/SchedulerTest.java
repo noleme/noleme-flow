@@ -1,8 +1,12 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
+import com.noleme.flow.FlowOut;
+import com.noleme.flow.Latest;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.node.Node;
+import com.noleme.flow.stream.StreamGenerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -382,6 +386,8 @@ class SchedulerTest
             Map.of(),
             Map.of(),
             Map.of(),
+            Map.of(),
+            Map.of(),
             Map.of()
         );
         var scheduler = new Scheduler(flow, OptionalInt.empty());
@@ -392,6 +398,104 @@ class SchedulerTest
         Assertions.assertEquals(Scheduler.Status.STALLED, scheduler.status());
         var report = scheduler.stall().orElseThrow();
         Assertions.assertTrue(report.contains("waits for 1 of [SameScope[step=ghost#ghost"), report);
+    }
+
+    /* A ready activation never runs once its stream is stopped, and the control stream, which only served it, closes with it */
+    @Test
+    void testASignalWithdrawsAReadyActivation() throws Exception
+    {
+        var script = signalled(Flow.stream(() -> Next::<Integer>end));
+
+        Assertions.assertEquals(Set.of(script.activation("gen", 0), script.activation("control", 0)), script.poll());
+        script.activated(script.activation("control", 0), Event.Yield.ITEM);
+        script.activated(script.activation("gen", 0), Event.Yield.ITEM);
+        Assertions.assertEquals(List.of(script.member("halt", "control", 0), script.member("pipe", 0)), slots(script.scheduler.poll(2)));
+
+        Assertions.assertEquals(List.of(script.itemClosed("control", 0)), script.complete(script.member("halt", "control", 0)));
+        Assertions.assertEquals(
+            List.of(script.itemClosed("gen", 0), script.streamClosed("gen"), script.streamClosed("control")),
+            script.complete(script.member("pipe", 0))
+        );
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 1)), script.scheduler.poll(Integer.MAX_VALUE));
+        script.complete(script.root("acc"));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* The generator was already called: the item it yields runs, and is the last one */
+    @Test
+    void testAnActivationInFlightOutlivesTheSignal() throws Exception
+    {
+        var script = signalled(Flow.stream(() -> Next::<Integer>end));
+        script.poll();
+        script.activated(script.activation("control", 0), Event.Yield.ITEM);
+        script.activated(script.activation("gen", 0), Event.Yield.ITEM);
+        script.poll();
+
+        script.complete(script.member("halt", "control", 0));
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.complete(script.member("pipe", 0)));
+        Assertions.assertEquals(Set.of(script.activation("control", 1)), script.poll());
+        script.activated(script.activation("gen", 1), Event.Yield.ITEM);
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 1), script.streamClosed("gen")), script.complete(script.poll(script.member("pipe", 1))));
+
+        /* The control stream's own activation is in flight too: it goes on, and so does its item */
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 2)), script.scheduler.poll(Integer.MAX_VALUE));
+        script.complete(script.root("acc"));
+        script.activated(script.activation("control", 1), Event.Yield.ITEM);
+        Assertions.assertEquals(
+            List.of(script.itemClosed("control", 1), script.streamClosed("control")),
+            script.interrupt(script.poll(script.member("halt", "control", 1)))
+        );
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* A stream still waiting for its input never starts, and its accumulator receives nothing */
+    @Test
+    void testASignalBeforeTheStreamStarts() throws Exception
+    {
+        var script = signalled(Flow.from(() -> 1).name("source").stream(_ -> Next::<Integer>end));
+        Assertions.assertEquals(Set.of(script.root("source"), script.activation("control", 0)), script.poll());
+        script.activated(script.activation("control", 0), Event.Yield.ITEM);
+
+        Assertions.assertEquals(
+            List.of(script.itemClosed("control", 0), script.streamClosed("gen"), script.streamClosed("control")),
+            script.complete(script.poll(script.member("halt", "control", 0)))
+        );
+        script.complete(script.root("source"));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 0)), script.scheduler.poll(Integer.MAX_VALUE));
+        script.complete(script.root("acc"));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
+    /* The open items of a stream that generates nothing more may still read the other one's latest value */
+    @Test
+    void testASideOnlyStreamGoesOnUntilTheStreamItServesCloses() throws Exception
+    {
+        var status = Flow.stream(() -> Next::<Integer>end).name("status");
+        var acc = Flow.stream(() -> Next::<Integer>end).setMaxParallelism(2).name("gen")
+            .join(Latest.of(status), (i, _) -> i).name("join")
+            .accumulate(List::copyOf).name("acc")
+        ;
+        var script = new Script(OptionalInt.empty(), acc);
+        script.poll();
+        script.activated(script.activation("gen", 0), Event.Yield.ITEM);
+        Assertions.assertEquals(Set.of(script.member("join", 0), script.activation("gen", 1)), script.poll());
+        script.activated(script.activation("gen", 1), Event.Yield.END);
+
+        Assertions.assertEquals(List.of(script.itemClosed("status", 0)), script.activated(script.activation("status", 0), Event.Yield.ITEM));
+        Assertions.assertEquals(Set.of(script.activation("status", 1)), script.poll());
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 0), script.streamClosed("gen")), script.complete(script.member("join", 0)));
+        Assertions.assertEquals(List.of(script.streamClosed("status")), script.activated(script.activation("status", 1), Event.Yield.SKIP));
+    }
+
+    /**
+     * A stream named "gen", two items at a time, that a step named "halt" of the stream named "control" ends.
+     */
+    private static Script signalled(StreamGenerator<?, Integer> gen) throws Exception
+    {
+        var control = Flow.stream(() -> Next::<Integer>end).name("control");
+        var acc = gen.setMaxParallelism(2).until(control, _ -> true).name("gen").pipe(i -> i).name("pipe").accumulate(List::copyOf).name("acc");
+        ((FlowOut<?>) gen.getSignals().getFirst()).name("halt");
+        return new Script(OptionalInt.empty(), acc);
     }
 
     private static Script joinedToFactor() throws Exception

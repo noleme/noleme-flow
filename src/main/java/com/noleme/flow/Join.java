@@ -23,6 +23,7 @@ import java.util.function.Function;
 public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
 {
     private final BiTransformer<I1, I2, O> actor;
+    private final boolean latest;
 
     /**
      *
@@ -34,6 +35,17 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
     {
         super(input1, input2);
         this.actor = actor;
+        this.latest = false;
+    }
+
+    /**
+     * Joins with the latest value of another stream: {@code I2} is then an {@code Optional} of that stream's values.
+     */
+    Join(FlowOut<I1> input, Latest<?> latest, BiTransformer<I1, I2, O> actor)
+    {
+        super(input, latest);
+        this.actor = actor;
+        this.latest = true;
     }
 
     /**
@@ -43,6 +55,14 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
     public BiTransformer<I1, I2, O> getActor()
     {
         return this.actor;
+    }
+
+    /**
+     * @return whether the second input is the latest value of another stream, which the join doesn't wait for
+     */
+    public boolean joinsLatest()
+    {
+        return this.latest;
     }
 
     @Override

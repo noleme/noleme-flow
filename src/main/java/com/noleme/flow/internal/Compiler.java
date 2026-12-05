@@ -24,6 +24,7 @@ import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Compiles a definition graph into a {@link CompiledFlow}.
@@ -39,7 +40,8 @@ public final class Compiler
      * @throws CompilationException if the graph has a requirement cycle, or uses a node where its operation means
      *                              nothing: accumulating a node outside of any stream, collecting one inside a stream,
      *                              joining or waiting for a node that runs neither in the same item, nor in an item that
-     *                              contains it, nor once per run
+     *                              contains it, nor once per run, or relating what aren't two streams started once per
+     *                              run through {@code until(…)} or {@code Latest}
      */
     public static CompiledFlow compile(Collection<? extends Node> nodes)
     {
@@ -91,8 +93,17 @@ public final class Compiler
             );
         }
 
-        var units = level(List.of(), steps.keySet(), steps, requirements, scopes, rank);
-        return new CompiledFlow(steps, units, classified, dependents, generators, enclosing, consumers);
+        Map<NodeId, NodeId> stops = new HashMap<>();
+        for (Node node : discovered)
+        {
+            if (node instanceof StreamGenerator<?, ?> generator)
+                generator.getSignals().forEach(signal -> stops.put(ids.get(signal), ids.get(generator)));
+        }
+        List<Relation> relations = relations(order, steps, stops, scopes, describe);
+        Map<NodeId, List<NodeId>> serves = sideOnly(relations, order, steps, dependents, stops, scopes, describe);
+
+        var units = level(List.of(), steps.keySet(), steps, requirements, scopes, grouped(relations, rank), rank);
+        return new CompiledFlow(steps, units, classified, dependents, generators, enclosing, consumers, stops, serves);
     }
 
     /**
@@ -114,6 +125,7 @@ public final class Compiler
             queue.addAll(node.getRequirements());
             queue.addAll(node.getRequiredBy());
             queue.addAll(node.getDownstream());
+            queue.addAll(node.getRelated());
         }
 
         return discovered;
@@ -126,6 +138,7 @@ public final class Compiler
             case Source<?> source when source.getActor() instanceof InputExtractor<?> input -> new Step.ReadInput(id, input.getKey());
             case Source<?> source -> new Step.Extract(id, source.getActor());
             case Pipe<?, ?> pipe -> new Step.Transform(id, erase(pipe.getActor()), ids.apply(pipe.getSimpleUpstream()));
+            case Join<?, ?, ?> join when join.joinsLatest() -> new Step.CombineLatest(id, erase(join.getActor()), ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
             case Join<?, ?, ?> join -> new Step.Combine(id, erase(join.getActor()), ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
             case Sink<?> sink -> new Step.Load(id, erase(sink.getActor()), ids.apply(sink.getSimpleUpstream()));
             case StreamGenerator<?, ?> generator -> generate(id, erase(generator), ids);
@@ -180,6 +193,7 @@ public final class Compiler
         return switch (step) {
             case Step.ReadInput _, Step.Extract _ -> List.of();
             case Step.Transform(_, _, var input) -> scopes.get(input);
+            case Step.CombineLatest(_, _, var input, _) -> scopes.get(input);
             case Step.Load(_, _, var input) -> scopes.get(input);
             case Step.Collect(var id, var identifier, var input) -> {
                 if (!scopes.get(input).isEmpty())
@@ -230,12 +244,132 @@ public final class Compiler
     }
 
     /**
+     * One stream makes use of another's values without waiting for them.
+     *
+     * @param source the generator of the stream whose values are used
+     * @param served the generator of the stream that reads them, or that they end
+     */
+    private record Relation(NodeId source, NodeId served) {}
+
+    /**
+     * @throws CompilationException if a relation isn't between two streams of the root scope, or reads the latest value
+     *                              of its own stream
+     */
+    private static List<Relation> relations(
+        List<NodeId> order,
+        Map<NodeId, Step> steps,
+        Map<NodeId, NodeId> stops,
+        Map<NodeId, List<NodeId>> scopes,
+        Function<NodeId, String> describe
+    )
+    {
+        List<Relation> relations = new ArrayList<>();
+        for (NodeId id : order)
+        {
+            if (steps.get(id) instanceof Step.CombineLatest(_, _, var input, var latest))
+            {
+                String relation = "Node " + describe.apply(id) + " joins " + describe.apply(input) + " with the latest value of " + describe.apply(latest);
+                var related = new Relation(rootStream(latest, relation, scopes, describe), rootStream(input, relation, scopes, describe));
+                if (related.source().equals(related.served()))
+                    throw new CompilationException(relation + ", which runs in the same stream: join it directly");
+                relations.add(related);
+            }
+            if (stops.containsKey(id))
+            {
+                /* The step that matches the signal's values is the library's: the message names the signal */
+                NodeId signal = steps.get(id).inputs().getFirst();
+                String relation = "Stream " + describe.apply(stops.get(id)) + " ends on a value of " + describe.apply(signal);
+                relations.add(new Relation(rootStream(signal, relation, scopes, describe), rootStream(stops.get(id), relation, scopes, describe)));
+            }
+        }
+        return relations;
+    }
+
+    private static NodeId rootStream(NodeId step, String relation, Map<NodeId, List<NodeId>> scopes, Function<NodeId, String> describe)
+    {
+        List<NodeId> scope = scopes.get(step);
+        if (scope.isEmpty())
+            throw new CompilationException(relation + ", but " + describe.apply(step) + " doesn't run in a stream");
+        if (scope.size() > 1)
+            throw new CompilationException(relation + ", but " + describe.apply(step) + " runs in a stream started from the items of another: only streams started once per run can be related");
+        return scope.getFirst();
+    }
+
+    /**
+     * The streams that exist only for others: each of their steps that nothing takes or waits for is read as a latest
+     * value, or ends a stream, and not only their own.
+     *
+     * @return for each one's generator, those of the streams it serves
+     * @throws CompilationException if some of them only serve each other: each would end after the other
+     */
+    private static Map<NodeId, List<NodeId>> sideOnly(
+        List<Relation> relations,
+        List<NodeId> order,
+        Map<NodeId, Step> steps,
+        Map<NodeId, List<NodeId>> dependents,
+        Map<NodeId, NodeId> stops,
+        Map<NodeId, List<NodeId>> scopes,
+        Function<NodeId, String> describe
+    )
+    {
+        Set<NodeId> read = new HashSet<>(stops.keySet());
+        Map<NodeId, List<NodeId>> serves = new HashMap<>();
+        for (NodeId id : order)
+        {
+            if (steps.get(id) instanceof Step.CombineLatest(_, _, _, var latest))
+                read.add(latest);
+        }
+        for (Relation relation : relations)
+        {
+            var others = serves.computeIfAbsent(relation.source(), _ -> new ArrayList<>());
+            if (!relation.served().equals(relation.source()) && !others.contains(relation.served()))
+                others.add(relation.served());
+        }
+        serves.values().removeIf(List::isEmpty);
+        for (NodeId id : order)
+        {
+            List<NodeId> scope = scopes.get(id);
+            if (scope.isEmpty())
+                continue;
+            boolean ends = dependents.get(id).isEmpty() && !read.contains(id);
+            boolean leaves = dependents.get(id).stream().anyMatch(dependent -> !startsWith(scopes.get(dependent), scope.subList(0, 1)));
+            if (ends || leaves)
+                serves.remove(scope.getFirst());
+        }
+
+        Set<NodeId> endless = new HashSet<>(serves.keySet());
+        while (endless.removeIf(stream -> serves.get(stream).stream().noneMatch(endless::contains))) {}
+        if (!endless.isEmpty())
+            throw new CompilationException("None of the streams " + order.stream().filter(endless::contains).map(describe).toList() + " would end: each only serves another of them, through until(…) or Latest. Give one of them a step of its own, such as a sink");
+        return serves;
+    }
+
+    /**
+     * @return for each related stream's generator, the one that stands for its group: the earliest discovered among the
+     *         streams it is related to, directly or not
+     */
+    private static Map<NodeId, NodeId> grouped(List<Relation> relations, Map<NodeId, Integer> rank)
+    {
+        Map<NodeId, NodeId> groups = new HashMap<>();
+        for (Relation relation : relations)
+        {
+            NodeId left = groups.computeIfAbsent(relation.source(), source -> source);
+            NodeId right = groups.computeIfAbsent(relation.served(), served -> served);
+            NodeId first = rank.get(left) <= rank.get(right) ? left : right;
+            groups.replaceAll((_, group) -> group.equals(left) || group.equals(right) ? first : group);
+        }
+        return groups;
+    }
+
+    /**
      * Sorts what runs in one scope: its own steps, and the segments of the streams started in it. A segment is one unit
      * whose requirements are its members' requirements in this scope, so that everything a stream needs here comes
-     * before it, and everything that needs it comes after. Within a segment, the same happens one level down.
+     * before it, and everything that needs it comes after. Within a segment, the same happens one level down. Related
+     * streams are one unit together.
      *
      * @param scope the scope, as the generators that enclose it
      * @param members the steps that run in that scope or deeper, apart from the scope's own generator
+     * @param related for each stream related to others, the generator that stands for its group
      */
     private static List<Unit> level(
         List<NodeId> scope,
@@ -243,12 +377,17 @@ public final class Compiler
         Map<NodeId, Step> steps,
         Map<NodeId, List<NodeId>> requirements,
         Map<NodeId, List<NodeId>> scopes,
+        Map<NodeId, NodeId> related,
         Map<NodeId, Integer> rank
     )
     {
+        Function<NodeId, NodeId> unitOf = step -> {
+            NodeId element = elementOf(step, scope, scopes);
+            return related.getOrDefault(element, element);
+        };
         Map<NodeId, List<NodeId>> groups = new HashMap<>();
         for (NodeId member : members)
-            groups.computeIfAbsent(elementOf(member, scope, scopes), _ -> new ArrayList<>()).add(member);
+            groups.computeIfAbsent(unitOf.apply(member), _ -> new ArrayList<>()).add(member);
 
         Map<NodeId, Set<NodeId>> unitRequirements = new HashMap<>();
         groups.forEach((element, grouped) -> {
@@ -260,7 +399,7 @@ public final class Compiler
                     /* What runs in an enclosing scope, the stream's own generator included, is done before this scope runs */
                     if (!startsWith(scopes.get(requirement), scope) || (!scope.isEmpty() && requirement.equals(scope.getLast())))
                         continue;
-                    NodeId requiredElement = elementOf(requirement, scope, scopes);
+                    NodeId requiredElement = unitOf.apply(requirement);
                     if (!requiredElement.equals(element))
                         required.add(requiredElement);
                 }
@@ -273,11 +412,21 @@ public final class Compiler
         {
             if (steps.get(element) instanceof Step.Generate)
             {
-                var inner = groups.get(element).stream()
-                    .filter(member -> !member.equals(element))
+                Map<NodeId, List<NodeId>> streams = groups.get(element).stream()
+                    .collect(Collectors.groupingBy(member -> elementOf(member, scope, scopes)))
+                ;
+                List<Unit.Segment> segments = streams.keySet().stream()
+                    .sorted(Comparator.comparing(rank::get))
+                    .map(generator -> {
+                        var inner = streams.get(generator).stream()
+                            .filter(member -> !member.equals(generator))
+                            .toList()
+                        ;
+                        return new Unit.Segment(generator, level(append(scope, generator), inner, steps, requirements, scopes, related, rank));
+                    })
                     .toList()
                 ;
-                units.add(new Unit.Segment(element, level(append(scope, element), inner, steps, requirements, scopes, rank)));
+                units.add(segments.size() == 1 ? segments.getFirst() : new Unit.Group(segments));
             }
             else
                 units.add(new Unit.Single(element));

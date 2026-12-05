@@ -117,6 +117,7 @@ class SliceCompilationTest
         return switch (unit) {
             case Unit.Single(var step) -> Stream.of(step);
             case Unit.Segment(var generator, var units) -> Stream.concat(Stream.of(generator), units.stream().flatMap(SliceCompilationTest::steps));
+            case Unit.Group(var segments) -> segments.stream().flatMap(SliceCompilationTest::steps);
         };
     }
 }

@@ -1,6 +1,7 @@
 package com.noleme.flow.node;
 
 import com.noleme.flow.Join;
+import com.noleme.flow.Latest;
 
 import java.util.List;
 
@@ -29,6 +30,19 @@ public abstract sealed class BiNode extends AbstractNode permits Join
         this.upstreamList = List.of(upstream1, upstream2);
         this.require(this.upstream1);
         this.require(this.upstream2);
+    }
+
+    /**
+     * Takes the latest value of another stream as its second input, without waiting for it.
+     */
+    protected BiNode(Node upstream, Latest<?> latest)
+    {
+        this.upstream1 = upstream;
+        this.upstream2 = latest.stream();
+        base(this.upstream1).downstream.add(this);
+        this.upstreamList = List.of(this.upstream1, this.upstream2);
+        this.require(this.upstream1);
+        this.relate(this.upstream2);
     }
 
     /**
