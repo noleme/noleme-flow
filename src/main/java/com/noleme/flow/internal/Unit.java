@@ -19,6 +19,17 @@ public sealed interface Unit
         });
     }
 
+    /**
+     * @return every step of the order, a segment's generator right before the units of its items
+     */
+    static Stream<NodeId> steps(List<Unit> units)
+    {
+        return units.stream().flatMap(unit -> switch (unit) {
+            case Single(var step) -> Stream.of(step);
+            case Segment(var generator, var inner) -> Stream.concat(Stream.of(generator), steps(inner));
+        });
+    }
+
     record Single(NodeId step) implements Unit {}
 
     /**

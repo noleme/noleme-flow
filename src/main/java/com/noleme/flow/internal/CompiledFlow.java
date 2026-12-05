@@ -1,8 +1,17 @@
 package com.noleme.flow.internal;
 
+import com.noleme.flow.state.FlowFingerprint;
+import com.noleme.flow.state.StepId;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * A flow compiled for execution, shared by every runtime.
@@ -70,5 +79,40 @@ public record CompiledFlow(
     public boolean nests()
     {
         return !this.enclosing.isEmpty();
+    }
+
+    /**
+     * @return each step's position in the order, which is the same each time the same graph is built and compiled from the same
+     *         nodes, unlike its id
+     */
+    public Map<NodeId, StepId> ranks()
+    {
+        Map<NodeId, StepId> ranks = new HashMap<>();
+        Unit.steps(this.order).forEach(step -> ranks.put(step, new StepId(ranks.size())));
+        return ranks;
+    }
+
+    /**
+     * @return a hash of what each step is, what it takes and what it waits for, by rank
+     */
+    public FlowFingerprint fingerprint()
+    {
+        var ranks = this.ranks();
+        var shape = Unit.steps(this.order)
+            .map(id -> {
+                var step = this.steps.get(id);
+                var inputs = step.inputs().stream().map(input -> ranks.get(input).rank()).toList();
+                var requirements = this.requirements.get(id).stream().map(requirement -> ranks.get(requirement.step()).rank()).sorted().toList();
+                return step.getClass().getSimpleName() + inputs + requirements;
+            })
+            .collect(Collectors.joining("\n"))
+        ;
+        try {
+            var hash = MessageDigest.getInstance("SHA-256").digest(shape.getBytes(StandardCharsets.UTF_8));
+            return new FlowFingerprint(HexFormat.of().formatHex(hash));
+        }
+        catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("every Java platform provides SHA-256", e);
+        }
     }
 }

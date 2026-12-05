@@ -1,10 +1,13 @@
 package com.noleme.flow.impl.pipeline;
 
+import com.noleme.flow.PipelineOptions;
 import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.internal.CompiledFlow;
+import com.noleme.flow.internal.Heap;
 import com.noleme.flow.internal.SerialLoop;
 import com.noleme.flow.internal.StepFailure;
+import com.noleme.flow.internal.StorageFailure;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.Output;
 import com.noleme.flow.io.output.OutputMap;
@@ -25,9 +28,9 @@ public final class PipelineRuntime implements FlowRuntime
 
     private static final Logger logger = LoggerFactory.getLogger(PipelineRuntime.class);
 
-    PipelineRuntime(CompiledFlow flow)
+    PipelineRuntime(CompiledFlow flow, PipelineOptions options)
     {
-        this.loop = new SerialLoop(flow);
+        this.loop = new SerialLoop(flow, Heap.factory(flow, options.storage()));
     }
 
     @Override
@@ -42,11 +45,23 @@ public final class PipelineRuntime implements FlowRuntime
         }
         catch (StepFailure e) {
             logger.error("Flow node {} has thrown an error: {}", e.slot().step(), e.getCause().getMessage());
-            throw new PipelineRunException(e.getMessage(), e.getCause());
+            throw failure(e);
+        }
+        catch (StorageFailure e) {
+            logger.error("Flow run has failed: {}", e.getMessage());
+            throw failure(e);
         }
         finally {
             output.setEndTime(Instant.now());
             logger.info("Ran pipeline in {}", output.elapsedTimeString());
         }
+    }
+
+    private static PipelineRunException failure(Exception e)
+    {
+        var failure = new PipelineRunException(e.getMessage(), e.getCause());
+        for (Throwable suppressed : e.getSuppressed())
+            failure.addSuppressed(suppressed);
+        return failure;
     }
 }

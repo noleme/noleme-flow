@@ -1,31 +1,89 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.state.Codec;
+import com.noleme.flow.state.Storage;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * The values steps produce during one run, and the generators of its streams. Owned by a single thread: the runtime's
  * loop.
+ * <p>
+ * It decides how long each value is held, and for whom. The values themselves are in memory, apart from those that go
+ * to the run's store, if it has one. A null value always stays in memory.
  */
-public final class Heap
+public final class Heap implements AutoCloseable
 {
     private final Map<Slot, Entry> values = new HashMap<>();
     private final Map<Slot, Generator<?>> generators = new HashMap<>();
+    private final Optional<EncodedValues> encoded;
 
-    private record Entry(Object value, int remaining) {}
+    private sealed interface Entry
+    {
+        /**
+         * @return how many consumers are still to come
+         */
+        int remaining();
+
+        record Live(Object value, int remaining) implements Entry {}
+
+        /* The value is in the run's store */
+        record Stored(Codec<Object> codec, int remaining) implements Entry {}
+    }
+
+    /**
+     * A heap that holds every value in memory.
+     */
+    public Heap()
+    {
+        this(Optional.empty());
+    }
+
+    Heap(Optional<EncodedValues> encoded)
+    {
+        this.encoded = encoded;
+    }
+
+    /**
+     * @return what creates the heap of each run of the flow, with a store of its own if the runtime has a storage
+     */
+    public static Supplier<Heap> factory(CompiledFlow flow, Optional<Storage> storage)
+    {
+        if (storage.isEmpty())
+            return Heap::new;
+
+        var ranks = flow.ranks();
+        var fingerprint = flow.fingerprint();
+        return () -> {
+            try {
+                var store = Objects.requireNonNull(storage.get().store().apply(fingerprint), "the options provided no store");
+                return new Heap(Optional.of(new EncodedValues(store, storage.get().codecs(), ranks)));
+            }
+            catch (RuntimeException e) {
+                throw StorageFailure.of("Creating the run's store", e);
+            }
+        };
+    }
 
     /**
      * Keeps a step's value for its consumers. A value nobody consumes isn't kept.
+     *
+     * @throws StorageFailure if the value goes to the store, and storing it fails
      */
     public void push(Slot slot, Object value, int consumers)
     {
-        if (consumers > 0)
-            this.values.put(slot, new Entry(value, consumers));
+        if (consumers <= 0)
+            return;
+
+        Optional<Codec<Object>> codec = value != null && this.encoded.isPresent() ? this.encoded.get().put(slot, value) : Optional.empty();
+        this.values.put(slot, codec.isPresent() ? new Entry.Stored(codec.get(), consumers) : new Entry.Live(value, consumers));
     }
 
     /**
@@ -35,6 +93,7 @@ public final class Heap
      *
      * @throws IllegalStateException if no enclosing scope holds a value for the step, which means the runtime ran a step
      *                               before its input was available
+     * @throws StorageFailure if the value is in the store, and reading it back fails
      */
     public Object consume(NodeId step, Scope scope)
     {
@@ -44,14 +103,10 @@ public final class Heap
             var entry = this.values.get(slot);
             if (entry != null)
             {
+                Object value = this.read(slot, entry);
                 if (current.equals(scope))
-                {
-                    if (entry.remaining() <= 1)
-                        this.values.remove(slot);
-                    else
-                        this.values.put(slot, new Entry(entry.value(), entry.remaining() - 1));
-                }
-                return entry.value();
+                    this.keep(slot, entry, entry.remaining() - 1);
+                return value;
             }
             if (current instanceof Scope.Root)
                 throw new IllegalStateException("No value is available for " + step + " in scope " + scope);
@@ -62,6 +117,8 @@ public final class Heap
      * Provides, to one consumer such as an accumulator, every value a step produced across the first {@code items} items
      * of a stream, in generation order. Each value counts that consumption, and goes away after its last consumer. Items
      * whose branch was interrupted have no value, and are left out.
+     *
+     * @throws StorageFailure if some values are in the store, and reading one back fails
      */
     public List<Object> consumeAll(NodeId step, NodeId generator, Scope parent, long items)
     {
@@ -73,11 +130,8 @@ public final class Heap
             if (entry == null)
                 continue;
 
-            all.add(entry.value());
-            if (entry.remaining() <= 1)
-                this.values.remove(slot);
-            else
-                this.values.put(slot, new Entry(entry.value(), entry.remaining() - 1));
+            all.add(this.read(slot, entry));
+            this.keep(slot, entry, entry.remaining() - 1);
         }
         return all;
     }
@@ -85,17 +139,14 @@ public final class Heap
     /**
      * Keeps a value only for the consumers still to come, such as the accumulators that read a closed item: the
      * others won't run. A value that is already gone stays gone.
+     *
+     * @throws StorageFailure if the value is in the store, and removing it fails
      */
     public void retain(Slot slot, int consumers)
     {
         var entry = this.values.get(slot);
-        if (entry == null)
-            return;
-
-        if (consumers > 0)
-            this.values.put(slot, new Entry(entry.value(), consumers));
-        else
-            this.values.remove(slot);
+        if (entry != null)
+            this.keep(slot, entry, consumers);
     }
 
     /**
@@ -133,5 +184,43 @@ public final class Heap
     public boolean holdsRootValuesOnly()
     {
         return this.values.keySet().stream().allMatch(slot -> slot.scope() instanceof Scope.Root);
+    }
+
+    /**
+     * Closes the run's store, if it has one.
+     *
+     * @throws StorageFailure if closing it fails
+     */
+    @Override
+    public void close()
+    {
+        this.encoded.ifPresent(EncodedValues::close);
+    }
+
+    private Object read(Slot slot, Entry entry)
+    {
+        return switch (entry) {
+            case Entry.Live(var value, _) -> value;
+            case Entry.Stored(var codec, _) -> this.encoded.orElseThrow().get(slot, codec);
+        };
+    }
+
+    /**
+     * Holds a value for that many more consumers, and lets it go when there is none.
+     */
+    private void keep(Slot slot, Entry entry, int consumers)
+    {
+        if (consumers > 0)
+        {
+            this.values.put(slot, switch (entry) {
+                case Entry.Live(var value, _) -> new Entry.Live(value, consumers);
+                case Entry.Stored(var codec, _) -> new Entry.Stored(codec, consumers);
+            });
+            return;
+        }
+
+        this.values.remove(slot);
+        if (entry instanceof Entry.Stored)
+            this.encoded.orElseThrow().remove(slot);
     }
 }

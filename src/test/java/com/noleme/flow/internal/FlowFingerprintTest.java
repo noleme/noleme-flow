@@ -1,0 +1,109 @@
+package com.noleme.flow.internal;
+
+import com.noleme.flow.Flow;
+import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.node.Node;
+import com.noleme.flow.state.StepId;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+
+/**
+ * Ranks and fingerprints mean the same thing in every build of a flow, unlike the ids they stand for.
+ */
+class FlowFingerprintTest
+{
+    @Test
+    void testTwoBuildsOfTheSameGraphMatch()
+    {
+        var first = compile(branches());
+        var second = compile(branches());
+
+        Assertions.assertNotEquals(first.steps().keySet(), second.steps().keySet());
+        Assertions.assertEquals(names(first), names(second));
+        Assertions.assertEquals(first.fingerprint(), second.fingerprint());
+    }
+
+    /* Each step has a rank, from 0, and no two share one */
+    @Test
+    void testRanksCoverEveryStep()
+    {
+        var flow = compile(branches());
+
+        Assertions.assertEquals(flow.steps().keySet(), flow.ranks().keySet());
+        Assertions.assertEquals(
+            List.copyOf(flow.steps().keySet()).size(),
+            flow.ranks().values().stream().map(StepId::rank).filter(rank -> rank >= 0 && rank < flow.steps().size()).distinct().count()
+        );
+    }
+
+    @Test
+    void testActorsAndNamesAreNotPartOfTheShape()
+    {
+        Assertions.assertEquals(
+            fingerprint(() -> Flow.from(() -> 1).pipe(i -> i + 1)),
+            fingerprint(() -> Flow.from(() -> "a").pipe(s -> s + "b").name("b"))
+        );
+    }
+
+    @Test
+    void testEachDifferenceOfShapeChangesTheFingerprint()
+    {
+        List<Supplier<Node>> shapes = List.of(
+            () -> Flow.from(() -> 1).pipe(i -> i),
+            /* Another kind of step */
+            () -> Flow.from(() -> 1).sink(_ -> {}),
+            /* Another input: a chain, or two branches */
+            () -> Flow.from(() -> 1).pipe(i -> i).pipe(i -> i),
+            () -> {
+                var source = Flow.from(() -> 1);
+                source.pipe(i -> i);
+                return source.pipe(i -> i);
+            },
+            /* A join, and the same one with its inputs swapped */
+            () -> {
+                var source = Flow.from(() -> 1);
+                return source.join(source.pipe(i -> i), Integer::sum);
+            },
+            () -> {
+                var source = Flow.from(() -> 1);
+                return source.pipe(i -> i).join(source, Integer::sum);
+            }
+        );
+
+        var fingerprints = shapes.stream().map(FlowFingerprintTest::fingerprint).toList();
+
+        Assertions.assertEquals(shapes.size(), fingerprints.stream().distinct().count(), fingerprints::toString);
+    }
+
+    /* A stream joined with a single value, two accumulators, and a step that waits for one of them */
+    private static Node branches()
+    {
+        var offset = Flow.from(() -> 1).name("offset");
+        var items = Flow.stream(() -> Next::<Integer>end).name("items").join(offset, Integer::sum).name("shifted");
+        var count = items.accumulate(all -> all.size()).name("count");
+        items.pipe(i -> i * 2).name("doubled").accumulate(all -> all.size()).name("sizes");
+        return offset.pipe(i -> i).name("next").waitFor(count);
+    }
+
+    private static CompiledFlow compile(Node node)
+    {
+        return Compiler.compile(List.of(node));
+    }
+
+    private static Object fingerprint(Supplier<Node> graph)
+    {
+        return compile(graph.get()).fingerprint();
+    }
+
+    private static Map<Integer, String> names(CompiledFlow flow)
+    {
+        return flow.ranks().entrySet().stream()
+            .collect(Collectors.toMap(e -> e.getValue().rank(), e -> e.getKey().name().orElse("")))
+        ;
+    }
+}

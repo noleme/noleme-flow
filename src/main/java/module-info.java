@@ -19,6 +19,8 @@ module com.noleme.flow
     exports com.noleme.flow.io.output;
     exports com.noleme.flow.node;
     exports com.noleme.flow.slice;
+    exports com.noleme.flow.state;
+    exports com.noleme.flow.state.store;
     exports com.noleme.flow.stream;
     exports com.noleme.flow.impl.parallel;
     exports com.noleme.flow.impl.pipeline;

@@ -1,6 +1,8 @@
 package com.noleme.flow.actor.transformer;
 
 /**
+ * Turns two values into one. It must not mutate its inputs: other steps may read the same instances.
+ *
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/03
  */
