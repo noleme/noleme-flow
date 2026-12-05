@@ -1,6 +1,5 @@
 package com.noleme.flow.internal;
 
-import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.state.Codec;
 import com.noleme.flow.state.Storage;
 
@@ -13,8 +12,7 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
- * The values steps produce during one run, and the generators of its streams. Owned by a single thread: the runtime's
- * loop.
+ * The values steps produce during one run. Owned by a single thread: the runtime's loop.
  * <p>
  * It decides how long each value is held, and for whom. The values themselves are in memory, apart from those that go
  * to the run's store, if it has one. A null value always stays in memory.
@@ -22,7 +20,6 @@ import java.util.function.Supplier;
 public final class Heap implements AutoCloseable
 {
     private final Map<Slot, Entry> values = new HashMap<>();
-    private final Map<Slot, Generator<?>> generators = new HashMap<>();
     /* For each step read through Latest, the slot of its latest value, which counts as one more consumer of it */
     private final Map<NodeId, Slot> latest = new HashMap<>();
     private final Optional<EncodedValues> encoded;
@@ -176,34 +173,25 @@ public final class Heap implements AutoCloseable
      * Keeps a value only for the consumers still to come, such as the accumulators that read a closed item: the
      * others won't run. A value that is already gone stays gone, and the latest value of a step stays.
      *
+     * @return whether one of those consumers will read a value
      * @throws StorageFailure if the value is in the store, and removing it fails
      */
-    public void retain(Slot slot, int consumers)
+    public boolean retain(Slot slot, int consumers)
     {
         var entry = this.values.get(slot);
-        if (entry != null)
-            this.keep(slot, entry, this.isLatest(slot) ? consumers + 1 : consumers);
+        if (entry == null)
+            return false;
+
+        this.keep(slot, entry, this.isLatest(slot) ? consumers + 1 : consumers);
+        return consumers > 0;
     }
 
     /**
-     * @return the generator created for the stream of {@code generator} within {@code parent}, if it was created
+     * @return whether the latest value of a step is one of the item's
      */
-    public Optional<Generator<?>> generator(NodeId generator, Scope parent)
+    boolean holdsLatest(Scope.Item item)
     {
-        return Optional.ofNullable(this.generators.get(new Slot(generator, parent)));
-    }
-
-    public void keepGenerator(NodeId generator, Scope parent, Generator<?> instance)
-    {
-        this.generators.put(new Slot(generator, parent), instance);
-    }
-
-    /**
-     * Drops the generator of a stream that won't generate again, if it was created.
-     */
-    public void dropGenerator(NodeId generator, Scope parent)
-    {
-        this.generators.remove(new Slot(generator, parent));
+        return this.latest.values().stream().anyMatch(slot -> slot.scope().equals(item));
     }
 
     /**

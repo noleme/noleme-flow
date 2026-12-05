@@ -1,6 +1,8 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
+import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.OutputMap;
@@ -182,6 +184,88 @@ class ParallelLoopTest
         Assertions.assertEquals(0, actors.running.get());
     }
 
+    /* The report that brings the generator back comes after the run failed: it is closed, and its item isn't done */
+    @Test
+    void testAGeneratorCreatedAsTheRunFailsIsClosed() throws Exception
+    {
+        var actors = new Actors();
+        var generating = new CountDownLatch(1);
+        var closed = new AtomicInteger();
+        var done = new AtomicInteger();
+        var failing = Flow.from(() -> actors.run(() -> {
+            generating.await(5, TimeUnit.SECONDS);
+            throw new IllegalStateException("boom");
+        })).collect();
+        var stream = Flow.stream(() -> closeable(() -> actors.run(() -> {
+            generating.countDown();
+            try {
+                sleep();
+            }
+            catch (InterruptedException _) {
+                /* It yields an item all the same */
+            }
+            return Next.item(1).onDone(done::incrementAndGet);
+        }), closed::incrementAndGet)).accumulate(List::copyOf).collect();
+        var executor = new ManualExecutor(_ -> false);
+        var caller = new Caller(executor, failing, stream);
+
+        executor.startNext();
+        executor.startNext();
+        /* Its closing is a task as well */
+        executor.startNext();
+        Assertions.assertInstanceOf(RunException.class, caller.await());
+        Assertions.assertEquals(1, closed.get());
+        Assertions.assertEquals(0, done.get());
+    }
+
+    /* A failure interrupts the actors in flight, but not a closing, which may be committing */
+    @Test
+    void testAFailureWaitsForAClosingWithoutInterruptingIt() throws Exception
+    {
+        var closing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var closed = new AtomicInteger();
+        var stream = Flow.stream(() -> closeable(Next::<Integer>end, () -> {
+            closing.countDown();
+            release.await();
+            closed.incrementAndGet();
+        })).sink(_ -> {});
+        var failing = Flow.from(() -> {
+            closing.await(5, TimeUnit.SECONDS);
+            throw new IllegalStateException("boom");
+        }).collect();
+        var executor = new ManualExecutor(_ -> false);
+        var caller = new Caller(executor, stream, failing);
+
+        executor.startNext();
+        executor.startNext();
+        executor.startNext();
+        caller.assertRunning();
+        release.countDown();
+        var thrown = caller.await();
+
+        Assertions.assertInstanceOf(RunException.class, thrown);
+        Assertions.assertEquals(0, thrown.getSuppressed().length, "the closing was interrupted");
+        Assertions.assertEquals(1, closed.get());
+    }
+
+    /* No worker will close it, so the loop does, and the run goes on */
+    @Test
+    void testARejectedClosingRunsOnTheCallingThread() throws Exception
+    {
+        var closedBy = new LinkedBlockingQueue<Thread>();
+        var stream = Flow.stream(() -> closeable(Next::<Integer>end, () -> closedBy.add(Thread.currentThread()))).accumulate(List::copyOf).collect();
+        var executor = new ManualExecutor(submission -> submission == 1);
+        var caller = new Caller(executor, stream);
+
+        /* The generator's only activation, then, its closing being rejected, the accumulation and what collects it */
+        executor.startNext();
+        executor.startNext();
+        executor.startNext();
+        Assertions.assertNull(caller.await());
+        Assertions.assertEquals(List.of(caller.thread), List.copyOf(closedBy));
+    }
+
     /* A step waits on an input nothing produces */
     @Test
     void testStallFailsTheRun()
@@ -205,10 +289,35 @@ class ParallelLoopTest
         Assertions.assertTrue(thrown.getMessage().startsWith("run stalled"), thrown.getMessage());
     }
 
+    private static <T> Generator<T> closeable(Generator<T> generator, Closing closing)
+    {
+        return new Closeable<>(generator, closing);
+    }
+
     private static int sleep() throws InterruptedException
     {
         Thread.sleep(TimeUnit.SECONDS.toMillis(10));
         return 0;
+    }
+
+    private interface Closing
+    {
+        void run() throws Exception;
+    }
+
+    private record Closeable<T>(Generator<T> generator, Closing closing) implements Generator<T>, AutoCloseable
+    {
+        @Override
+        public Next<T> next() throws Exception
+        {
+            return this.generator.next();
+        }
+
+        @Override
+        public void close() throws Exception
+        {
+            this.closing.run();
+        }
     }
 
     /**

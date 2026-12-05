@@ -672,6 +672,9 @@ class SchedulerReplayTest
         private final String order;
         private final Scheduler scheduler;
         private final Heap heap = new Heap();
+        private final Generators generators = new Generators(this.heap);
+        /* The items whose callback ran */
+        private final Set<Scope.Item> done = new HashSet<>();
         private final OutputMap output = new OutputMap();
         private final List<Flight> inFlight = new ArrayList<>();
         private final List<String> log = new ArrayList<>();
@@ -899,7 +902,7 @@ class SchedulerReplayTest
                 Outcome outcome;
                 if (slot.scope() instanceof Scope.Item item && isActivation(slot))
                 {
-                    var generator = this.heap.generator(item.generator(), item.parent());
+                    var generator = this.generators.get(Generators.streamOf(item));
                     List<Object> inputs = generator.isPresent() ? List.of() : this.consume(step, item.parent());
                     outcome = StepExecution.execute(step, slot, inputs, Input.empty(), generator);
                 }
@@ -950,7 +953,7 @@ class SchedulerReplayTest
         /**
          * What the loop does with an outcome: record its value, then apply its event.
          */
-        private void deliver(Flight flight)
+        private void deliver(Flight flight) throws StepFailure
         {
             switch (flight.outcome().orElse(null)) {
                 case Outcome.Completed(var slot, var value) -> {
@@ -960,9 +963,12 @@ class SchedulerReplayTest
                 }
                 case Outcome.Generated(var slot, var generator, var next) -> {
                     var scope = (Scope.Item) slot.scope();
-                    this.heap.keepGenerator(scope.generator(), scope.parent(), generator);
-                    if (next instanceof Next.Item<?>(var value))
+                    this.generators.created(Generators.streamOf(scope), generator);
+                    if (next instanceof Next.Item<?>(var value, _))
+                    {
+                        this.generators.generated(scope, () -> Assertions.assertTrue(this.done.add(scope), "item " + scope + " is done twice"));
                         this.keep(slot, value);
+                    }
                 }
                 case null, default -> {}
             }
@@ -972,13 +978,53 @@ class SchedulerReplayTest
             var commands = this.scheduler.apply(flight.event());
             this.log.add("  -> " + commands);
             this.handle(commands);
+            /* Nothing else lets go of an item */
+            if (!this.failed && (!commands.isEmpty() || !this.latest.isEmpty()))
+                this.checkDone(false);
         }
 
-        private void keep(Slot slot, Object value)
+        /**
+         * Exactly the items that are done had their callback run.
+         *
+         * @param ended whether the run is done
+         */
+        private void checkDone(boolean ended)
+        {
+            this.items.forEach((stream, count) -> {
+                for (long i = 0; i < count; i++)
+                {
+                    var item = new Scope.Item(stream.parent(), stream.generator(), i);
+                    Assertions.assertEquals(this.isDone(item, ended), this.done.contains(item), "whether " + item + " is done");
+                }
+            });
+        }
+
+        private boolean isDone(Scope.Item item, boolean ended)
+        {
+            if (this.openItems.get(new Instance(item.generator(), item.parent())).contains(item.index()))
+                return false;
+            for (NodeId step : this.latest)
+            {
+                /* The latest value is the one of the highest item */
+                if (this.values.containsKey(new Slot(step, item)) && this.values.keySet().stream().noneMatch(slot -> slot.step().equals(step) && ((Scope.Item) slot.scope()).index() > item.index()))
+                    return false;
+            }
+            if (this.accumulators.keySet().stream().noneMatch(step -> this.values.containsKey(new Slot(step, item))))
+                return true;
+            return switch (item.parent()) {
+                case Scope.Root _ -> ended;
+                case Scope.Item parent -> this.isDone(parent, ended);
+            };
+        }
+
+        private void keep(Slot slot, Object value) throws StepFailure
         {
             int consumers = this.flow.flow().consumersOf(slot.step());
             if (this.latest.contains(slot.step()))
+            {
                 this.heap.pushLatest(slot, value, consumers);
+                this.generators.latestReplaced();
+            }
             else
                 this.heap.push(slot, value, consumers);
             this.values.put(slot, value);
@@ -1025,7 +1071,7 @@ class SchedulerReplayTest
          * What the loop does with the scheduler's commands: drop the values of a closed item, except those its stream's
          * accumulators read.
          */
-        private void handle(List<Command> commands)
+        private void handle(List<Command> commands) throws StepFailure
         {
             for (Command command : commands)
             {
@@ -1035,9 +1081,10 @@ class SchedulerReplayTest
                         /* An item outlives the streams it started */
                         for (NodeId generator : this.nested.get(item.generator()))
                             Assertions.assertTrue(this.closedStreams.contains(new Instance(generator, item)), "item " + item + " closed before its stream " + generator);
-                        this.retain(new Slot(item.generator(), item));
+                        boolean accumulated = this.retain(new Slot(item.generator(), item));
                         for (NodeId step : this.members.get(item.generator()))
-                            this.retain(new Slot(step, item));
+                            accumulated |= this.retain(new Slot(step, item));
+                        this.generators.itemClosed(item, accumulated);
                     }
                     case Command.StreamClosed(var generator, var parent) -> {
                         var instance = new Instance(generator, parent);
@@ -1053,9 +1100,9 @@ class SchedulerReplayTest
             }
         }
 
-        private void retain(Slot slot)
+        private boolean retain(Slot slot)
         {
-            this.heap.retain(slot, this.accumulators.getOrDefault(slot.step(), 0));
+            return this.heap.retain(slot, this.accumulators.getOrDefault(slot.step(), 0));
         }
 
         /**
@@ -1078,6 +1125,8 @@ class SchedulerReplayTest
 
             Assertions.assertEquals(Optional.empty(), this.scheduler.failure());
             Assertions.assertFalse(this.heap.holdsItemValues(), "the heap holds values of an item");
+            this.generators.runDone();
+            this.checkDone(true);
             Unit.segments(this.flow.flow().order())
                 .map(Unit.Segment::generator)
                 .filter(generator -> this.flow.flow().enclosingOf(generator).isEmpty())

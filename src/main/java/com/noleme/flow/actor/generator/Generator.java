@@ -10,6 +10,12 @@ package com.noleme.flow.actor.generator;
  * <p>
  * An exception fails the run. An interruption ({@code InterruptionException}) ends the stream after the items already
  * generated, as a supplier that interrupts yields an empty stream.
+ * <p>
+ * A generator that is also {@link AutoCloseable} is closed by the runtime, once, however its stream or the run ends:
+ * after the last {@link Next.Item#onDone(Runnable) onDone} of its items, or when the run fails or is interrupted. So it
+ * owns what it closes: its supplier creates the resource, rather than capture one that other runs would share. Closing
+ * isn't interrupted, and the run waits for it. If it fails, so does the run; if the run failed already, its exception is
+ * suppressed.
  */
 @FunctionalInterface
 public interface Generator<O>

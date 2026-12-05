@@ -148,17 +148,19 @@ public final class SerialLoop
     }
 
     /**
-     * @throws StepFailure as soon as an actor fails
+     * @throws StepFailure as soon as an actor fails, or a generator's closing or an item's callback; if closing a
+     *                     generator fails then, it is suppressed
      * @throws StorageFailure as soon as the run's store or a codec fails; if a step failed first, and closing the store
      *                        fails then, it is suppressed
      */
     public void run(Input input, WriteableOutput output) throws StepFailure
     {
-        try (var heap = this.heaps.get()) {
-            this.runUnits(0, this.steps.length, Scope.ROOT, new Run(input, output, heap, this.steps.length, this.depth));
+        try (var heap = this.heaps.get(); var generators = new Generators(heap)) {
+            this.runUnits(0, this.steps.length, Scope.ROOT, new Run(input, output, heap, generators, this.steps.length, this.depth));
 
             if (heap.holdsItemValues())
                 throw new IllegalStateException("Internal error: the run ended with values of stream items left");
+            generators.runDone();
         }
     }
 
@@ -230,15 +232,33 @@ public final class SerialLoop
             for (int generator : group)
             {
                 if (this.isOver(generator, run))
-                    continue;
-                open = true;
-                if (this.turns.test(this.ids[generator]))
-                    this.activate(generator, parent, run);
+                    this.closeStream(generator, parent, run);
+                else {
+                    open = true;
+                    if (this.turns.test(this.ids[generator]))
+                        this.activate(generator, parent, run);
+                }
             }
         }
+    }
 
-        for (int generator : group)
-            run.generators[generator] = null;
+    /**
+     * Lets go of the generator of a stream that is over, if it was created and wasn't already.
+     */
+    private void closeStream(int generator, Scope parent, Run run) throws StepFailure
+    {
+        if (run.instances[generator] instanceof AutoCloseable)
+        {
+            run.generators.streamClosed(new Slot(this.ids[generator], parent));
+            closeGenerators(run);
+        }
+        run.instances[generator] = null;
+    }
+
+    private static void closeGenerators(Run run) throws StepFailure
+    {
+        for (var closing = run.generators.nextClosing(); closing.isPresent(); closing = run.generators.nextClosing())
+            closing.get().run();
     }
 
     /**
@@ -262,7 +282,7 @@ public final class SerialLoop
     private void activate(int index, Scope parent, Run run) throws StepFailure
     {
         NodeId generatorId = this.ids[index];
-        Optional<Generator<?>> generator = Optional.ofNullable(run.generators[index]);
+        Optional<Generator<?>> generator = Optional.ofNullable(run.instances[index]);
         List<Object> inputs = List.of();
         if (generator.isEmpty())
         {
@@ -279,10 +299,16 @@ public final class SerialLoop
             case Outcome.Interrupted _ -> run.ended[index] = true;
             case Outcome.Completed _ -> throw new IllegalStateException("A generator step completed without generating: " + generatorId);
             case Outcome.Generated(_, var created, var next) -> {
-                run.generators[index] = created;
+                if (generator.isEmpty())
+                {
+                    run.instances[index] = created;
+                    if (created instanceof AutoCloseable)
+                        run.generators.created(Generators.streamOf(scope), created);
+                }
                 switch (next) {
-                    case Next.Item<?>(var value) -> {
+                    case Next.Item<?>(var value, var onDone) -> {
                         run.items[index]++;
+                        onDone.ifPresent(callback -> run.generators.generated(scope, callback));
                         this.keep(index, slot, value, run);
                         this.runItem(index, scope, run);
                     }
@@ -305,14 +331,17 @@ public final class SerialLoop
         Arrays.fill(run.blocked[this.levels[generator] + 1], from, to, false);
 
         /* Values left in the item are inputs of blocked steps: only those its accumulators read are kept */
-        run.heap.retain(new Slot(this.ids[generator], scope), this.accumulators[generator]);
+        boolean accumulated = run.heap.retain(new Slot(this.ids[generator], scope), this.accumulators[generator]);
         for (int i = from; i < to; i++)
         {
-            run.heap.retain(new Slot(this.ids[i], scope), this.accumulators[i]);
+            accumulated |= run.heap.retain(new Slot(this.ids[i], scope), this.accumulators[i]);
             /* A nested stream's values live in its own items, which retained them as they closed */
             if (this.steps[i] instanceof Step.Generate)
                 i += this.segmentSizes[i];
         }
+
+        run.generators.itemClosed(scope, accumulated);
+        closeGenerators(run);
     }
 
     /**
@@ -335,10 +364,14 @@ public final class SerialLoop
         }
     }
 
-    private void keep(int index, Slot slot, Object value, Run run)
+    private void keep(int index, Slot slot, Object value, Run run) throws StepFailure
     {
         if (this.latest[index])
+        {
             run.heap.pushLatest(slot, value, this.consumers[index]);
+            run.generators.latestReplaced();
+            closeGenerators(run);
+        }
         else
             run.heap.push(slot, value, this.consumers[index]);
     }
@@ -412,22 +445,27 @@ public final class SerialLoop
         final Input input;
         final WriteableOutput output;
         final Heap heap;
+        final Generators generators;
         /* By level, what interruptions blocked: in the root scope, then in the current item of each level, cleared after that item */
         final boolean[][] blocked;
-        /* For each generator, how many items its latest stream generated, whether it won't generate more, and its instance */
+        /*
+         * For each generator, how many items its latest stream generated, whether it won't generate more, and its instance:
+         * the run's Generators only know those to close, since most have nothing to
+         */
         final long[] items;
         final boolean[] ended;
-        final Generator<?>[] generators;
+        final Generator<?>[] instances;
 
-        Run(Input input, WriteableOutput output, Heap heap, int steps, int depth)
+        Run(Input input, WriteableOutput output, Heap heap, Generators generators, int steps, int depth)
         {
             this.input = input;
             this.output = output;
             this.heap = heap;
+            this.generators = generators;
             this.blocked = new boolean[depth][steps];
             this.items = new long[steps];
             this.ended = new boolean[steps];
-            this.generators = new Generator<?>[steps];
+            this.instances = new Generator<?>[steps];
         }
     }
 }
