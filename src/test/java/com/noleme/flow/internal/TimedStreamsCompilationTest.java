@@ -360,13 +360,12 @@ class TimedStreamsCompilationTest
         });
     }
 
-    /* Neither runtime runs these flows: they say so when the flow is created, not as it runs */
+    /* It says so when the flow is created, not as it runs */
     @Test
-    void testTheRuntimesRejectTimedStreams()
+    void testTheParallelRuntimeRejectsTimedStreams()
     {
         Node node = timed("a").sink(_ -> {});
 
-        Assertions.assertThrows(CompilationException.class, () -> Flow.createPipeline(node));
         Assertions.assertThrows(CompilationException.class, () -> Flow.createParallel(Concurrency.of(2), node));
     }
 

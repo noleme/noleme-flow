@@ -16,31 +16,24 @@ import java.util.Queue;
  * The generators of a run's streams, from their creation to their closing, and the callbacks of the items they generated
  * ({@link Next.Item#onDone()}). Owned by a single thread: the runtime's loop, which also runs the callbacks.
  * <p>
- * An item is done once it closed, {@code Latest} holds no value of it, and what accumulated it is done: the item enclosing
- * its stream, or the run at the root. A generator can be closed once its stream closed and none of its items' callbacks is
- * left to run, or as the run ends.
+ * An item is done once it closed, nothing keeps it ({@code Latest}, a window, or an item made from it that isn't done),
+ * and what accumulated it is done: the item enclosing its stream, or the run at the root. A generator can be closed once its
+ * stream closed and none of its items' callbacks is left to run, or as the run ends.
  * <p>
  * A stream is known by the slot of its generator in the scope the stream runs within.
  */
 final class Generators implements AutoCloseable
 {
-    private final Heap heap;
     private final Map<Slot, Live> live = new LinkedHashMap<>();
     /* Of the items that aren't done, apart from those accumulated */
     private final Map<Scope.Item, Callback> callbacks = new HashMap<>();
     /* By scope, the callbacks of the items accumulated in it: they run once it's done */
     private final Map<Scope, List<Callback>> accumulated = new HashMap<>();
-    /* The closed items that Latest holds a value of, and whether each was accumulated */
-    private final Map<Scope.Item, Boolean> held = new LinkedHashMap<>();
+    /* How many things keep each item from being done, for those that something does */
+    private final Map<Scope.Item, Integer> keepers = new HashMap<>();
+    /* The closed items among them, and whether each was accumulated */
+    private final Map<Scope.Item, Boolean> held = new HashMap<>();
     private final Queue<Closing> closings = new ArrayDeque<>();
-
-    /**
-     * @param heap the run's values, which tell what {@code Latest} holds
-     */
-    Generators(Heap heap)
-    {
-        this.heap = heap;
-    }
 
     /**
      * @return the generator of a stream, if it was created and the stream goes on
@@ -64,8 +57,40 @@ final class Generators implements AutoCloseable
      */
     void generated(Scope.Item item, Runnable onDone)
     {
-        this.callbacks.put(item, new Callback(item, onDone));
+        this.callbacks.put(item, new Callback(item, Optional.of(onDone), List.of()));
         Optional.ofNullable(this.live.get(streamOf(item))).ifPresent(live -> live.pending++);
+    }
+
+    /**
+     * Records an item made from others: they aren't done before it is.
+     */
+    void derived(Scope.Item item, List<Scope.Item> sources)
+    {
+        sources.forEach(this::keep);
+        this.callbacks.put(item, new Callback(item, Optional.empty(), sources));
+    }
+
+    /**
+     * Keeps an item from being done until {@link #letGo} is called as many times, even once it closed. An item that isn't let
+     * go of is never done.
+     */
+    void keep(Scope.Item item)
+    {
+        this.keepers.merge(item, 1, Integer::sum);
+    }
+
+    /**
+     * @throws StepFailure if a callback fails
+     */
+    void letGo(Scope.Item item) throws StepFailure
+    {
+        if (this.keepers.merge(item, -1, Integer::sum) > 0)
+            return;
+
+        this.keepers.remove(item);
+        var accumulated = this.held.remove(item);
+        if (accumulated != null)
+            this.release(item, accumulated);
     }
 
     /**
@@ -77,27 +102,10 @@ final class Generators implements AutoCloseable
         if (this.callbacks.isEmpty() && this.accumulated.isEmpty())
             return;
 
-        if (this.heap.holdsLatest(item))
+        if (this.keepers.containsKey(item))
             this.held.put(item, accumulated);
         else
             this.release(item, accumulated);
-    }
-
-    /**
-     * To call once a value read through {@code Latest} was replaced, which may let go of the item it came from.
-     *
-     * @throws StepFailure if a callback fails
-     */
-    void latestReplaced() throws StepFailure
-    {
-        if (this.held.isEmpty())
-            return;
-
-        for (Scope.Item item : List.copyOf(this.held.keySet()))
-        {
-            if (!this.heap.holdsLatest(item))
-                this.release(item, this.held.remove(item));
-        }
     }
 
     /**
@@ -118,7 +126,9 @@ final class Generators implements AutoCloseable
      */
     void runDone() throws StepFailure
     {
-        this.run(Optional.ofNullable(this.accumulated.remove(Scope.ROOT)).orElse(List.of()));
+        /* An item made from others that were accumulated too lets go of them */
+        for (var released = this.accumulated.remove(Scope.ROOT); released != null; released = this.accumulated.remove(Scope.ROOT))
+            this.run(released);
     }
 
     /**
@@ -189,8 +199,13 @@ final class Generators implements AutoCloseable
     {
         for (Callback callback : released)
         {
+            for (Scope.Item source : callback.sources())
+                this.letGo(source);
+            if (callback.onDone().isEmpty())
+                continue;
+
             try {
-                callback.action().run();
+                callback.onDone().get().run();
             }
             catch (RuntimeException e) {
                 throw new StepFailure(new Slot(callback.item().generator(), callback.item()), e);
@@ -254,7 +269,13 @@ final class Generators implements AutoCloseable
         }
     }
 
-    private record Callback(Scope.Item item, Runnable action) {}
+    /**
+     * What follows once an item is done.
+     *
+     * @param onDone what its generator asked for
+     * @param sources the items it was made from, which it doesn't keep any more
+     */
+    private record Callback(Scope.Item item, Optional<Runnable> onDone, List<Scope.Item> sources) {}
 
     private static final class Live
     {

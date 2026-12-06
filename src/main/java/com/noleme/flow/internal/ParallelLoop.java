@@ -116,7 +116,7 @@ public final class ParallelLoop
             this.executor = executor;
             this.heap = heap;
             this.scheduler = scheduler;
-            this.generators = new Generators(heap);
+            this.generators = new Generators();
             this.maxConcurrency = maxConcurrency;
         }
 
@@ -268,6 +268,8 @@ public final class ParallelLoop
             report.failure().ifPresent(cause -> this.failures.add(new Failure(StepFailure.message(report.slot(), cause), cause)));
             if (report instanceof Report.Ran(Outcome.Generated(var slot, var generator, _)))
                 this.generators.created(Generators.streamOf((Scope.Item) slot.scope()), generator);
+            if (report instanceof Report.Ran(Outcome.Stopped(var slot, var generator)))
+                this.generators.created(Generators.streamOf((Scope.Item) slot.scope()), generator);
         }
 
         private void record(Outcome outcome) throws StepFailure
@@ -286,7 +288,8 @@ public final class ParallelLoop
                         this.keep(slot, value);
                     }
                 }
-                case Outcome.Interrupted _, Outcome.Failed _ -> {}
+                case Outcome.Timed(var slot, var value, _) -> this.keep(slot, value);
+                case Outcome.Interrupted _, Outcome.Stopped _, Outcome.Failed _ -> {}
             }
         }
 
@@ -295,8 +298,10 @@ public final class ParallelLoop
             int consumers = ParallelLoop.this.flow.consumersOf(slot.step());
             if (ParallelLoop.this.latest.contains(slot.step()))
             {
-                this.heap.pushLatest(slot, value, consumers);
-                this.generators.latestReplaced();
+                this.generators.keep((Scope.Item) slot.scope());
+                var outdated = this.heap.pushLatest(slot, value, consumers);
+                if (outdated.isPresent())
+                    this.generators.letGo((Scope.Item) outdated.get().scope());
             }
             else
                 this.heap.push(slot, value, consumers);

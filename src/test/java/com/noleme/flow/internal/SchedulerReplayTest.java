@@ -11,6 +11,7 @@ import com.noleme.flow.node.Node;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.time.InstantSource;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -672,7 +673,7 @@ class SchedulerReplayTest
         private final String order;
         private final Scheduler scheduler;
         private final Heap heap = new Heap();
-        private final Generators generators = new Generators(this.heap);
+        private final Generators generators = new Generators();
         /* The items whose callback ran */
         private final Set<Scope.Item> done = new HashSet<>();
         private final OutputMap output = new OutputMap();
@@ -877,7 +878,7 @@ class SchedulerReplayTest
             script.addAll(this.signals);
             int[] declined = { 0 };
             var output = new OutputMap();
-            new SerialLoop(this.flow.flow(), Heap::new, generator -> {
+            new SerialLoop(this.flow.flow(), Heap::new, Optional.of(generator -> {
                 if (script.isEmpty())
                     return true;
                 if (!script.peek().equals(generator))
@@ -888,7 +889,7 @@ class SchedulerReplayTest
                 declined[0] = 0;
                 script.poll();
                 return true;
-            }).run(Input.empty(), output);
+            }), InstantSource.system()).run(Input.empty(), output);
             return output;
         }
 
@@ -1023,8 +1024,10 @@ class SchedulerReplayTest
             int consumers = this.flow.flow().consumersOf(slot.step());
             if (this.latest.contains(slot.step()))
             {
-                this.heap.pushLatest(slot, value, consumers);
-                this.generators.latestReplaced();
+                this.generators.keep((Scope.Item) slot.scope());
+                var outdated = this.heap.pushLatest(slot, value, consumers);
+                if (outdated.isPresent())
+                    this.generators.letGo((Scope.Item) outdated.get().scope());
             }
             else
                 this.heap.push(slot, value, consumers);

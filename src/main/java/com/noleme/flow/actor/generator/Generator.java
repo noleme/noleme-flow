@@ -9,7 +9,8 @@ package com.noleme.flow.actor.generator;
  * on thread-local state. With a {@code maxParallelism} above 1, the steps of earlier items run while {@code next()} does.
  * <p>
  * An exception fails the run. An interruption ({@code InterruptionException}) ends the stream after the items already
- * generated, as a supplier that interrupts yields an empty stream.
+ * generated, as a supplier that interrupts yields an empty stream. For a timed stream, it says that there may be more in
+ * another run, while an {@link Next.End} says that there is nothing more.
  * <p>
  * A generator that is also {@link AutoCloseable} is closed by the runtime, once, however its stream or the run ends:
  * after the last {@link Next.Item#onDone(Runnable) onDone} of its items, or when the run fails or is interrupted. So it

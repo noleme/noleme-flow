@@ -3,6 +3,7 @@ package com.noleme.flow.internal;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 
+import java.time.Instant;
 import java.util.Objects;
 
 /**
@@ -60,6 +61,33 @@ public sealed interface Outcome
             Objects.requireNonNull(slot, "slot cannot be null");
             Objects.requireNonNull(generator, "generator cannot be null");
             Objects.requireNonNull(next, "next cannot be null");
+        }
+    }
+
+    /**
+     * A generator interrupted as it was asked for an item: its stream stops there, although it may have more. The generator
+     * travels back so that the runtime can close it.
+     */
+    record Stopped(Slot slot, Generator<?> generator) implements Outcome
+    {
+        public Stopped
+        {
+            Objects.requireNonNull(slot, "slot cannot be null");
+            Objects.requireNonNull(generator, "generator cannot be null");
+        }
+    }
+
+    /**
+     * A step that tells the time of its item completed.
+     *
+     * @param value the step's value, which is its input's
+     */
+    record Timed(Slot slot, Object value, Instant time) implements Outcome
+    {
+        public Timed
+        {
+            Objects.requireNonNull(slot, "slot cannot be null");
+            Objects.requireNonNull(time, "time cannot be null");
         }
     }
 }
