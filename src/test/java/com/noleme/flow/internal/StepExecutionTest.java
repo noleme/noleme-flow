@@ -1,5 +1,6 @@
 package com.noleme.flow.internal;
 
+import com.noleme.flow.Watermarks;
 import com.noleme.flow.actor.extractor.ExtractionException;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
@@ -7,6 +8,8 @@ import com.noleme.flow.io.input.Input;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -92,15 +95,32 @@ class StepExecutionTest
         Assertions.assertEquals(Next.end(), outcome.next());
     }
 
-    /* The ReaderGenerator contract: the call that finds the end of input interrupts, which ends the stream */
+    /* An interruption stops the stream, which may have more: only Next.end() says that it's complete */
     @Test
-    void testInterruptedNextEndsTheStream()
+    void testInterruptedNextStopsTheStream()
     {
-        var step = new Step.Generate(A, _ -> () -> { throw interrupt(); }, Optional.empty(), 1);
+        Generator<?> generator = () -> { throw interrupt(); };
+        var step = new Step.Generate(A, _ -> generator, Optional.empty(), 1);
 
-        var outcome = Assertions.assertInstanceOf(Outcome.Generated.class, execute(step, List.of(), Input.empty()));
+        Assertions.assertEquals(new Outcome.Stopped(SLOT, generator), execute(step, List.of(), Input.empty()));
+    }
 
-        Assertions.assertEquals(Next.end(), outcome.next());
+    @Test
+    void testTimedSteps()
+    {
+        var time = Instant.ofEpochSecond(3);
+        var watermarks = Watermarks.bounded(Duration.ZERO);
+
+        Assertions.assertEquals(new Outcome.Timed(SLOT, 3, time), execute(new Step.ItemTime(A, i -> Instant.ofEpochSecond((int) i), B, watermarks), List.of(3), Input.empty()));
+        Assertions.assertEquals(new Outcome.Interrupted(SLOT), execute(new Step.ItemTime(A, _ -> { throw interrupt(); }, B, watermarks), List.of(3), Input.empty()));
+        var failed = Assertions.assertInstanceOf(Outcome.Failed.class, execute(new Step.ItemTime(A, _ -> null, B, watermarks), List.of(3), Input.empty()));
+        Assertions.assertTrue(failed.error().getMessage().startsWith("The time of an item can't be null"), failed.error().getMessage());
+        Assertions.assertEquals(new Outcome.Completed(SLOT, "k3"), execute(new Step.ItemKey(A, i -> "k" + i, B), List.of(3), Input.empty()));
+
+        var side = new Step.Side(B, B);
+        Assertions.assertEquals(new Outcome.Completed(SLOT, "3-4"), execute(new Step.Match(A, (x, y) -> x + "-" + y, side, side, Duration.ZERO, 1), List.of(3, 4), Input.empty()));
+        Assertions.assertEquals(new Outcome.Completed(SLOT, "3-Optional[4]"), execute(new Step.CombineLatestWithin(A, (x, y) -> x + "-" + y, side, side, Duration.ZERO), List.of(3, Optional.of(4)), Input.empty()));
+        Assertions.assertEquals(new Outcome.Completed(SLOT, time + "-[1, 2]"), execute(new Step.AccumulateWindow(A, (x, y) -> x + "-" + y, B, Duration.ofHours(1)), List.of(time, List.of(1, 2)), Input.empty()));
     }
 
     /* A supplier that interrupts creates no generator: its stream doesn't start */

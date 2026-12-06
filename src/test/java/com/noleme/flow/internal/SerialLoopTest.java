@@ -13,6 +13,7 @@ import com.noleme.flow.state.store.MapStore;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -166,7 +167,7 @@ class SerialLoopTest
 
     private void run(Node node, Predicate<NodeId> turns) throws Exception
     {
-        new SerialLoop(Compiler.compile(List.of(node)), Heap::new, turns).run(Input.empty(), new OutputMap());
+        new SerialLoop(Compiler.compile(List.of(node)), Heap::new, Optional.of(turns), InstantSource.system()).run(Input.empty(), new OutputMap());
     }
 
     /**

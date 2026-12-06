@@ -20,21 +20,26 @@ import java.util.function.Supplier;
 public final class Heap implements AutoCloseable
 {
     private final Map<Slot, Entry> values = new HashMap<>();
-    /* For each step read through Latest, the slot of its latest value, which counts as one more consumer of it */
+    /* For each step read through Latest, the slot of its latest value, which it holds */
     private final Map<NodeId, Slot> latest = new HashMap<>();
     private final Optional<EncodedValues> encoded;
 
     private sealed interface Entry
     {
         /**
-         * @return how many consumers are still to come
+         * @return how many consumers are still to come, those that hold the value included
          */
         int remaining();
 
-        record Live(Object value, int remaining) implements Entry {}
+        /**
+         * @return how many hold the value for as long as they need, even once its item closed
+         */
+        int holders();
+
+        record Live(Object value, int remaining, int holders) implements Entry {}
 
         /* The value is in the run's store */
-        record Stored(Codec<Object> codec, int remaining) implements Entry {}
+        record Stored(Codec<Object> codec, int remaining, int holders) implements Entry {}
     }
 
     /**
@@ -82,32 +87,61 @@ public final class Heap implements AutoCloseable
             return;
 
         Optional<Codec<Object>> codec = value != null && this.encoded.isPresent() ? this.encoded.get().put(slot, value) : Optional.empty();
-        this.values.put(slot, codec.isPresent() ? new Entry.Stored(codec.get(), consumers) : new Entry.Live(value, consumers));
+        this.values.put(slot, codec.isPresent() ? new Entry.Stored(codec.get(), consumers, 0) : new Entry.Live(value, consumers, 0));
     }
 
     /**
      * Keeps a step's value for its consumers, and as the latest value of that step, until a later item of its stream
      * replaces it, or the run ends. The one it replaces goes away, unless consumers of it are still to come.
      *
+     * @return the slot that isn't the latest one any more, if there is one: it is this one if a later item came first
      * @throws StorageFailure if the value goes to the store, and storing it fails, or if removing the one it replaces does
      */
-    public void pushLatest(Slot slot, Object value, int consumers)
+    public Optional<Slot> pushLatest(Slot slot, Object value, int consumers)
     {
         var previous = this.latest.get(slot.step());
         /* Items may complete out of order: this one is already outdated */
         if (previous != null && index(previous) > index(slot))
         {
             this.push(slot, value, consumers);
-            return;
+            return Optional.of(slot);
         }
 
         this.push(slot, value, consumers + 1);
+        this.hold(slot);
         this.latest.put(slot.step(), slot);
         if (previous != null)
-        {
-            var entry = this.values.get(previous);
-            this.keep(previous, entry, entry.remaining() - 1);
-        }
+            this.letGo(previous);
+        return Optional.ofNullable(previous);
+    }
+
+    /**
+     * Makes one of a value's consumers hold it: it doesn't go away with its item, only once {@link #letGo} is called.
+     */
+    void hold(Slot slot)
+    {
+        var entry = this.values.get(slot);
+        this.keep(slot, entry, entry.remaining(), entry.holders() + 1);
+    }
+
+    /**
+     * Ends what one call to {@link #hold} started.
+     *
+     * @throws StorageFailure if the value is in the store, and removing it fails
+     */
+    void letGo(Slot slot)
+    {
+        var entry = this.values.get(slot);
+        this.keep(slot, entry, entry.remaining() - 1, entry.holders() - 1);
+    }
+
+    /**
+     * @return a value that something holds
+     * @throws StorageFailure if the value is in the store, and reading it back fails
+     */
+    Object held(Slot slot)
+    {
+        return this.read(slot, this.values.get(slot));
     }
 
     /**
@@ -116,7 +150,7 @@ public final class Heap implements AutoCloseable
      */
     public Optional<Object> latest(NodeId step)
     {
-        return Optional.ofNullable(this.latest.get(step)).map(slot -> this.read(slot, this.values.get(slot)));
+        return Optional.ofNullable(this.latest.get(step)).map(this::held);
     }
 
     /**
@@ -138,7 +172,7 @@ public final class Heap implements AutoCloseable
             {
                 Object value = this.read(slot, entry);
                 if (current.equals(scope))
-                    this.keep(slot, entry, entry.remaining() - 1);
+                    this.keep(slot, entry, entry.remaining() - 1, entry.holders());
                 return value;
             }
             if (current instanceof Scope.Root)
@@ -164,14 +198,14 @@ public final class Heap implements AutoCloseable
                 continue;
 
             all.add(this.read(slot, entry));
-            this.keep(slot, entry, entry.remaining() - 1);
+            this.keep(slot, entry, entry.remaining() - 1, entry.holders());
         }
         return all;
     }
 
     /**
      * Keeps a value only for the consumers still to come, such as the accumulators that read a closed item: the
-     * others won't run. A value that is already gone stays gone, and the latest value of a step stays.
+     * others won't run. A value that is already gone stays gone, and one that something holds stays.
      *
      * @return whether one of those consumers will read a value
      * @throws StorageFailure if the value is in the store, and removing it fails
@@ -182,16 +216,8 @@ public final class Heap implements AutoCloseable
         if (entry == null)
             return false;
 
-        this.keep(slot, entry, this.isLatest(slot) ? consumers + 1 : consumers);
+        this.keep(slot, entry, consumers + entry.holders(), entry.holders());
         return consumers > 0;
-    }
-
-    /**
-     * @return whether the latest value of a step is one of the item's
-     */
-    boolean holdsLatest(Scope.Item item)
-    {
-        return this.latest.values().stream().anyMatch(slot -> slot.scope().equals(item));
     }
 
     /**
@@ -203,11 +229,12 @@ public final class Heap implements AutoCloseable
     }
 
     /**
-     * @return whether an item still holds a value, apart from the latest value of a step: a finished run leaves none
+     * @return whether a consumer of an item's value is still to come, apart from those that hold it: a finished run leaves
+     *         none
      */
     public boolean holdsItemValues()
     {
-        return this.values.keySet().stream().anyMatch(slot -> slot.scope() instanceof Scope.Item && !this.isLatest(slot));
+        return this.values.entrySet().stream().anyMatch(value -> value.getKey().scope() instanceof Scope.Item && value.getValue().remaining() > value.getValue().holders());
     }
 
     /**
@@ -221,11 +248,6 @@ public final class Heap implements AutoCloseable
         this.encoded.ifPresent(EncodedValues::close);
     }
 
-    private boolean isLatest(Slot slot)
-    {
-        return slot.equals(this.latest.get(slot.step()));
-    }
-
     private static long index(Slot slot)
     {
         return ((Scope.Item) slot.scope()).index();
@@ -234,21 +256,21 @@ public final class Heap implements AutoCloseable
     private Object read(Slot slot, Entry entry)
     {
         return switch (entry) {
-            case Entry.Live(var value, _) -> value;
-            case Entry.Stored(var codec, _) -> this.encoded.orElseThrow().get(slot, codec);
+            case Entry.Live(var value, _, _) -> value;
+            case Entry.Stored(var codec, _, _) -> this.encoded.orElseThrow().get(slot, codec);
         };
     }
 
     /**
      * Holds a value for that many more consumers, and lets it go when there is none.
      */
-    private void keep(Slot slot, Entry entry, int consumers)
+    private void keep(Slot slot, Entry entry, int consumers, int holders)
     {
         if (consumers > 0)
         {
             this.values.put(slot, switch (entry) {
-                case Entry.Live(var value, _) -> new Entry.Live(value, consumers);
-                case Entry.Stored(var codec, _) -> new Entry.Stored(codec, consumers);
+                case Entry.Live(var value, _, _) -> new Entry.Live(value, consumers, holders);
+                case Entry.Stored(var codec, _, _) -> new Entry.Stored(codec, consumers, holders);
             });
             return;
         }

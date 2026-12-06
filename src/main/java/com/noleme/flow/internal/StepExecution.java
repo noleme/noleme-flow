@@ -2,10 +2,10 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.actor.extractor.ExtractionException;
 import com.noleme.flow.actor.generator.Generator;
-import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.interruption.InterruptionException;
 import com.noleme.flow.io.input.Input;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -23,7 +23,8 @@ public final class StepExecution
      * and propagates as is.
      *
      * @param inputs the values of the step's inputs, in the order of {@link Step#inputs()}; for an accumulator, the
-     *               collection of its stream's items; for a {@link Step.CombineLatest}, its input's value, then an
+     *               collection of its stream's items, after the window's start for a {@link Step.AccumulateWindow}; for a
+     *               {@link Step.CombineLatest} or a {@link Step.CombineLatestWithin}, its input's value, then an
      *               {@code Optional} of the latest value
      * @param input the run's input, read by {@link Step.ReadInput}
      * @param generator for a {@link Step.Generate}, the generator a previous activation created, if any
@@ -40,8 +41,11 @@ public final class StepExecution
                 case Step.Transform(_, var actor, _) -> new Outcome.Completed(slot, actor.transform(inputs.getFirst()));
                 case Step.Combine(_, var actor, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
                 case Step.CombineLatest(_, var actor, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
-                /* shortcut: no loop gives these what they need, remove once both run timed streams */
-                case Step.ItemTime _, Step.ItemKey _, Step.CombineLatestWithin _, Step.Match _, Step.AccumulateWindow _ -> throw new IllegalStateException("Timed streams aren't supported by the runtimes");
+                case Step.CombineLatestWithin(_, var actor, _, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
+                case Step.Match(_, var actor, _, _, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
+                case Step.AccumulateWindow(_, var actor, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
+                case Step.ItemTime(_, var actor, _, _) -> new Outcome.Timed(slot, inputs.getFirst(), time(step, actor.transform(inputs.getFirst())));
+                case Step.ItemKey(_, var actor, _) -> new Outcome.Completed(slot, actor.transform(inputs.getFirst()));
                 case Step.Load(_, var actor, _) -> {
                     actor.load(inputs.getFirst());
                     yield new Outcome.Completed(slot, null);
@@ -69,7 +73,14 @@ public final class StepExecution
         Generator<?> generator = existing.isPresent() ? existing.get() : step.supplier().apply(inputs.isEmpty() ? null : inputs.getFirst());
 
         try {
-            return new Outcome.Generated(slot, generator, next(step, generator));
+            var next = generator.next();
+            if (next == null)
+                throw new IllegalStateException("The generator of " + step.id() + " returned null from next(): it returns Next.end() to end its stream");
+            return new Outcome.Generated(slot, generator, next);
+        }
+        /* The items already generated go on */
+        catch (InterruptionException _) {
+            return new Outcome.Stopped(slot, generator);
         }
         catch (Exception | Error e) {
             /* A failure doesn't carry the generator: nobody else knows about one created here */
@@ -79,20 +90,11 @@ public final class StepExecution
         }
     }
 
-    /**
-     * An interruption ends the stream after the items already generated.
-     */
-    private static Next<?> next(Step.Generate step, Generator<?> generator) throws Exception
+    private static Instant time(Step step, Object time)
     {
-        try {
-            var next = generator.next();
-            if (next == null)
-                throw new IllegalStateException("The generator of " + step.id() + " returned null from next(): it returns Next.end() to end its stream");
-            return next;
-        }
-        catch (InterruptionException _) {
-            return Next.end();
-        }
+        if (time == null)
+            throw new IllegalStateException("The time of an item can't be null: " + step.id() + " interrupts to leave one out");
+        return (Instant) time;
     }
 
     private static void closeAfter(Throwable failure, Generators.Closing closing)

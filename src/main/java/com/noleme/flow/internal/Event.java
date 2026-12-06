@@ -19,6 +19,7 @@ public sealed interface Event
     {
         return switch (outcome) {
             case Outcome.Completed(var slot, _) -> new Ended(slot, Ending.COMPLETED);
+            case Outcome.Timed(var slot, _, _) -> new Ended(slot, Ending.COMPLETED);
             case Outcome.Interrupted(var slot) -> new Ended(slot, Ending.INTERRUPTED);
             case Outcome.Failed(var slot, var error) -> new Aborted(slot, error);
             case Outcome.Generated(var slot, _, var next) -> new Activated(slot, switch (next) {
@@ -26,6 +27,7 @@ public sealed interface Event
                 case Next.Skip<?> _ -> Yield.SKIP;
                 case Next.End<?> _ -> Yield.END;
             });
+            case Outcome.Stopped(var slot, _) -> new Activated(slot, Yield.END);
         };
     }
 
