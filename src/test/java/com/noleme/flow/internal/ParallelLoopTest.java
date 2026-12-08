@@ -1,6 +1,10 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
+import com.noleme.flow.Latest;
+import com.noleme.flow.Pipe;
+import com.noleme.flow.Watermarks;
+import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.RunException;
@@ -10,6 +14,8 @@ import com.noleme.flow.node.Node;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -22,6 +28,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 /**
  * Drives {@link ParallelLoop} through an executor that holds each task until the test starts it: what a run does when an
@@ -288,6 +295,28 @@ class ParallelLoopTest
         var thrown = Assertions.assertThrows(RunException.class, () -> new ParallelLoop(flow, Heap::new).run(Input.empty(), new OutputMap(), Runnable::run, OptionalInt.empty()));
 
         Assertions.assertTrue(thrown.getMessage().startsWith("run stalled"), thrown.getMessage());
+    }
+
+    /* Whatever windows and matches held is let go of */
+    @Test
+    void testNothingIsLeftInTheHeap() throws Exception
+    {
+        var heap = new Heap();
+        List<Pipe<Integer, Integer>> streams = Stream.of("left", "right")
+            .map(name -> Flow.stream(() -> {
+                int[] next = { 0 };
+                return () -> next[0] < 50 ? Next.item(next[0]++) : Next.end();
+            }).setMaxParallelism(4).timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name(name))
+            .toList()
+        ;
+        var window = Window.within(Duration.ofSeconds(2), streams.getLast()).on((Integer _) -> 0, _ -> 0);
+        var joined = streams.getFirst().join(window, Integer::sum).setMaxParallelism(2);
+        joined.accumulate(Window.tumbling(Duration.ofSeconds(10)), (_, sums) -> sums.size()).sink(_ -> {});
+        streams.getFirst().join(Latest.of(window), (_, latest) -> latest.isPresent()).sink(_ -> {});
+
+        new ParallelLoop(Compiler.compile(List.of(joined)), () -> heap).run(Input.empty(), new OutputMap(), Runnable::run, OptionalInt.empty());
+
+        Assertions.assertEquals(0, heap.size());
     }
 
     private static <T> Generator<T> closeable(Generator<T> generator, Closing closing)

@@ -1,6 +1,8 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
+import com.noleme.flow.Watermarks;
+import com.noleme.flow.Window;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.Latest;
 import com.noleme.flow.actor.generator.Next;
@@ -11,6 +13,9 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collection;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -48,7 +53,7 @@ class SchedulerTest
         Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.complete(script.member("join", 0)));
         Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 1)), Event.Yield.END));
         Assertions.assertEquals(
-            Set.of(new Command.Dispatch(script.root("rejects"), 1), new Command.Dispatch(script.root("sales"), 1)),
+            Set.of(new Command.Dispatch(script.root("rejects"), new Command.Reads.Items(1)), new Command.Dispatch(script.root("sales"), new Command.Reads.Items(1))),
             Set.copyOf(script.scheduler.poll(Integer.MAX_VALUE))
         );
         script.complete(script.root("rejects"));
@@ -70,7 +75,7 @@ class SchedulerTest
         Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.complete(script.poll(script.member("pipe", 0))));
         Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 1)), Event.Yield.END));
 
-        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 1)), script.scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), new Command.Reads.Items(1))), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
@@ -88,7 +93,7 @@ class SchedulerTest
         script.complete(script.root("other"));
         Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 0)), Event.Yield.END));
 
-        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 0)), script.scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), new Command.Reads.Items(0))), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
         script.complete(script.poll(script.root("result")));
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
@@ -108,7 +113,7 @@ class SchedulerTest
         script.complete(script.poll(script.root("source")));
         Assertions.assertEquals(List.of(script.streamClosed("gen")), script.interrupt(script.poll(script.root("cut"))));
 
-        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 0)), script.scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), new Command.Reads.Items(0))), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
@@ -156,7 +161,7 @@ class SchedulerTest
         Assertions.assertEquals(List.of(script.itemClosed("gen", 2)), script.activated(script.poll(script.activation("gen", 2)), Event.Yield.ITEM));
         Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 3)), Event.Yield.END));
 
-        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 3)), script.scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), new Command.Reads.Items(3))), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
@@ -270,7 +275,7 @@ class SchedulerTest
         Assertions.assertEquals(List.of(script.itemClosed("gen", 1)), script.activated(script.poll(script.activation("gen", 1)), Event.Yield.ITEM));
         Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 2)), Event.Yield.END));
 
-        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 2)), script.scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), new Command.Reads.Items(2))), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
@@ -368,7 +373,7 @@ class SchedulerTest
         var innerAcc = script.poll(new Slot(script.id("inner-acc"), outer));
         Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.complete(innerAcc));
         Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.poll(script.activation("gen", 1)), Event.Yield.END));
-        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 1)), script.scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), new Command.Reads.Items(1))), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
@@ -391,7 +396,7 @@ class SchedulerTest
             Map.of(),
             Map.of()
         );
-        var scheduler = new Scheduler(flow, OptionalInt.empty());
+        var scheduler = new Scheduler(flow, OptionalInt.empty(), InstantSource.system());
 
         scheduler.start();
 
@@ -417,7 +422,7 @@ class SchedulerTest
             List.of(script.itemClosed("gen", 0), script.streamClosed("gen"), script.streamClosed("control")),
             script.complete(script.member("pipe", 0))
         );
-        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 1)), script.scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), new Command.Reads.Items(1))), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
@@ -439,7 +444,7 @@ class SchedulerTest
         Assertions.assertEquals(List.of(script.itemClosed("gen", 1), script.streamClosed("gen")), script.complete(script.poll(script.member("pipe", 1))));
 
         /* The control stream's own activation is in flight too: it goes on, and so does its item */
-        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 2)), script.scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), new Command.Reads.Items(2))), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
         script.activated(script.activation("control", 1), Event.Yield.ITEM);
         Assertions.assertEquals(
@@ -462,7 +467,7 @@ class SchedulerTest
             script.complete(script.poll(script.member("halt", "control", 0)))
         );
         script.complete(script.root("source"));
-        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), 0)), script.scheduler.poll(Integer.MAX_VALUE));
+        Assertions.assertEquals(List.of(new Command.Dispatch(script.root("acc"), new Command.Reads.Items(0))), script.scheduler.poll(Integer.MAX_VALUE));
         script.complete(script.root("acc"));
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
@@ -499,6 +504,70 @@ class SchedulerTest
         return new Script(OptionalInt.empty(), acc);
     }
 
+    /* What is late depends on the items before: no step sees a time before theirs are known, or never will be */
+    @Test
+    void testTimesAreToldInGenerationOrder() throws Exception
+    {
+        var other = Flow.stream(() -> new IterableGenerator<>(List.of(1))).name("other").timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name("other-time");
+        var sink = Flow.stream(() -> new IterableGenerator<>(List.of(1, 2, 3))).setMaxParallelism(3).name("gen")
+            .pipe(i -> i).name("pipe")
+            .timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name("time")
+            .waitFor(Window.within(Duration.ZERO, other)).name("wait")
+            .sink(_ -> {}).name("sink")
+        ;
+        var script = new Script(OptionalInt.empty(), sink);
+        script.poll();
+        script.activated(script.activation("other", 0), Event.Yield.END);
+        for (int i = 0; i < 3; i++)
+        {
+            script.activated(script.activation("gen", i), Event.Yield.ITEM);
+            script.poll();
+        }
+        script.complete(script.member("pipe", 1));
+        script.complete(script.member("pipe", 2));
+        script.poll();
+
+        script.scheduler.apply(new Event.Timed(script.member("time", 2), Instant.ofEpochSecond(3)));
+        script.scheduler.apply(new Event.Timed(script.member("time", 1), Instant.ofEpochSecond(2)));
+        Assertions.assertEquals(Set.of(), script.poll());
+
+        script.interrupt(script.member("pipe", 0));
+        Assertions.assertEquals(Set.of(script.member("wait", 1), script.member("wait", 2), script.activation("gen", 3)), script.poll());
+    }
+
+    /* An item that only waits for another stream makes room for the next one, and goes on once there is room for it */
+    @Test
+    void testAnItemThatWaitsGivesUpItsPlace() throws Exception
+    {
+        var other = Flow.stream(() -> new IterableGenerator<>(List.of(1))).name("other").timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name("other-time");
+        var sink = Flow.stream(() -> new IterableGenerator<>(List.of(1, 2))).name("gen")
+            .timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name("time")
+            .waitFor(Window.within(Duration.ofSeconds(1), other)).name("wait")
+            .sink(_ -> {}).name("sink")
+        ;
+        var script = new Script(OptionalInt.empty(), sink);
+        script.poll();
+        script.activated(script.activation("other", 0), Event.Yield.ITEM);
+        script.poll(script.member("other-time", "other", 0));
+        script.scheduler.apply(new Event.Timed(script.member("other-time", "other", 0), Instant.ofEpochSecond(1)));
+        script.poll(script.activation("other", 1));
+        script.activated(script.activation("gen", 0), Event.Yield.ITEM);
+        script.poll(script.member("time", 0));
+        script.scheduler.apply(new Event.Timed(script.member("time", 0), Instant.ofEpochSecond(1)));
+        script.poll(script.activation("gen", 1));
+
+        /* The wait is over, but the generator runs, and counts as an item */
+        script.activated(script.activation("other", 1), Event.Yield.END);
+        Assertions.assertEquals(Set.of(), script.poll());
+
+        script.activated(script.activation("gen", 1), Event.Yield.SKIP);
+        script.poll(script.member("wait", 0));
+        script.complete(script.member("wait", 0));
+        script.poll(script.member("sink", 0));
+        script.complete(script.member("sink", 0));
+        script.poll(script.activation("gen", 1));
+    }
+
     private static Script joinedToFactor() throws Exception
     {
         var factor = Flow.from(() -> 10).name("factor");
@@ -533,7 +602,7 @@ class SchedulerTest
         Script(OptionalInt maxConcurrency, Node... nodes) throws Exception
         {
             this.flow = Compiler.compile(List.of(nodes));
-            this.scheduler = new Scheduler(this.flow, maxConcurrency);
+            this.scheduler = new Scheduler(this.flow, maxConcurrency, InstantSource.system());
             this.scheduler.start();
         }
 

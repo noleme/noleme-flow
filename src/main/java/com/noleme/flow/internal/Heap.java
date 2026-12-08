@@ -125,7 +125,16 @@ public final class Heap implements AutoCloseable
     }
 
     /**
-     * Ends what one call to {@link #hold} started.
+     * Makes something else hold a value that is held already.
+     */
+    void share(Slot slot)
+    {
+        var entry = this.values.get(slot);
+        this.keep(slot, entry, entry.remaining() + 1, entry.holders() + 1);
+    }
+
+    /**
+     * Ends what one call to {@link #hold} or {@link #share} started.
      *
      * @throws StorageFailure if the value is in the store, and removing it fails
      */

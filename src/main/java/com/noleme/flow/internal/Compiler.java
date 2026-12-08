@@ -135,6 +135,8 @@ public final class Compiler
             }
         }
 
+        coverKeys(classified, steps, scopes);
+
         Map<NodeId, List<NodeId>> sources = sources(order, steps, scopes);
         Map<NodeId, List<NodeId>> serves = sideOnly(relations, sources, order, steps, dependents, stops, scopes, rank, describe);
 
@@ -406,6 +408,46 @@ public final class Compiler
             }
         }
         return sources;
+    }
+
+    /**
+     * Makes each wait on a stream cover the keys by which others read its latest values: an item that waited reads the
+     * latest of all it waited for, whatever the order steps run in. A key told after a wait of its own is left out: the two
+     * could wait for each other.
+     */
+    private static void coverKeys(Map<NodeId, List<Requirement>> requirements, Map<NodeId, Step> steps, Map<NodeId, List<NodeId>> scopes)
+    {
+        List<NodeId> keys = steps.values().stream()
+            .<NodeId>mapMulti((step, latest) -> {
+                if (step instanceof Step.CombineLatestWithin combine)
+                    latest.accept(combine.latest().key());
+            })
+            .distinct()
+            .filter(key -> !waits(key, requirements, scopes))
+            .toList()
+        ;
+        requirements.replaceAll((_, required) -> required.stream()
+            .flatMap(requirement -> requirement instanceof Requirement.Passed(_, var generator, var distance)
+                ? Stream.concat(Stream.of(requirement), keys.stream()
+                    .filter(key -> scopes.get(key).getFirst().equals(generator))
+                    .map(key -> new Requirement.Passed(key, generator, distance)))
+                : Stream.of(requirement))
+            .distinct()
+            .toList()
+        );
+    }
+
+    /**
+     * @return whether a step comes after a wait for another stream, in its own
+     */
+    private static boolean waits(NodeId id, Map<NodeId, List<Requirement>> requirements, Map<NodeId, List<NodeId>> scopes)
+    {
+        return requirements.get(id).stream().anyMatch(requirement ->
+            requirement instanceof Requirement.Passed
+                || !scopes.get(requirement.step()).isEmpty()
+                    && scopes.get(requirement.step()).getFirst().equals(scopes.get(id).getFirst())
+                    && waits(requirement.step(), requirements, scopes)
+        );
     }
 
     /**

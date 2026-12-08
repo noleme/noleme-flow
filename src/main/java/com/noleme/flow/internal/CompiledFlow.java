@@ -87,6 +87,26 @@ public record CompiledFlow(
     }
 
     /**
+     * @return for each step whose value windows read, how many do: once each, at any time until they let go of it
+     */
+    public Map<NodeId, Integer> windows()
+    {
+        Map<NodeId, Integer> windows = new HashMap<>();
+        for (Step step : this.steps.values())
+        {
+            switch (step) {
+                case Step.Match(_, _, var left, var right, _, _) -> {
+                    windows.merge(left.value(), 1, Integer::sum);
+                    windows.merge(right.value(), 1, Integer::sum);
+                }
+                case Step.CombineLatestWithin(_, _, _, var latest, _) -> windows.merge(latest.value(), 1, Integer::sum);
+                default -> {}
+            }
+        }
+        return windows;
+    }
+
+    /**
      * @return whether a stream is started once per item of another stream
      */
     public boolean nests()

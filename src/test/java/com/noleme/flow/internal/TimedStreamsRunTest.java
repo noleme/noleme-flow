@@ -14,6 +14,8 @@ import com.noleme.flow.node.Node;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -23,6 +25,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
@@ -32,8 +35,9 @@ import java.util.function.Supplier;
 import static com.noleme.flow.interruption.InterruptionException.interrupt;
 
 /**
- * Timed streams on the serial loop, with random items and turns. What must come out is worked out from what was read of
- * each stream, by definition: no watermark is followed step by step, and nothing is kept or let go of.
+ * Timed streams with random items: on the serial loop in random turns, and through the parallel scheduler with events in
+ * random orders. What must come out is worked out from what was read of each stream, by definition: no watermark is followed
+ * step by step, and nothing is kept or let go of.
  */
 @Timeout(60)
 class TimedStreamsRunTest
@@ -47,28 +51,40 @@ class TimedStreamsRunTest
      * Shipments joined with labels, then accumulated by window. Shipments may wait for a third stream before the join, and
      * for the labels to be stored in another branch.
      */
-    @Test
-    void testJoinsWindowsAndWaits() throws Exception
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void testJoinsWindowsAndWaits(boolean isParallel) throws Exception
     {
         int straddling = 0;
         int abandoned = 0;
         for (int seed = 0; seed < SEEDS; seed++)
         {
             var random = new Random(seed);
-            var a = new Script("a", random);
-            var b = new Script("b", random);
-            var c = new Script("c", random);
+            var a = new Script("a", random, isParallel);
+            var b = new Script("b", random, isParallel);
+            var c = new Script("c", random, isParallel);
             long distance = random.nextInt(8);
             long wait = random.nextInt(8);
             long size = 1 + random.nextInt(10);
             boolean waitsFirst = random.nextBoolean();
             boolean waitsForStored = random.nextBoolean();
+            boolean countsLabels = random.nextInt(3) == 0;
+
+            /* Either may be ended by a signal, on top of its own end */
+            if (random.nextInt(3) == 0)
+                a.signal = Optional.of(control(random));
+            if (random.nextInt(3) == 0)
+                b.signal = Optional.of(control(random));
 
             var log = new ArrayList<Event>();
             var passed = new ArrayList<Event>();
             var pairs = new ArrayList<Pair>();
             var hours = new ArrayList<Hour>();
+            var counts = new ArrayList<Integer>();
             var labels = b.stream();
+            var labelHours = new ArrayList<Set<Event>>();
+            if (countsLabels)
+                labels.accumulate(Window.tumbling(seconds(size)), (_, events) -> Set.copyOf(events)).sink(labelHours::add);
             FlowOut<Event> shipments = a.stream();
             if (waitsForStored)
             {
@@ -80,16 +96,19 @@ class TimedStreamsRunTest
                     passed.add(event);
                     return event;
                 });
-            var joined = shipments.join(Window.within(seconds(distance), labels).on(Event::key, Event::key), Pair::new);
+            var joined = shipments.join(Window.within(seconds(distance), labels).on(Event::key, Event::key), Pair::new).setMaxParallelism(parallelism(random, isParallel));
             joined.sink(pairs::add);
-            var sink = joined.accumulate(Window.tumbling(seconds(size)), Hour::new).sink(hours::add);
+            var sink = joined.accumulate(Window.tumbling(seconds(size)), (start, matches) -> {
+                counts.add(matches.size());
+                return new Hour(start, matches);
+            }).sink(hours::add);
 
             a.limits.add(new Limit(b, waitsForStored ? Math.min(distance, wait) : distance));
             b.limits.add(new Limit(a, distance));
             if (waitsFirst)
                 a.limits.add(new Limit(c, wait));
 
-            run(sink, random, InstantSource.system());
+            run(sink, random, isParallel);
 
             /* How far each stream is where the join is: no further than the first shipment that is still waiting */
             long third = c.watermark();
@@ -98,6 +117,16 @@ class TimedStreamsRunTest
             long right = b.watermark();
             if (waitsFirst)
                 Assertions.assertEquals(Set.copyOf(arrived), Set.copyOf(passed));
+
+            for (Event shipment : a.read)
+            {
+                if (waitsFirst)
+                    a.assertAnswered(shipment, c, wait);
+                if (waitsForStored)
+                    a.assertAnswered(shipment, b, wait);
+                if (arrived.contains(shipment) && !a.isLate(shipment))
+                    a.assertAnswered(shipment, b, distance);
+            }
 
             /* Which side comes first never matters: every pair of items that aren't late is there, once */
             var expected = new HashSet<Pair>();
@@ -119,6 +148,7 @@ class TimedStreamsRunTest
                 windows.computeIfAbsent(Math.floorDiv(pair.at(), size) * size, _ -> new ArrayList<>()).add(pair);
             windows.keySet().removeIf(start -> start + size > matched);
             Assertions.assertEquals(windows.entrySet().stream().map(window -> new Hour(Instant.ofEpochSecond(window.getKey()), window.getValue())).toList(), hours);
+            Assertions.assertEquals(windows.values().stream().mapToInt(List::size).sum(), counts.stream().mapToInt(Integer::intValue).sum());
 
             /* An item is done once nothing to come relates to it, and all it was part of is done */
             var pending = new ArrayList<>(pairs);
@@ -134,7 +164,11 @@ class TimedStreamsRunTest
             }
             for (Event label : b.read)
             {
-                boolean done = (b.isLate(label) || left > label.at + distance) && pending.stream().noneMatch(pair -> pair.label.equals(label));
+                /* One that is late still counts if its window is open */
+                long end = (Math.floorDiv(label.at, size) + 1) * size;
+                boolean counted = countsLabels && end > b.before(label);
+                boolean done = (b.isLate(label) || left > label.at + distance) && pending.stream().noneMatch(pair -> pair.label.equals(label)) && (!counted || end <= right);
+                Assertions.assertEquals(counted && end <= right ? 1 : 0, labelHours.stream().filter(hour -> hour.contains(label)).count(), "whether " + label + " is counted");
                 Assertions.assertEquals(done ? 1 : 0, b.done(label), "whether " + label + " is done");
             }
             c.read.forEach(event -> Assertions.assertEquals(1, c.done(event)));
@@ -165,34 +199,44 @@ class TimedStreamsRunTest
      * The latest value of a key is the last one read, among those within the distance, however far the two streams are from
      * each other, and even if the item that reads it had to wait.
      */
-    @Test
-    void testTheLatestValueOfAKey() throws Exception
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void testTheLatestValueOfAKey(boolean isParallel) throws Exception
     {
         int found = 0;
         for (int seed = 0; seed < SEEDS; seed++)
         {
             var random = new Random(seed);
-            var a = new Script("a", random);
-            var b = new Script("b", random);
-            var c = new Script("c", random);
+            var a = new Script("a", random, isParallel);
+            var b = new Script("b", random, isParallel);
+            var c = new Script("c", random, isParallel);
             long distance = random.nextInt(8);
+            long wait = random.nextInt(8);
             boolean waits = random.nextBoolean();
+            boolean waitsForCancels = random.nextBoolean();
 
             var joined = new ArrayList<Event>();
             FlowOut<Event> shipments = a.stream();
+            var cancels = b.stream();
             if (waits)
-                shipments = shipments.waitFor(Window.within(seconds(random.nextInt(8)), c.stream()));
+                shipments = shipments.waitFor(Window.within(seconds(wait), c.stream()));
+            if (waitsForCancels)
+                shipments = shipments.waitFor(Window.within(seconds(distance), cancels));
             int[] values = { 0 };
             var sink = shipments
-                .join(Latest.of(Window.within(seconds(distance), b.stream()).on(Event::key, Event::key)), (shipment, latest) -> {
+                .join(Latest.of(Window.within(seconds(distance), cancels).on(Event::key, Event::key)), (shipment, latest) -> {
                     var expected = b.read.stream()
                         .filter(event -> !b.isLate(event) && event.key == shipment.key && Math.abs(event.at - shipment.at) <= distance)
                         .reduce((_, last) -> last)
                     ;
-                    /* What a late item would read may be gone */
+                    /*
+                     * What a late item would read may be gone. In parallel, some of what was read may not be there yet, which
+                     * the harness checks, unless the item waited for it
+                     */
                     if (!a.isLate(shipment))
                     {
-                        Assertions.assertEquals(expected, latest);
+                        if (!isParallel || waitsForCancels)
+                            Assertions.assertEquals(expected, latest);
                         values[0] += latest.isPresent() ? 1 : 0;
                     }
                     joined.add(shipment);
@@ -201,7 +245,15 @@ class TimedStreamsRunTest
                 .sink(_ -> {})
             ;
 
-            run(sink, random, InstantSource.system());
+            run(sink, random, isParallel);
+
+            for (Event shipment : a.read)
+            {
+                if (waits)
+                    a.assertAnswered(shipment, c, wait);
+                if (waitsForCancels && (!waits || c.watermark() > shipment.at + wait))
+                    a.assertAnswered(shipment, b, distance);
+            }
 
             /* A cancel that could still be read by an item of the next run isn't done, unless a later one takes its place */
             long left = a.read.stream().filter(event -> !joined.contains(event)).findFirst().map(a::before).orElseGet(a::watermark);
@@ -222,16 +274,17 @@ class TimedStreamsRunTest
     }
 
     /* Matches are a stream like another: they join, wait and are waited for */
-    @Test
-    void testChainedWindows() throws Exception
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void testChainedWindows(boolean isParallel) throws Exception
     {
         int triples = 0;
         for (int seed = 0; seed < SEEDS; seed++)
         {
             var random = new Random(seed);
-            var a = new Script("a", random);
-            var b = new Script("b", random);
-            var c = new Script("c", random);
+            var a = new Script("a", random, isParallel);
+            var b = new Script("b", random, isParallel);
+            var c = new Script("c", random, isParallel);
             /* All of them end: every combination is there in the end */
             for (Script script : List.of(a, b, c))
                 script.ends = true;
@@ -246,7 +299,7 @@ class TimedStreamsRunTest
             var stored = labels.sink(log::add);
             joined.waitFor(Window.within(seconds(second), stored)).sink(log::add);
 
-            run(again, random, InstantSource.system());
+            run(again, random, isParallel);
 
             var expected = new HashSet<Object>(b.read);
             for (Event shipment : a.read)
@@ -297,6 +350,51 @@ class TimedStreamsRunTest
         Assertions.assertEquals(0, heap.size());
     }
 
+    /* The same in parallel, where a stream may be several items ahead, and matches wait for a place */
+    @Test
+    void testWhatIsKeptIsBoundedInParallel()
+    {
+        for (int seed = 0; seed < 5; seed++)
+        {
+            var random = new Random(seed);
+            var left = endingStream(300, i -> new Event("a", i, 0, i * 10L));
+            var right = endingStream(3_000, i -> new Event("b", i, 1, i));
+            var node = left.join(Window.within(seconds(100), right).on(Event::key, Event::key), Pair::new).sink(_ -> {});
+            var replay = new SchedulerReplayTest.Replay(SchedulerReplayTest.Case.checkedApart(OptionalInt.empty(), node), random::nextInt, () -> Integer.MAX_VALUE, "seed " + seed);
+
+            replay.run();
+
+            /* In a random order, both streams go as fast: the one with an item every 10 s is ahead, by one distance */
+            Assertions.assertTrue(replay.mostHeld < 50 && replay.mostHeld > 10, "" + replay.mostHeld);
+        }
+    }
+
+    /* A slow step after a join holds its streams back: what one item matches is queued, but the next ones aren't read */
+    @Test
+    void testMatchesDontPileUp()
+    {
+        for (int seed = 0; seed < 5; seed++)
+        {
+            var random = new Random(seed);
+            var pairs = new HashSet<Pair>();
+            int[] read = { 0, 0 };
+            int[] most = { 0 };
+            var shipments = endingStream(20, i -> new Event("a", read[0]++, 0, 0));
+            var labels = endingStream(20, i -> new Event("b", read[1]++, 0, 0));
+            var node = shipments.join(Window.within(seconds(1), labels).on(Event::key, Event::key), Pair::new).setMaxParallelism(2).sink(pair -> {
+                pairs.add(pair);
+                /* Every label matches every shipment */
+                most[0] = Math.max(most[0], read[0] * read[1] - pairs.size());
+            });
+
+            new SchedulerReplayTest.Replay(SchedulerReplayTest.Case.checkedApart(OptionalInt.empty(), node), random::nextInt, () -> Integer.MAX_VALUE, "seed " + seed).run();
+
+            Assertions.assertEquals(400, pairs.size());
+            /* Those of the item each stream was at, and of the one it had just asked for */
+            Assertions.assertTrue(most[0] < 80, "" + most[0]);
+        }
+    }
+
     /* With its generator ended, nothing more is to come: the last window closes. It doesn't if the generator interrupts */
     @Test
     void testOnlyACompleteStreamClosesItsLastWindow() throws Exception
@@ -316,7 +414,7 @@ class TimedStreamsRunTest
                 .sink(sizes::add)
             ;
 
-            run(sink, new Random(0), InstantSource.system());
+            run(sink, new Random(0), false);
 
             Assertions.assertEquals(ends ? List.of(10, 10, 5) : List.of(10, 10), sizes);
         }
@@ -355,7 +453,7 @@ class TimedStreamsRunTest
             .sink(pairs::add)
         ;
 
-        run(sink, new Random(0), InstantSource.system());
+        run(sink, new Random(0), false);
 
         /* Items at 0, 5 and so on until 45, with 11, 16 and 21 labels around them */
         Assertions.assertEquals(11 + 16 + 8 * 21, pairs.size());
@@ -418,8 +516,9 @@ class TimedStreamsRunTest
     }
 
     /* What is made from an idle stream and another goes on with the other */
-    @Test
-    void testMatchesOfAnIdleStreamGoOn() throws Exception
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void testMatchesOfAnIdleStreamGoOn(boolean isParallel) throws Exception
     {
         var clock = new Clock();
         var windows = new ArrayList<String>();
@@ -445,12 +544,17 @@ class TimedStreamsRunTest
             .sink(size -> windows.add(size + " at " + clock.elapsed()))
         ;
 
-        new SerialLoop(Compiler.compile(List.of(sink)), Heap::new, Optional.empty(), clock).run(Input.empty(), new OutputMap());
+        if (isParallel)
+            new SchedulerReplayTest.Replay(SchedulerReplayTest.Case.checkedApart(OptionalInt.empty(), sink), new Random(0)::nextInt, () -> Integer.MAX_VALUE, "random", clock).run();
+        else
+            new SerialLoop(Compiler.compile(List.of(sink)), Heap::new, Optional.empty(), clock).run(Input.empty(), new OutputMap());
 
         /* The label at 5 matches shipments 2 to 8, whose window closes as the one at 10 is read, soon after the label's stream is idle */
         Assertions.assertEquals(1, windows.size());
-        Assertions.assertTrue(windows.getFirst().startsWith("7 at 3"), windows::toString);
-        Assertions.assertTrue(waited.getFirst() < 40 && waited.getLast() < 100, waited::toString);
+        Assertions.assertTrue(windows.getFirst().startsWith("7 at 3") || isParallel && windows.getFirst().matches("7 at [4-9]."), windows::toString);
+        /* Those before the label don't wait for it, and the others only until its stream is idle */
+        Assertions.assertTrue(waited.get(4) < 30 && waited.get(5) > 30, waited::toString);
+        Assertions.assertTrue(waited.get(isParallel ? 20 : 59) < 100, waited::toString);
     }
 
     private static Pipe<Event, Event> endingStream(int count, IntFunction<Event> item)
@@ -466,9 +570,32 @@ class TimedStreamsRunTest
         return Flow.stream(generator).timed(Event::time, Watermarks.bounded(Duration.ZERO));
     }
 
-    private static void run(Node node, Random random, InstantSource clock) throws Exception
+    private static void run(Node node, Random random, boolean isParallel) throws Exception
     {
-        new SerialLoop(Compiler.compile(List.of(node)), Heap::new, Optional.of(_ -> random.nextBoolean()), clock).run(Input.empty(), new OutputMap());
+        if (isParallel)
+        {
+            var maxConcurrency = random.nextBoolean() ? OptionalInt.empty() : OptionalInt.of(1 + random.nextInt(3));
+            new SchedulerReplayTest.Replay(SchedulerReplayTest.Case.checkedApart(maxConcurrency, node), random::nextInt, () -> Integer.MAX_VALUE, "in a random order").run();
+        }
+        else
+            new SerialLoop(Compiler.compile(List.of(node)), Heap::new, Optional.of(_ -> random.nextBoolean()), InstantSource.system()).run(Input.empty(), new OutputMap());
+    }
+
+    /**
+     * @return a stream that ends another with its last item
+     */
+    private static FlowOut<Boolean> control(Random random)
+    {
+        int count = random.nextInt(20);
+        return Flow.stream(() -> {
+            int[] next = { 0 };
+            return () -> next[0] > count ? Next.end() : random.nextInt(3) == 0 ? Next.skip() : Next.item(next[0]++ == count);
+        });
+    }
+
+    private static int parallelism(Random random, boolean isParallel)
+    {
+        return isParallel ? 1 + random.nextInt(3) : 1;
     }
 
     private static Duration seconds(long seconds)
@@ -497,7 +624,16 @@ class TimedStreamsRunTest
 
     private record Triple(Pair pair, Event other) {}
 
-    private record Hour(Instant start, Collection<Pair> pairs) {}
+    /**
+     * @param pairs in no order: several matches may run at once
+     */
+    private record Hour(Instant start, Set<Pair> pairs)
+    {
+        Hour(Instant start, Collection<Pair> pairs)
+        {
+            this(start, Set.copyOf(pairs));
+        }
+    }
 
     /**
      * A stream isn't read while it's ahead of the other one by more than that, if the other one still is.
@@ -529,16 +665,21 @@ class TimedStreamsRunTest
         private final Random random;
         private final List<Event> items = new ArrayList<>();
         private final long lateness;
+        private final int parallelism;
         private boolean ends;
+        private Optional<FlowOut<Boolean>> signal = Optional.empty();
         private final List<Limit> limits = new ArrayList<>();
 
         private final List<Event> read = new ArrayList<>();
         private final List<Event> done = new ArrayList<>();
         private boolean ended;
         private boolean stopped;
+        /* Told to end by its signal, before or after it does by itself */
+        private boolean halted;
 
-        Script(String name, Random random)
+        Script(String name, Random random, boolean isParallel)
         {
+            this.parallelism = parallelism(random, isParallel);
             this.name = name;
             this.random = random;
             this.lateness = random.nextInt(4);
@@ -554,16 +695,21 @@ class TimedStreamsRunTest
 
         FlowOut<Event> stream()
         {
-            return Flow.stream(() -> this::next)
-                .name(this.name)
+            var stream = Flow.stream(() -> this::next).setMaxParallelism(this.parallelism).name(this.name);
+            this.signal.ifPresent(control -> stream.until(control, isLast -> {
+                this.halted |= isLast;
+                return isLast;
+            }));
+            return stream
                 .timed(Event::time, Watermarks.bounded(seconds(this.lateness)))
             ;
         }
 
         private Next<Event> next()
         {
-            for (Limit limit : this.limits)
-                Assertions.assertTrue(limit.other.ended || limit.other.stopped || this.watermark() <= limit.other.watermark() + limit.distance, () -> this.name + " is read too far ahead of " + limit.other.name);
+            /* With several items at once, some may not have told their time */
+            for (Limit limit : this.parallelism == 1 ? this.limits : List.<Limit>of())
+                Assertions.assertTrue(limit.other.isOver() || this.watermark() <= limit.other.watermark() + limit.distance, () -> this.name + " is read too far ahead of " + limit.other.name);
             if (this.random.nextInt(4) == 0)
                 return Next.skip();
             if (this.read.size() < this.items.size())
@@ -579,6 +725,21 @@ class TimedStreamsRunTest
             }
             this.ended = true;
             return Next.end();
+        }
+
+        boolean isOver()
+        {
+            return this.ended || this.stopped || this.halted;
+        }
+
+        /**
+         * Unless it was told to end, whatever was read of a stream gets its answer from those that serve it, as long as they
+         * have one to give.
+         */
+        void assertAnswered(Event item, Script other, long distance)
+        {
+            if (!this.halted)
+                Assertions.assertTrue(other.isOver() || other.watermark() > item.at + distance, () -> other.name + " ended before it was past " + item);
         }
 
         long done(Event item)

@@ -11,4 +11,15 @@ public enum Ending
     INTERRUPTED,
     /** It never ran, because a value it takes was interrupted or blocked. */
     BLOCKED,
+    /** It never ran, because it waited for what another stream doesn't bring in this run, or takes a value that did. */
+    ABANDONED,
+    ;
+
+    /**
+     * @return whether the slot never ran
+     */
+    boolean isLost()
+    {
+        return this == BLOCKED || this == ABANDONED;
+    }
 }

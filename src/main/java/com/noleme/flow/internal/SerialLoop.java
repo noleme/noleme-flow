@@ -131,6 +131,7 @@ public final class SerialLoop
             for (Requirement requirement : requirements)
                 waiting.computeIfAbsent(requirement.step(), _ -> new ArrayList<>()).add(this.index.get(step));
         });
+        var windows = flow.windows();
         int deepest = 0;
         for (int i = 0; i < size; i++)
         {
@@ -139,6 +140,7 @@ public final class SerialLoop
             this.steps[i] = step;
             this.inputs[i] = step.inputs().toArray(NodeId[]::new);
             this.consumers[i] = flow.consumersOf(id);
+            this.windows[i] = windows.getOrDefault(id, 0);
             this.segmentSizes[i] = sizes.getOrDefault(id, 0);
             this.levels[i] = levels.get(id);
             this.waiters[i] = waiting.getOrDefault(id, List.of()).stream()
@@ -148,11 +150,6 @@ public final class SerialLoop
             this.stops[i] = Optional.ofNullable(flow.stops().get(id)).map(this.index::get).orElse(-1);
             switch (step) {
                 case Step.CombineLatest(_, _, _, var read) -> this.latest[this.index.get(read)] = true;
-                case Step.CombineLatestWithin(_, _, _, var read, _) -> this.windows[this.index.get(read.value())]++;
-                case Step.Match(_, _, var left, var right, _, _) -> {
-                    this.windows[this.index.get(left.value())]++;
-                    this.windows[this.index.get(right.value())]++;
-                }
                 case Step.ItemKey _ -> this.arrives[i] = true;
                 case Step.AccumulateWindow(_, _, var input, _) -> this.arrives[this.index.get(input)] = true;
                 case Step.Accumulate(_, _, var stream) -> {
@@ -473,11 +470,11 @@ public final class SerialLoop
         switch (StepExecution.execute(this.steps[index], slot, inputs, run.input, generator)) {
             case Outcome.Failed(_, var error) -> throw new StepFailure(slot, error);
             /* The supplier itself interrupted: the stream doesn't start */
-            case Outcome.Interrupted _ -> this.stop(index, run);
+            case Outcome.Interrupted _ -> this.stopped(index, run);
             case Outcome.Stopped(_, var created) -> {
                 if (generator.isEmpty())
                     this.created(index, scope, created, run);
-                this.stop(index, run);
+                this.stopped(index, run);
             }
             case Outcome.Completed _, Outcome.Timed _ -> throw new IllegalStateException("A generator step completed without generating: " + generatorId);
             case Outcome.Generated(_, var created, var next) -> {
@@ -516,13 +513,23 @@ public final class SerialLoop
     }
 
     /**
-     * Ends a stream that may have more items.
+     * A generator interrupted: its stream won't generate again, although it may have more items.
      */
-    private void stop(int generator, Run run)
+    private void stopped(int generator, Run run)
     {
         run.ended[generator] = true;
         if (run.group != null && this.levels[generator] == 0)
             run.group.stopped(this.ids[generator]);
+    }
+
+    /**
+     * Ends a stream of the root scope where it is, because an item says so.
+     */
+    private void stop(int generator, Run run)
+    {
+        run.ended[generator] = true;
+        if (run.group != null)
+            run.group.stop(this.ids[generator]);
     }
 
     /**
@@ -603,7 +610,7 @@ public final class SerialLoop
             case Outcome.Timed(var slot, var value, var time) -> {
                 /* Only related streams have a use for it */
                 if (run.group != null)
-                    run.group.timed(run.item, time);
+                    run.group.timed(run.item, Optional.of(time));
                 this.keep(index, slot, value, run);
             }
             case Outcome.Interrupted _ -> this.block(index, run.blocked[this.levels[index] + (this.steps[index].startsStream() ? 1 : 0)], from, to);
