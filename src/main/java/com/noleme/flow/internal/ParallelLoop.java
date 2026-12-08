@@ -6,7 +6,9 @@ import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.WriteableOutput;
 
+import java.time.InstantSource;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,6 +47,8 @@ public final class ParallelLoop
     private final Map<NodeId, Integer> accumulators = new HashMap<>();
     /* The steps read through Latest */
     private final Set<NodeId> latest = new HashSet<>();
+    /* For each step whose value windows read, how many do */
+    private final Map<NodeId, Integer> windows;
     private final Supplier<Heap> heaps;
 
     /**
@@ -54,6 +58,7 @@ public final class ParallelLoop
     {
         this.flow = Objects.requireNonNull(flow, "flow cannot be null");
         this.heaps = Objects.requireNonNull(heaps, "heaps cannot be null");
+        this.windows = flow.windows();
         Unit.segments(flow.order()).forEach(segment -> this.members.put(segment.generator(), segment.steps()));
         for (Step step : flow.steps().values())
         {
@@ -78,7 +83,7 @@ public final class ParallelLoop
     public void run(Input input, WriteableOutput output, Executor executor, OptionalInt maxConcurrency) throws RunException
     {
         try (var heap = this.heaps.get()) {
-            new Run(input, output, executor, heap, new Scheduler(this.flow, maxConcurrency), maxConcurrency.orElse(Integer.MAX_VALUE)).run();
+            new Run(input, output, executor, heap, new Scheduler(this.flow, maxConcurrency, InstantSource.system()), maxConcurrency.orElse(Integer.MAX_VALUE)).run();
         }
         /* The store failed as it was created or closed: during the run, it is one of the run's failures */
         catch (StorageFailure e) {
@@ -210,24 +215,47 @@ public final class ParallelLoop
         {
             Slot slot = dispatch.slot();
             Step step = ParallelLoop.this.flow.steps().get(slot.step());
-            return switch (step) {
-                case Step.Generate _ -> {
-                    var item = (Scope.Item) slot.scope();
-                    var generator = this.generators.get(Generators.streamOf(item));
-                    /* The activation that creates the generator reads its input, once, in the scope its stream runs within */
-                    yield new Worker(slot, step, generator.isPresent() ? List.of() : this.consume(step, item.parent()), generator);
+            if (step instanceof Step.Generate)
+            {
+                var item = (Scope.Item) slot.scope();
+                var generator = this.generators.get(Generators.streamOf(item));
+                /* The activation that creates the generator reads its input, once, in the scope its stream runs within */
+                return new Worker(slot, step, generator.isPresent() ? List.of() : this.consume(step, item.parent()), generator);
+            }
+            return new Worker(slot, step, this.inputs(step, slot.scope(), dispatch.reads()), Optional.empty());
+        }
+
+        private List<Object> inputs(Step step, Scope scope, Command.Reads reads)
+        {
+            return switch (reads) {
+                case Command.Reads.Items(var count) -> {
+                    NodeId input = step.inputs().getFirst();
+                    yield List.of(this.heap.consumeAll(input, ParallelLoop.this.flow.generatorOf(input).orElseThrow(), scope, count));
                 }
-                case Step.Accumulate(_, _, var stream) -> {
-                    NodeId generator = ParallelLoop.this.flow.generatorOf(stream).orElseThrow();
-                    yield new Worker(slot, step, List.<Object>of(this.heap.consumeAll(stream, generator, slot.scope(), dispatch.items())), Optional.empty());
+                case Command.Reads.Pair(var left, var right) -> Arrays.asList(this.readOnce(left), this.readOnce(right));
+                case Command.Reads.Window(var start, var values) -> List.of(start, values.stream().map(this::readOnce).toList());
+                case Command.Reads.Latest(var value) -> {
+                    var inputs = this.consume(step, scope);
+                    inputs.add(value.map(this.heap::held));
+                    yield inputs;
                 }
-                case Step.CombineLatest(_, _, _, var read) -> {
-                    var inputs = this.consume(step, slot.scope());
-                    inputs.add(this.heap.latest(read));
-                    yield new Worker(slot, step, inputs, Optional.empty());
+                case Command.Reads.Nothing _ -> {
+                    var inputs = this.consume(step, scope);
+                    if (step instanceof Step.CombineLatest(_, _, _, var read))
+                        inputs.add(this.heap.latest(read));
+                    yield inputs;
                 }
-                default -> new Worker(slot, step, this.consume(step, slot.scope()), Optional.empty());
             };
+        }
+
+        /**
+         * Reads a value that the reader has held, and lets go of it.
+         */
+        private Object readOnce(Slot slot)
+        {
+            Object value = this.heap.held(slot);
+            this.heap.letGo(slot);
+            return value;
         }
 
         private List<Object> consume(Step step, Scope scope)
@@ -248,7 +276,7 @@ public final class ParallelLoop
             switch (report) {
                 case Report.Ran(var outcome) -> {
                     this.record(outcome);
-                    this.handle(this.scheduler.apply(Event.of(outcome)));
+                    this.handle(this.scheduler.apply(Event.of(outcome, ParallelLoop.this.flow.steps().get(outcome.slot().step()))));
                 }
                 case Report.Threw(var slot, var cause) -> this.handle(this.scheduler.apply(new Event.Aborted(slot, cause)));
                 case Report.Skipped(var slot) -> throw new IllegalStateException("the worker of " + slot + " skipped its step, but the run didn't stop");
@@ -295,7 +323,7 @@ public final class ParallelLoop
 
         private void keep(Slot slot, Object value) throws StepFailure
         {
-            int consumers = ParallelLoop.this.flow.consumersOf(slot.step());
+            int consumers = ParallelLoop.this.flow.consumersOf(slot.step()) + ParallelLoop.this.windows.getOrDefault(slot.step(), 0);
             if (ParallelLoop.this.latest.contains(slot.step()))
             {
                 this.generators.keep((Scope.Item) slot.scope());
@@ -320,6 +348,23 @@ public final class ParallelLoop
                         this.generators.itemClosed(item, accumulated);
                     }
                     case Command.StreamClosed(var generator, var parent) -> this.generators.streamClosed(new Slot(generator, parent));
+                    case Command.ItemDerived(var item, var sources) -> {
+                        sources.forEach(this.heap::share);
+                        this.generators.derived(item, sources.stream().map(source -> (Scope.Item) source.scope()).toList());
+                    }
+                    case Command.ItemAbandoned(var item) -> this.generators.keep(item);
+                    case Command.ValueHeld(var value, var windows) -> {
+                        for (int i = 0; i < windows; i++)
+                        {
+                            this.heap.hold(value);
+                            this.generators.keep((Scope.Item) value.scope());
+                        }
+                    }
+                    case Command.ValueReleased(var value, var isDone) -> {
+                        this.heap.letGo(value);
+                        if (isDone)
+                            this.generators.letGo((Scope.Item) value.scope());
+                    }
                     case Command.Dispatch dispatch -> throw new IllegalStateException("dispatches are polled, not commanded: " + dispatch);
                 }
             }

@@ -1,6 +1,5 @@
 package com.noleme.flow.internal;
 
-import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.Latest;
@@ -358,15 +357,6 @@ class TimedStreamsCompilationTest
             var labels = timed("labels");
             return timed("events").join(labels.accumulate(), (i, _) -> i).join(window(labels), Integer::sum);
         });
-    }
-
-    /* It says so when the flow is created, not as it runs */
-    @Test
-    void testTheParallelRuntimeRejectsTimedStreams()
-    {
-        Node node = timed("a").sink(_ -> {});
-
-        Assertions.assertThrows(CompilationException.class, () -> Flow.createParallel(Concurrency.of(2), node));
     }
 
     /* A stream of integers, whose times are as many seconds */

@@ -2,24 +2,27 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.actor.generator.Next;
 
+import java.time.Instant;
 import java.util.Objects;
 
 /**
- * What the parallel scheduler learns about a slot it dispatched. An event carries no value, so the scheduler can run
- * apart from the workers and from what they produce.
+ * What the parallel scheduler learns about a slot it dispatched. An event carries no value, apart from the key or the time
+ * of an item, so the scheduler can run apart from the workers and from what they produce.
  */
 public sealed interface Event
 {
     Slot slot();
 
     /**
-     * @return what the scheduler learns from an outcome: how its slot ended, without its value
+     * @param step the slot's step
+     * @return what the scheduler learns from an outcome: how its slot ended, without its value, unless it tells a key
      */
-    static Event of(Outcome outcome)
+    static Event of(Outcome outcome, Step step)
     {
         return switch (outcome) {
+            case Outcome.Completed(var slot, var key) when step instanceof Step.ItemKey -> new Keyed(slot, key);
             case Outcome.Completed(var slot, _) -> new Ended(slot, Ending.COMPLETED);
-            case Outcome.Timed(var slot, _, _) -> new Ended(slot, Ending.COMPLETED);
+            case Outcome.Timed(var slot, _, var time) -> new Timed(slot, time);
             case Outcome.Interrupted(var slot) -> new Ended(slot, Ending.INTERRUPTED);
             case Outcome.Failed(var slot, var error) -> new Aborted(slot, error);
             case Outcome.Generated(var slot, _, var next) -> new Activated(slot, switch (next) {
@@ -27,7 +30,7 @@ public sealed interface Event
                 case Next.Skip<?> _ -> Yield.SKIP;
                 case Next.End<?> _ -> Yield.END;
             });
-            case Outcome.Stopped(var slot, _) -> new Activated(slot, Yield.END);
+            case Outcome.Stopped(var slot, _) -> new Activated(slot, Yield.STOP);
         };
     }
 
@@ -43,8 +46,33 @@ public sealed interface Event
         {
             Objects.requireNonNull(slot, "slot cannot be null");
             Objects.requireNonNull(ending, "ending cannot be null");
-            if (ending == Ending.BLOCKED)
-                throw new IllegalArgumentException("a slot that ran can't end blocked: " + slot);
+            if (ending == Ending.BLOCKED || ending == Ending.ABANDONED)
+                throw new IllegalArgumentException("a slot that ran can't end " + ending + ": " + slot);
+        }
+    }
+
+    /**
+     * A {@link Step.ItemTime} completed.
+     */
+    record Timed(Slot slot, Instant time) implements Event
+    {
+        public Timed
+        {
+            Objects.requireNonNull(slot, "slot cannot be null");
+            Objects.requireNonNull(time, "time cannot be null");
+        }
+    }
+
+    /**
+     * A {@link Step.ItemKey} completed.
+     *
+     * @param key what it told, which can be null
+     */
+    record Keyed(Slot slot, Object key) implements Event
+    {
+        public Keyed
+        {
+            Objects.requireNonNull(slot, "slot cannot be null");
         }
     }
 
@@ -86,7 +114,9 @@ public sealed interface Event
         ITEM,
         /** Nothing this time: the next activation tries the same index again. */
         SKIP,
-        /** The stream won't generate again. */
+        /** The stream has no more items. */
         END,
+        /** The stream won't generate again in this run, although it may have more items. */
+        STOP,
     }
 }

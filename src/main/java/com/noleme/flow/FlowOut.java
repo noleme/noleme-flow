@@ -105,9 +105,10 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      *     their window.</li>
      *     <li>An item behind the stream's watermark is late: a join matches it with nothing, and a window accumulation
      *     takes it only if its window is still open. Its other steps run.</li>
-     *     <li>The stream is complete once its generator returns {@code Next.end()}: every window can close. If it's stopped
-     *     instead, by {@code until(…)} or by an interruption of its generator, more could come in another run: what waits
-     *     for it is dropped, and the items it came from aren't done.</li>
+     *     <li>The stream is complete once its generator returns {@code Next.end()}: every window can close. If its generator
+     *     interrupts instead, more could come in another run: what waits for it is dropped, and the items it came from aren't
+     *     done. Either way, the streams that serve it go on until nothing that was read of it waits for them.</li>
+     *     <li>{@code until(…)} ends it where it is: what waits, in it or for it, is dropped.</li>
      *     <li>A stream is timed once: otherwise the compilation fails with a {@link CompilationException}.</li>
      * </ul>
      *
