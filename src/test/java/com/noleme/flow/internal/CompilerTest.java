@@ -2,7 +2,7 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
-import com.noleme.flow.Latest;
+import com.noleme.flow.Window;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
@@ -467,12 +467,12 @@ class CompilerTest
     void testLatestGroupsTheTwoStreams() throws Exception
     {
         var status = stream("carrier").pipe(i -> i).name("status");
-        var total = stream("gen").join(Latest.of(status), (i, latest) -> i + latest.orElse(0)).name("joined").accumulate().name("acc");
+        var total = stream("gen").join(Window.soFar(status), (i, latest) -> i + latest.orElse(0)).name("joined").accumulate().name("acc");
 
         var flow = Compiler.compile(List.of(total));
 
         Assertions.assertEquals(List.of("{[gen,joined],[carrier,status]}", "acc"), names(flow));
-        var step = Assertions.assertInstanceOf(Step.CombineLatest.class, flow.steps().get(id(flow, "joined")));
+        var step = Assertions.assertInstanceOf(Step.CombineSoFar.class, flow.steps().get(id(flow, "joined")));
         Assertions.assertEquals(id(flow, "status"), step.latest());
         Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "gen"))), flow.requirements().get(id(flow, "joined")));
         Assertions.assertEquals(0, flow.consumersOf(id(flow, "status")));
@@ -487,7 +487,7 @@ class CompilerTest
     {
         var control = stream("control");
         var status = stream("carrier");
-        var total = stream("gen").until(control, i -> i == 0).join(Latest.of(status), (i, _) -> i).name("joined").accumulate().name("acc");
+        var total = stream("gen").until(control, i -> i == 0).join(Window.soFar(status), (i, _) -> i).name("joined").accumulate().name("acc");
 
         for (Node node : List.of(control, status, total))
             Assertions.assertEquals(6, Compiler.compile(List.of(node)).steps().size());
@@ -520,8 +520,8 @@ class CompilerTest
         Supplier<Node> build = () -> {
             var control = stream("control");
             var a = stream("a").until(control, i -> i == 0).accumulate().name("acc-a");
-            var b = stream("b").until(control, i -> i == 0).join(Latest.of(stream("c")), (i, _) -> i).name("joined").accumulate().name("acc-b");
-            var d = stream("d").join(Latest.of(stream("e")), (i, _) -> i).name("other").accumulate().name("acc-d");
+            var b = stream("b").until(control, i -> i == 0).join(Window.soFar(stream("c")), (i, _) -> i).name("joined").accumulate().name("acc-b");
+            var d = stream("d").join(Window.soFar(stream("e")), (i, _) -> i).name("other").accumulate().name("acc-d");
             var f = stream("f").accumulate().name("acc-f");
             return a.join(b, List::of).name("ab").join(d, List::of).name("abd").join(f, List::of).name("all");
         };
@@ -618,13 +618,13 @@ class CompilerTest
         assertRejected("doesn't run in a stream", () -> stream("gen").until(stream("control").accumulate(), Collection::isEmpty));
         assertRejected("started from the items of another", () -> stream("gen").until(nested(stream("control")), i -> i == 0));
         assertRejected("started from the items of another", () -> nested(stream("outer")).until(stream("control"), i -> i == 0));
-        assertRejected("joins single", () -> Flow.from(() -> 1).name("single").join(Latest.of(stream("other")), (i, _) -> i));
-        assertRejected("latest value of single", () -> stream("gen").join(Latest.of(Flow.from(() -> 1).name("single")), (i, _) -> i));
-        assertRejected("started from the items of another", () -> stream("gen").join(Latest.of(nested(stream("other"))), (i, _) -> i));
-        assertRejected("started from the items of another", () -> nested(stream("outer")).join(Latest.of(stream("other")), (i, _) -> i));
+        assertRejected("joins single", () -> Flow.from(() -> 1).name("single").join(Window.soFar(stream("other")), (i, _) -> i));
+        assertRejected("last value so far of single", () -> stream("gen").join(Window.soFar(Flow.from(() -> 1).name("single")), (i, _) -> i));
+        assertRejected("started from the items of another", () -> stream("gen").join(Window.soFar(nested(stream("other"))), (i, _) -> i));
+        assertRejected("started from the items of another", () -> nested(stream("outer")).join(Window.soFar(stream("other")), (i, _) -> i));
         assertRejected("join it directly", () -> {
             var gen = stream("gen");
-            return gen.join(Latest.of(gen.pipe(i -> i)), (i, _) -> i);
+            return gen.join(Window.soFar(gen.pipe(i -> i)), (i, _) -> i);
         });
     }
 

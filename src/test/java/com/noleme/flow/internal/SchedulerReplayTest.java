@@ -1,7 +1,6 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
-import com.noleme.flow.Latest;
 import com.noleme.flow.Pipe;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
@@ -173,7 +172,12 @@ class SchedulerReplayTest
             Case.of("wait", OptionalInt.empty(), windowWait(2, 2)),
             Case.of("wait-parallel", OptionalInt.of(2), windowWait(1, 2)),
             Case.modelled("signal", OptionalInt.of(2), stoppedWindow(2)),
-            Case.modelled("latest", OptionalInt.of(2), latestOfKey(2, 1))
+            Case.modelled("latest", OptionalInt.of(2), latestOfKey(2, 1, 1)),
+            Case.modelled("latest-parallel", OptionalInt.of(2), latestOfKey(2, 2, 1)),
+            Case.modelled("latest-before", OptionalInt.of(2), latestOfKey(2, 2, 0)),
+            Case.modelled("latest-of-all", OptionalInt.of(2), latestOfAll(2, 2)),
+            Case.modelled("so-far", OptionalInt.empty(), soFarOfKey(2, 1, 1)),
+            Case.modelled("so-far-parallel", OptionalInt.of(2), soFarOfKey(2, 2, 0))
         ))
         {
             var orders = new Exhaustive();
@@ -237,17 +241,45 @@ class SchedulerReplayTest
     }
 
     /**
-     * Items that read the latest value of their key.
+     * Items that read the latest value of their key, up to {@code after} seconds after their own time.
      */
-    private static Part latestOfKey(int items, int parallelism)
+    private static Part latestOfKey(int items, int parallelism, int after)
     {
         var all = timed("key-gen", items, parallelism)
-            .join(Latest.of(Window.within(Duration.ofSeconds(1), timed("key-other", items, 1)).on(_ -> 0, _ -> 0)), (i, latest) -> i * 10 + latest.orElse(0)).name("key-join")
+            .join(new Window.OfValues<>(Duration.ofSeconds(1), Duration.ofSeconds(after), timed("key-other", items, 1)).latest().on(_ -> 0, _ -> 0), (i, latest) -> i * 10 + latest.orElse(0)).name("key-join")
             .accumulate(Set::copyOf).name("key-all")
             .collect("key-all")
         ;
 
         return new Part(List.of(all), List.of("key-all"));
+    }
+
+    /**
+     * The same, with what is there as each item reads.
+     */
+    private static Part soFarOfKey(int items, int parallelism, int after)
+    {
+        var all = timed("so-far-gen", items, parallelism)
+            .join(new Window.OfValues<>(Duration.ofSeconds(1), Duration.ofSeconds(after), timed("so-far-other", items, 1)).soFar().on(_ -> 0, _ -> 0), (i, last) -> i * 10 + last.orElse(0)).name("so-far-join")
+            .accumulate(Set::copyOf).name("so-far-all")
+            .collect("so-far-all")
+        ;
+
+        return new Part(List.of(all), List.of("so-far-all"));
+    }
+
+    /**
+     * Items that read the last value up to their own time.
+     */
+    private static Part latestOfAll(int items, int parallelism)
+    {
+        var all = timed("of-all-gen", items, parallelism)
+            .join(Window.latest(timed("of-all-other", items, 1)), (i, latest) -> i * 10 + latest.orElse(0)).name("of-all-join")
+            .accumulate(Set::copyOf).name("of-all")
+            .collect("of-all")
+        ;
+
+        return new Part(List.of(all), List.of("of-all"));
     }
 
     /**
@@ -283,7 +315,7 @@ class SchedulerReplayTest
     {
         var status = Flow.stream(() -> new IterableGenerator<>(range(statuses))).setMaxParallelism(statusParallelism).name("status-gen").pipe(i -> i * 100).name("status");
         var all = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("latest-gen")
-            .join(Latest.of(status), (i, latest) -> i + latest.orElse(0)).name("latest-join")
+            .join(Window.soFar(status), (i, latest) -> i + latest.orElse(0)).name("latest-join")
             .accumulate(List::copyOf).name("latest-all")
             .collect("latest-all")
         ;
@@ -300,7 +332,7 @@ class SchedulerReplayTest
         var status = Flow.stream(() -> new IterableGenerator<>(range(statuses))).setMaxParallelism(statusParallelism).name("both-status-gen").interruptIf(i -> i == 3).name("both-status");
         var all = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("both-gen")
             .until(control, i -> i == 2)
-            .join(Latest.of(status), (i, latest) -> i * 100 + latest.orElse(0)).name("both-join")
+            .join(Window.soFar(status), (i, latest) -> i * 100 + latest.orElse(0)).name("both-join")
             .accumulate(List::copyOf).name("both-all")
             .collect("both-all")
         ;
@@ -326,10 +358,10 @@ class SchedulerReplayTest
     {
         var far = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("far-gen");
         var near = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("near-gen")
-            .join(Latest.of(far), (i, latest) -> i * 10 + latest.orElse(0)).name("near")
+            .join(Window.soFar(far), (i, latest) -> i * 10 + latest.orElse(0)).name("near")
         ;
         var all = Flow.stream(() -> new IterableGenerator<>(range(1))).setMaxParallelism(parallelism).name("chain-gen")
-            .join(Latest.of(near), (i, latest) -> i * 100 + latest.orElse(0)).name("chain-join")
+            .join(Window.soFar(near), (i, latest) -> i * 100 + latest.orElse(0)).name("chain-join")
             .accumulate(List::copyOf).name("chain-all")
             .collect("chain-all")
         ;
@@ -370,7 +402,7 @@ class SchedulerReplayTest
         for (String name : List.of("left", "right"))
         {
             nodes.add(Flow.stream(() -> new IterableGenerator<>(range(name.equals("left") ? 1 : items))).setMaxParallelism(parallelism).name(name + "-gen")
-                .join(Latest.of(status), (i, latest) -> i * 100 + latest.orElse(0)).name(name + "-join")
+                .join(Window.soFar(status), (i, latest) -> i * 100 + latest.orElse(0)).name(name + "-join")
                 .accumulate(List::copyOf).name(name + "-all")
                 .collect(name + "-all")
             );
@@ -841,7 +873,7 @@ class SchedulerReplayTest
             {
                 if (step instanceof Step.Accumulate(_, _, var input))
                     this.accumulators.merge(input, 1, Integer::sum);
-                if (step instanceof Step.CombineLatest(_, _, _, var read))
+                if (step instanceof Step.CombineSoFar(_, _, _, var read))
                     this.latest.add(read);
             }
             Unit.segments(flow.flow().order()).forEach(segment -> {
@@ -1034,10 +1066,10 @@ class SchedulerReplayTest
 
             var step = this.flow.flow().steps().get(slot.step());
             NodeId stream = ((Scope.Item) slot.scope()).generator();
-            boolean reads = this.members.get(stream).stream().anyMatch(member -> this.flow.flow().steps().get(member) instanceof Step.CombineLatest);
+            boolean reads = this.members.get(stream).stream().anyMatch(member -> this.flow.flow().steps().get(member) instanceof Step.CombineSoFar);
             if (dispatch)
             {
-                if (step instanceof Step.CombineLatest)
+                if (step instanceof Step.CombineSoFar)
                     this.turns.add(stream);
             }
             else if (this.flow.flow().stops().containsKey(slot.step()))
@@ -1110,7 +1142,7 @@ class SchedulerReplayTest
                     Assertions.assertEquals(expected, received, "accumulator " + slot.step() + " received other items");
                     outcome = StepExecution.execute(step, slot, List.of(received), Input.empty(), Optional.empty());
                 }
-                else if (step instanceof Step.CombineLatest(_, _, _, var read))
+                else if (step instanceof Step.CombineSoFar(_, _, _, var read))
                 {
                     var inputs = this.consume(step, slot.scope());
                     inputs.add(this.readLatest(read, slot.step()));
@@ -1175,7 +1207,7 @@ class SchedulerReplayTest
 
         /**
          * @return the slots of the values an item may read, up to the one it has to: of those with its key that aren't late,
-         *         the ones up to its time and within the distance
+         *         the ones in its window
          */
         private List<Slot> readable(Step.CombineLatestWithin step, Scope.Item reader)
         {
@@ -1183,8 +1215,8 @@ class SchedulerReplayTest
             return this.keys.entrySet().stream()
                 .filter(told -> told.getKey().step().equals(step.latest().key()) && told.getValue().equals(key))
                 .map(told -> (Scope.Item) told.getKey().scope())
-                .filter(item -> !this.isLate(item) && !this.times.get(item).isAfter(this.times.get(reader)))
-                .filter(item -> !this.times.get(item).isBefore(this.times.get(reader).minus(step.distance())))
+                .filter(item -> !this.isLate(item) && !this.times.get(item).isAfter(this.times.get(reader).plus(step.span().after())))
+                .filter(item -> !this.times.get(item).isBefore(EventTime.minus(this.times.get(reader), step.span().before())))
                 .sorted(Comparator.<Scope.Item, Instant>comparing(this.times::get).thenComparing(Scope.Item::index))
                 .map(item -> new Slot(step.latest().value(), item))
                 .toList()

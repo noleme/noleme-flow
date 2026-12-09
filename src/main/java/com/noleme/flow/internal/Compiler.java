@@ -5,6 +5,8 @@ import com.noleme.flow.Pipe;
 import com.noleme.flow.Sink;
 import com.noleme.flow.Source;
 import com.noleme.flow.Window;
+import com.noleme.flow.actor.transformer.BiTransformer;
+import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.io.input.InputExtractor;
 import com.noleme.flow.io.output.Recipient;
@@ -48,7 +50,7 @@ public final class Compiler
      *                              nothing: accumulating a node outside of any stream, collecting one inside a stream,
      *                              joining or waiting for a node that runs neither in the same item, nor in an item that
      *                              contains it, nor once per run, relating what aren't two streams started once per
-     *                              run through {@code until(…)}, {@code Latest} or a window, or using a window on a
+     *                              run through {@code until(…)} or a window, or using a window on a
      *                              stream without a time
      */
     public static CompiledFlow compile(Collection<? extends Node> nodes)
@@ -135,8 +137,6 @@ public final class Compiler
             }
         }
 
-        coverKeys(classified, steps, scopes);
-
         Map<NodeId, List<NodeId>> sources = sources(order, steps, scopes);
         Map<NodeId, List<NodeId>> users = users(relations, sources, order, steps, dependents, stops, scopes, rank, describe);
 
@@ -177,14 +177,26 @@ public final class Compiler
             case Source<?> source -> new Step.Extract(id, source.getActor());
             case Pipe<?, ?> pipe when pipe.getActor() instanceof Marker.Timed<?>(var time, var watermarks) -> new Step.ItemTime(id, erase(time), ids.apply(pipe.getSimpleUpstream()), watermarks);
             case Pipe<?, ?> pipe -> new Step.Transform(id, erase(pipe.getActor()), ids.apply(pipe.getSimpleUpstream()));
-            case StreamJoin<?, ?, ?> join -> new Step.Match(id, erase(join.getActor()), left(join, id, ids), right(join, id, ids), join.getWindow().window().distance(), join.getMaxParallelism());
-            case Join<?, ?, ?> join when join.getWindow().isPresent() -> new Step.CombineLatestWithin(id, erase(join.getActor()), left(join, id, ids), right(join, id, ids), join.getWindow().get().window().distance());
-            case Join<?, ?, ?> join when join.joinsLatest() -> new Step.CombineLatest(id, erase(join.getActor()), ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
+            case StreamJoin<?, ?, ?> join -> new Step.Match(id, erase(join.getActor()), left(join, id, ids), right(join, id, ids), span(join.getWindow()), join.getMaxParallelism());
+            case Join<?, ?, ?> join when join.getLast().isPresent() -> combineLast(join, join.getLast().get(), id, ids);
             case Join<?, ?, ?> join -> new Step.Combine(id, erase(join.getActor()), ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
             case Sink<?> sink -> new Step.Load(id, erase(sink.getActor()), ids.apply(sink.getSimpleUpstream()));
             case StreamGenerator<?, ?> generator -> generate(id, erase(generator), ids);
             case StreamAccumulator<?, ?> accumulator -> new Step.Accumulate(id, erase(accumulator.getActor()), ids.apply(accumulator.getSimpleUpstream()));
             case WindowAccumulator<?, ?> accumulator -> new Step.AccumulateWindow(id, erase(accumulator.getActor()), ids.apply(accumulator.getSimpleUpstream()), accumulator.getWindow().size());
+        };
+    }
+
+    /**
+     * Waiting for the last value of all takes a window too, which starts at the beginning of time.
+     */
+    private static Step combineLast(Join<?, ?, ?> join, Window.LastValue last, NodeId id, Function<Node, NodeId> ids)
+    {
+        BiTransformer<Object, Object, Object> actor = erase(join.getActor());
+        return switch (last) {
+            case Window.Last<?>(_, var waits) when !waits -> new Step.CombineSoFar(id, actor, ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
+            case Window.Last<?> _ -> new Step.CombineLatestWithin(id, actor, left(join, id, ids), right(join, id, ids), new Step.Span(EventTime.FOREVER, Duration.ZERO), true);
+            case Window.KeyedLast<?, ?>(var window, var waits) -> new Step.CombineLatestWithin(id, actor, left(join, id, ids), right(join, id, ids), span(window), waits);
         };
     }
 
@@ -198,6 +210,11 @@ public final class Compiler
         return new Step.Side(ids.apply(join.getUpstream2()), keyOf(id, "other key"));
     }
 
+    private static Step.Span span(Window.Keyed<?, ?> window)
+    {
+        return new Step.Span(window.window().before(), window.window().after());
+    }
+
     private static NodeId keyOf(NodeId join, String side)
     {
         return new NodeId(join.uid() + "/" + side, join.name().map(name -> name + "/" + side));
@@ -208,31 +225,32 @@ public final class Compiler
      */
     private static List<Step.ItemKey> keys(Node node, Step step)
     {
-        Optional<Window.Keyed<?, ?>> window = switch (node) {
-            case StreamJoin<?, ?, ?> join -> Optional.of(join.getWindow());
-            case Join<?, ?, ?> join -> join.getWindow();
-            default -> Optional.empty();
+        return switch (node) {
+            case StreamJoin<?, ?, ?> join -> keys(step, join.getWindow().key(), join.getWindow().otherKey());
+            case Join<?, ?, ?> join when join.getLast().orElse(null) instanceof Window.KeyedLast<?, ?>(var window, _) -> keys(step, window.key(), window.otherKey());
+            /* Without keys, every item has the same */
+            case Join<?, ?, ?> _ -> keys(step, _ -> true, _ -> true);
+            default -> List.of();
         };
-        if (window.isEmpty())
-            return List.of();
+    }
 
-        Function<Step.Side, Step.ItemKey> key = side -> new Step.ItemKey(side.key(), erase(window.get().key()), side.value());
-        Function<Step.Side, Step.ItemKey> otherKey = side -> new Step.ItemKey(side.key(), erase(window.get().otherKey()), side.value());
+    private static List<Step.ItemKey> keys(Step step, Transformer<?, ?> key, Transformer<?, ?> otherKey)
+    {
         return switch (step) {
-            case Step.Match(_, _, var left, var right, _, _) -> List.of(key.apply(left), otherKey.apply(right));
-            case Step.CombineLatestWithin(_, _, var input, var latest, _) -> List.of(key.apply(input), otherKey.apply(latest));
+            case Step.Match(_, _, var left, var right, _, _) -> List.of(new Step.ItemKey(left.key(), erase(key), left.value()), new Step.ItemKey(right.key(), erase(otherKey), right.value()));
+            case Step.CombineLatestWithin(_, _, var input, var latest, _, _) -> List.of(new Step.ItemKey(input.key(), erase(key), input.value()), new Step.ItemKey(latest.key(), erase(otherKey), latest.value()));
             default -> List.of();
         };
     }
 
     /**
-     * @return the keys the step waits for: both of a match's, and only its own input's for a join that reads a latest value
+     * @return the keys the step waits for: those of both sides for a join with a window, unless it takes what is there
      */
     private static List<NodeId> requiredKeys(Step step)
     {
         return switch (step) {
             case Step.Match(_, _, var left, var right, _, _) -> List.of(left.key(), right.key());
-            case Step.CombineLatestWithin(_, _, var input, _, _) -> List.of(input.key());
+            case Step.CombineLatestWithin(_, _, var input, var latest, _, var waits) -> waits ? List.of(input.key(), latest.key()) : List.of(input.key());
             default -> List.of();
         };
     }
@@ -289,8 +307,8 @@ public final class Compiler
             case Step.Transform(_, _, var input) -> scopes.get(input);
             case Step.ItemTime(_, _, var input, _) -> scopes.get(input);
             case Step.ItemKey(_, _, var input) -> scopes.get(input);
-            case Step.CombineLatest(_, _, var input, _) -> scopes.get(input);
-            case Step.CombineLatestWithin(_, _, var input, _, _) -> scopes.get(input.value());
+            case Step.CombineSoFar(_, _, var input, _) -> scopes.get(input);
+            case Step.CombineLatestWithin(_, _, var input, _, _, _) -> scopes.get(input.value());
             case Step.Match(var id, _, _, _, _, _) -> List.of(id);
             case Step.AccumulateWindow(var id, _, _, _) -> List.of(id);
             case Step.Load(_, _, var input) -> scopes.get(input);
@@ -346,7 +364,11 @@ public final class Compiler
         if (step instanceof Step.Accumulate(_, _, var input) && input.equals(required))
             return new Requirement.StreamClosed(required, runsIn.getLast());
         if (waitsIn.size() == 1 && runsIn.size() == 1 && timed.contains(step.id()) && timed.contains(required))
-            return new Requirement.Passed(required, runsIn.getFirst(), step instanceof Step.Transform(_, Marker.Held<?>(var distance), _) ? distance : Duration.ZERO);
+            return new Requirement.Passed(required, runsIn.getFirst(), switch (step) {
+                case Step.Transform(_, Marker.Held<?>(var distance), _) -> distance;
+                case Step.CombineLatestWithin combine when combine.latest().key().equals(required) -> combine.span().after();
+                default -> Duration.ZERO;
+            });
         throw new CompilationException("Node " + describe.apply(step.id()) + " waits for " + describe.apply(required) + ", which runs once per item of a stream that doesn't enclose it: wait for that stream's accumulator instead, or give both streams a time");
     }
 
@@ -411,54 +433,6 @@ public final class Compiler
     }
 
     /**
-     * Makes each wait on a stream cover the keys by which others read its latest values: an item that waited reads the
-     * latest of all it waited for, whatever the order steps run in. A key told after a wait that the awaited step doesn't
-     * come after is left out: the two streams could wait for each other.
-     */
-    private static void coverKeys(Map<NodeId, List<Requirement>> requirements, Map<NodeId, Step> steps, Map<NodeId, List<NodeId>> scopes)
-    {
-        List<NodeId> keys = steps.values().stream()
-            .<NodeId>mapMulti((step, latest) -> {
-                if (step instanceof Step.CombineLatestWithin combine)
-                    latest.accept(combine.latest().key());
-            })
-            .distinct()
-            .toList()
-        ;
-        Map<NodeId, Set<NodeId>> waits = new HashMap<>();
-        requirements.keySet().forEach(id -> findWaits(id, requirements, scopes, waits));
-        requirements.replaceAll((_, required) -> required.stream()
-            .flatMap(requirement -> requirement instanceof Requirement.Passed(var step, var generator, var distance)
-                ? Stream.concat(Stream.of(requirement), keys.stream()
-                    .filter(key -> scopes.get(key).getFirst().equals(generator) && waits.get(step).containsAll(waits.get(key)))
-                    .map(key -> new Requirement.Passed(key, generator, distance)))
-                : Stream.of(requirement))
-            .distinct()
-            .toList()
-        );
-    }
-
-    /**
-     * @param found for each step seen so far, those that wait for another stream, among it and what comes before it in its own
-     */
-    private static Set<NodeId> findWaits(NodeId id, Map<NodeId, List<Requirement>> requirements, Map<NodeId, List<NodeId>> scopes, Map<NodeId, Set<NodeId>> found)
-    {
-        if (found.containsKey(id))
-            return found.get(id);
-
-        Set<NodeId> waits = new HashSet<>();
-        for (Requirement requirement : requirements.get(id))
-        {
-            if (requirement instanceof Requirement.Passed)
-                waits.add(id);
-            else if (!scopes.get(id).isEmpty() && startsWith(scopes.get(requirement.step()), scopes.get(id).subList(0, 1)))
-                waits.addAll(findWaits(requirement.step(), requirements, scopes, found));
-        }
-        found.put(id, waits);
-        return waits;
-    }
-
-    /**
      * One stream makes use of another's values without waiting for them.
      *
      * @param source the generator of the stream whose values are used
@@ -485,12 +459,12 @@ public final class Compiler
         for (NodeId id : order)
         {
             switch (steps.get(id)) {
-                case Step.CombineLatest(_, _, var input, var latest) -> {
-                    String relation = "Node " + describe.apply(id) + " joins " + describe.apply(input) + " with the latest value of " + describe.apply(latest);
+                case Step.CombineSoFar(_, _, var input, var latest) -> {
+                    String relation = "Node " + describe.apply(id) + " joins " + describe.apply(input) + " with the last value so far of " + describe.apply(latest);
                     relations.add(related(latest, input, relation, "join it directly", scopes, describe));
                 }
-                case Step.CombineLatestWithin(_, _, var input, var latest, _) -> {
-                    String relation = "Node " + describe.apply(id) + " joins " + describe.apply(input.value()) + " with the latest value of " + describe.apply(latest.value()) + " in a window";
+                case Step.CombineLatestWithin(_, _, var input, var latest, _, var waits) -> {
+                    String relation = "Node " + describe.apply(id) + " joins " + describe.apply(input.value()) + " with the " + (waits ? "latest value" : "last value so far") + " of " + describe.apply(latest.value());
                     relations.add(related(latest.value(), input.value(), relation, "join it directly", scopes, describe));
                     requireTimes(List.of(input.value(), latest.value()), relation, timed, describe);
                 }
@@ -584,10 +558,11 @@ public final class Compiler
         Set<NodeId> read = new HashSet<>(stops.keySet());
         for (NodeId id : order)
         {
-            if (steps.get(id) instanceof Step.CombineLatest(_, _, _, var latest))
-                read.add(latest);
-            if (steps.get(id) instanceof Step.CombineLatestWithin(_, _, _, var latest, _))
-                read.add(latest.key());
+            switch (steps.get(id)) {
+                case Step.CombineSoFar(_, _, _, var latest) -> read.add(latest);
+                case Step.CombineLatestWithin(_, _, _, var latest, _, _) -> read.add(latest.key());
+                default -> {}
+            }
         }
 
         Set<NodeId> ownLives = new HashSet<>();
@@ -627,7 +602,7 @@ public final class Compiler
         Set<NodeId> useless = new HashSet<>(users.keySet());
         while (useless.removeIf(stream -> !useless.containsAll(users.get(stream)))) {}
         if (!useless.isEmpty())
-            throw new CompilationException("None of the streams " + order.stream().filter(useless::contains).map(describe).toList() + " would be read: each only serves another of them, through until(…), Latest or a window. Give one of them a step of its own, such as a sink");
+            throw new CompilationException("None of the streams " + order.stream().filter(useless::contains).map(describe).toList() + " would be read: each only serves another of them, through until(…) or a window. Give one of them a step of its own, such as a sink");
 
         Map<NodeId, List<NodeId>> sorted = new HashMap<>();
         users.forEach((stream, all) -> sorted.put(stream, all.stream().sorted(Comparator.comparing(rank::get)).toList()));

@@ -8,32 +8,103 @@ import java.time.Duration;
 import java.util.Objects;
 
 /**
- * What another timed stream has around an item's time: from {@code distance} before it to {@code distance} after it.
+ * What another timed stream has around an item's time. How far around is part of the window: up to some time {@link #before}
+ * it, up to some time {@link #after} it, or {@link #within} some time on both sides. The item's own time is always in it.
  * <ul>
- *     <li>{@code x.waitFor(within(d, other))} holds each item until all of it has passed {@code other};</li>
- *     <li>{@code x.join(within(d, other).on(…), …)} pairs each item with every item of it that has the same key;</li>
- *     <li>{@code x.join(Latest.of(within(d, other).on(…)), …)} pairs each item with the last of those up to its time, if
- *     any.</li>
+ *     <li>{@code x.waitFor(window)} holds each item until all of its window has passed {@code other};</li>
+ *     <li>{@code x.join(window.on(…), …)} pairs each item with every item of its window that has the same key;</li>
+ *     <li>{@code x.join(window.latest().on(…), …)} pairs each item with the last of those, or with nothing if there is
+ *     none. The item waits until all of its window has passed {@code other};</li>
+ *     <li>{@code x.join(window.soFar().on(…), …)} does the same without waiting, from what has arrived.</li>
  * </ul>
+ * Without a distance, {@link #latest(FlowOut)} and {@link #soFar(FlowOut)} read the last value of all, however old: here
+ * too, the first waits and the second doesn't.
  */
 @Experimental
 public sealed interface Window
 {
-    Duration distance();
+    /**
+     * @return how far before an item's time its window starts
+     */
+    Duration before();
+
+    /**
+     * @return how far after an item's time its window ends
+     */
+    Duration after();
 
     Node other();
 
+    /**
+     * What {@code other} has up to an item's time, from {@code distance} before it: never anything later than the item.
+     */
+    static <T> OfValues<T> before(Duration distance, FlowOut<T> other)
+    {
+        return new OfValues<>(distance, Duration.ZERO, other);
+    }
+
+    /**
+     * What {@code other} has from an item's time on, up to {@code distance} after it: an order's payment, for instance.
+     */
+    static <T> OfValues<T> after(Duration distance, FlowOut<T> other)
+    {
+        return new OfValues<>(Duration.ZERO, distance, other);
+    }
+
+    /**
+     * What {@code other} has from {@code distance} before an item's time to {@code distance} after it.
+     */
     static <T> OfValues<T> within(Duration distance, FlowOut<T> other)
     {
-        return new OfValues<>(distance, other);
+        return new OfValues<>(distance, distance, other);
     }
 
     /**
      * A sink has no value to join with, but it can be waited for.
      */
+    static OfSink before(Duration distance, Sink<?> other)
+    {
+        return new OfSink(distance, Duration.ZERO, other);
+    }
+
+    /**
+     * @see #before(Duration, Sink)
+     */
+    static OfSink after(Duration distance, Sink<?> other)
+    {
+        return new OfSink(Duration.ZERO, distance, other);
+    }
+
+    /**
+     * @see #before(Duration, Sink)
+     */
     static OfSink within(Duration distance, Sink<?> other)
     {
-        return new OfSink(distance, other);
+        return new OfSink(distance, distance, other);
+    }
+
+    /**
+     * The last value {@code other} has up to an item's time, however old: an exchange rate, for instance. The item waits
+     * until {@code other} is past its time, which both streams need to have. If {@code other} brings little, give its time
+     * a {@link Watermarks#idleAfter(Duration)}: otherwise the item waits for the next value.
+     *
+     * @see OfValues#latest() for the last value of a window, by key
+     */
+    static <T> Last<T> latest(FlowOut<T> other)
+    {
+        return new Last<>(other, true);
+    }
+
+    /**
+     * The last value {@code other} has generated, among those that are there when the join runs. Nothing waits, and neither
+     * stream needs a time. Which value is there depends on how the two streams advance, so two runs over the same items may
+     * differ.
+     *
+     * @see OfValues#soFar() for the last value of a window, by key
+     */
+    static <T> Last<T> soFar(FlowOut<T> other)
+    {
+        return new Last<>(other, false);
     }
 
     /**
@@ -44,19 +115,19 @@ public sealed interface Window
         return new Tumbling(size);
     }
 
-    record OfSink(Duration distance, Sink<?> other) implements Window
+    record OfSink(Duration before, Duration after, Sink<?> other) implements Window
     {
         public OfSink
         {
-            check(distance, other);
+            check(before, after, other);
         }
     }
 
-    record OfValues<T>(Duration distance, FlowOut<T> other) implements Window
+    record OfValues<T>(Duration before, Duration after, FlowOut<T> other) implements Window
     {
         public OfValues
         {
-            check(distance, other);
+            check(before, after, other);
         }
 
         /**
@@ -69,6 +140,45 @@ public sealed interface Window
         public <O, K> Keyed<O, T> on(Transformer<O, K> key, Transformer<T, K> otherKey)
         {
             return new Keyed<>(this, key, otherKey);
+        }
+
+        /**
+         * Takes only the last item of the window for each key, if there is one: the one with the highest time, then the one
+         * generated last. An item that joins gets one result, whether something matches or not. It waits until the other
+         * stream is past its window.
+         */
+        public LastOfValues<T> latest()
+        {
+            return new LastOfValues<>(this, true);
+        }
+
+        /**
+         * Takes only the last item of the window for each key, as {@link #latest()} does, but among those that are there when
+         * the join runs: nothing waits. What is there depends on how the two streams advance, so two runs over the same items
+         * may differ.
+         */
+        public LastOfValues<T> soFar()
+        {
+            return new LastOfValues<>(this, false);
+        }
+    }
+
+    /**
+     * @param waits whether an item waits for the rest of its window
+     */
+    record LastOfValues<T>(OfValues<T> window, boolean waits)
+    {
+        public LastOfValues
+        {
+            Objects.requireNonNull(window, "window cannot be null");
+        }
+
+        /**
+         * @see OfValues#on(Transformer, Transformer)
+         */
+        public <O, K> KeyedLast<O, T> on(Transformer<O, K> key, Transformer<T, K> otherKey)
+        {
+            return new KeyedLast<>(this.window.on(key, otherKey), this.waits);
         }
     }
 
@@ -85,6 +195,47 @@ public sealed interface Window
         }
     }
 
+    /**
+     * One value of another stream at most for each item: the last one.
+     */
+    sealed interface LastValue permits Last, KeyedLast
+    {
+        FlowOut<?> other();
+
+        /**
+         * @return whether an item waits until the other stream has brought everything it may read
+         */
+        boolean waits();
+    }
+
+    /**
+     * The last value of all. There is none by key, as one value per key would stay in memory for ever.
+     */
+    record Last<T>(FlowOut<T> other, boolean waits) implements LastValue
+    {
+        public Last
+        {
+            Objects.requireNonNull(other, "other cannot be null");
+        }
+    }
+
+    /**
+     * The last value of an item's key in its window.
+     */
+    record KeyedLast<O, T>(Keyed<O, T> window, boolean waits) implements LastValue
+    {
+        public KeyedLast
+        {
+            Objects.requireNonNull(window, "window cannot be null");
+        }
+
+        @Override
+        public FlowOut<T> other()
+        {
+            return this.window.window().other();
+        }
+    }
+
     record Tumbling(Duration size)
     {
         public Tumbling
@@ -95,11 +246,12 @@ public sealed interface Window
         }
     }
 
-    private static void check(Duration distance, Node other)
+    private static void check(Duration before, Duration after, Node other)
     {
-        Objects.requireNonNull(distance, "distance cannot be null");
+        Objects.requireNonNull(before, "before cannot be null");
+        Objects.requireNonNull(after, "after cannot be null");
         Objects.requireNonNull(other, "other cannot be null");
-        if (distance.isNegative())
-            throw new IllegalArgumentException("distance cannot be negative");
+        if (before.isNegative() || after.isNegative())
+            throw new IllegalArgumentException("a window's distance cannot be negative");
     }
 }

@@ -43,7 +43,7 @@ class StepExecutionTest
         Assertions.assertEquals(new Outcome.Interrupted(SLOT), execute(new Step.Extract(A, () -> { throw interrupt(); }), List.of(), Input.empty()));
         Assertions.assertEquals(new Outcome.Failed(SLOT, boom), execute(new Step.Extract(A, () -> { throw boom; }), List.of(), Input.empty()));
         Assertions.assertEquals(new Outcome.Completed(SLOT, 4), execute(new Step.Transform(A, i -> (int) i + 1, B), List.of(3), Input.empty()));
-        Assertions.assertEquals(new Outcome.Completed(SLOT, "3 none"), execute(new Step.CombineLatest(A, (x, latest) -> x + " " + ((Optional<?>) latest).map(Object::toString).orElse("none"), B, B), List.of(3, Optional.empty()), Input.empty()));
+        Assertions.assertEquals(new Outcome.Completed(SLOT, "3 none"), execute(new Step.CombineSoFar(A, (x, latest) -> x + " " + ((Optional<?>) latest).map(Object::toString).orElse("none"), B, B), List.of(3, Optional.empty()), Input.empty()));
         Assertions.assertEquals(new Outcome.Completed(SLOT, 7), execute(new Step.Combine(A, (x, y) -> (int) x + (int) y, B, B), List.of(3, 4), Input.empty()));
         Assertions.assertEquals(new Outcome.Completed(SLOT, "v"), execute(new Step.Collect(A, "out", B), List.of("v"), Input.empty()));
         Assertions.assertEquals(new Outcome.Completed(SLOT, 3), execute(new Step.Accumulate(A, items -> items.size(), B), List.of(List.of(1, 2, 3)), Input.empty()));
@@ -118,8 +118,8 @@ class StepExecutionTest
         Assertions.assertEquals(new Outcome.Completed(SLOT, "k3"), execute(new Step.ItemKey(A, i -> "k" + i, B), List.of(3), Input.empty()));
 
         var side = new Step.Side(B, B);
-        Assertions.assertEquals(new Outcome.Completed(SLOT, "3-4"), execute(new Step.Match(A, (x, y) -> x + "-" + y, side, side, Duration.ZERO, 1), List.of(3, 4), Input.empty()));
-        Assertions.assertEquals(new Outcome.Completed(SLOT, "3-Optional[4]"), execute(new Step.CombineLatestWithin(A, (x, y) -> x + "-" + y, side, side, Duration.ZERO), List.of(3, Optional.of(4)), Input.empty()));
+        Assertions.assertEquals(new Outcome.Completed(SLOT, "3-4"), execute(new Step.Match(A, (x, y) -> x + "-" + y, side, side, new Step.Span(Duration.ZERO, Duration.ZERO), 1), List.of(3, 4), Input.empty()));
+        Assertions.assertEquals(new Outcome.Completed(SLOT, "3-Optional[4]"), execute(new Step.CombineLatestWithin(A, (x, y) -> x + "-" + y, side, side, new Step.Span(Duration.ZERO, Duration.ZERO), true), List.of(3, Optional.of(4)), Input.empty()));
         Assertions.assertEquals(new Outcome.Completed(SLOT, time + "-[1, 2]"), execute(new Step.AccumulateWindow(A, (x, y) -> x + "-" + y, B, Duration.ofHours(1)), List.of(time, List.of(1, 2)), Input.empty()));
     }
 

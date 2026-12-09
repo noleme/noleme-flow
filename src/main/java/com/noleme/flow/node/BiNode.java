@@ -1,7 +1,7 @@
 package com.noleme.flow.node;
 
 import com.noleme.flow.Join;
-import com.noleme.flow.Latest;
+import com.noleme.flow.Window;
 import com.noleme.flow.stream.StreamJoin;
 
 import java.util.List;
@@ -34,12 +34,12 @@ public abstract sealed class BiNode extends AbstractNode permits Join, StreamJoi
     }
 
     /**
-     * Takes the latest value of another stream as its second input, without waiting for it.
+     * Takes the last value of another stream as its second input: it isn't downstream of that stream, only related to it.
      */
-    protected BiNode(Node upstream, Latest<?> latest)
+    protected BiNode(Node upstream, Window.LastValue last)
     {
         this.upstream1 = upstream;
-        this.upstream2 = latest.stream();
+        this.upstream2 = last.other();
         base(this.upstream1).downstream.add(this);
         this.upstreamList = List.of(this.upstream1, this.upstream2);
         this.require(this.upstream1);

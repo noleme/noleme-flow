@@ -2,7 +2,6 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
-import com.noleme.flow.Latest;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
@@ -158,13 +157,19 @@ class RandomTimedFlowsTest
     {
         Set<NodeId> left = new HashSet<>();
         flow.users().keySet().forEach(stream -> left.addAll(sources(stream, flow)));
+        /* The last value of all may have nothing after it, if it's made from others: it's there for another run too */
+        for (Step step : flow.steps().values())
+        {
+            if (step instanceof Step.CombineLatestWithin(_, _, _, var latest, var span, _) && span.before().equals(EventTime.FOREVER) && !(flow.steps().get(flow.generatorOf(latest.value()).orElseThrow()) instanceof Step.Generate))
+                left.addAll(sources(flow.generatorOf(latest.value()).orElseThrow(), flow));
+        }
         boolean isMore = !left.isEmpty();
         while (isMore)
         {
             isMore = false;
             for (Step step : flow.steps().values())
             {
-                if (step instanceof Step.CombineLatestWithin(var id, _, _, var latest, _) && sources(flow.generatorOf(id).orElseThrow(), flow).stream().anyMatch(left::contains))
+                if (step instanceof Step.CombineLatestWithin(var id, _, _, var latest, _, _) && sources(flow.generatorOf(id).orElseThrow(), flow).stream().anyMatch(left::contains))
                     isMore |= left.addAll(sources(flow.generatorOf(latest.value()).orElseThrow(), flow));
             }
         }
@@ -324,9 +329,12 @@ class RandomTimedFlowsTest
             return this.at < this.before;
         }
 
-        boolean isWithin(long distance, Item other)
+        /**
+         * @return whether another item is in this one's window
+         */
+        boolean finds(Item other, long before, long after)
         {
-            return !this.isLate() && !other.isLate() && this.key == other.key && Math.abs(this.at - other.at) <= distance;
+            return !this.isLate() && !other.isLate() && this.key == other.key && other.at >= this.at - before && other.at <= this.at + after;
         }
 
         Instant time()
@@ -395,19 +403,21 @@ class RandomTimedFlowsTest
             var step = this.told.get(this.random.nextInt(this.told.size()));
             var others = this.told.stream().filter(other -> other.stream != step.stream).toList();
             var other = others.get(this.random.nextInt(others.size()));
-            long distance = this.random.nextInt(6);
-            String window = "(" + distance + " s, " + other.name + ")";
+            long before = this.random.nextInt(6);
+            long after = this.random.nextInt(6);
+            var window = new Window.OfValues<>(seconds(before), seconds(after), other.node);
+            String described = "(" + before + " s before to " + after + " s after, " + other.name + ")";
 
-            switch (this.random.nextInt(8)) {
+            switch (this.random.nextInt(10)) {
                 case 0, 1 -> {
                     /* Each match can match in turn */
                     if (step.items.size() * other.items.size() > 1_500)
                         return;
-                    var pairs = step.items.stream().flatMap(left -> other.items.stream().filter(right -> left.isWithin(distance, right)).map(right -> Item.pair(left, right))).toList();
-                    var node = step.node.join(Window.within(seconds(distance), other.node).on(Item::key, Item::key), Item::pair).setMaxParallelism(1 + this.random.nextInt(3));
+                    var pairs = step.items.stream().flatMap(left -> other.items.stream().filter(right -> left.finds(right, before, after)).map(right -> Item.pair(left, right))).toList();
+                    var node = step.node.join(window.on(Item::key, Item::key), Item::pair).setMaxParallelism(1 + this.random.nextInt(3));
                     this.derive(step);
                     this.derive(other);
-                    this.tell(name, node, pairs, true, step.isAggregate || other.isAggregate, step.name + " join" + window);
+                    this.tell(name, node, pairs, true, step.isAggregate || other.isAggregate, step.name + " join" + described);
                 }
                 case 2 -> {
                     long size = 1 + this.random.nextInt(8);
@@ -441,31 +451,48 @@ class RandomTimedFlowsTest
                     });
                     this.tell(name, node, step.items, step, step.name + " through a stream of its own");
                 }
-                case 5 -> this.tell(name, step.node.waitFor(Window.within(seconds(distance), other.node)), step.items, step, step.name + " waitFor" + window);
+                case 5 -> this.tell(name, step.node.waitFor(window), step.items, step, step.name + " waitFor" + described);
                 case 6 -> {
                     String storedName = "stored " + name;
                     String afterName = "after " + name;
                     var stored = this.sink(storedName, other);
-                    var after = new Told(name, step.node.waitFor(Window.within(seconds(distance), stored)), step.items, step.stream, step.isAggregate);
+                    var held = new Told(name, step.node.waitFor(Window.after(seconds(after), stored)), step.items, step.stream, step.isAggregate);
                     this.ends.add(stored);
-                    this.ends.add(this.sink(afterName, after));
-                    this.tell(name, after.node, step.items, step, step.name + " waitFor(" + distance + " s, a sink of " + other.name + ")");
+                    this.ends.add(this.sink(afterName, held));
+                    this.tell(name, held.node, step.items, step, step.name + " waitFor(" + after + " s after, a sink of " + other.name + ")");
                     if (!step.isAggregate && !other.isAggregate)
-                        this.orders.add(() -> this.checkOrder(step, afterName, other, storedName, distance));
+                        this.orders.add(() -> this.checkOrder(step, afterName, other, storedName, after));
                 }
-                default -> {
-                    long wait = this.random.nextInt(6);
+                case 7 -> {
                     var node = step.node
-                        .waitFor(Window.within(seconds(wait), other.node))
-                        .join(Latest.of(Window.within(seconds(distance), other.node).on(Item::key, Item::key)), (item, latest) -> {
-                            /* Another run may miss a value whose stream waits for the item's to be done, and the other way around */
-                            if (this.streams != Streams.RESTART || this.originsOf(step.stream).noneMatch(origin -> this.isFollowedBy(origin, other.stream, new HashSet<>())))
-                                this.checkLatest(item, latest, other, distance);
+                        .join(window.latest().on(Item::key, Item::key), (item, latest) -> {
+                            this.checkLatest(item, latest, step, other, value -> item.finds(value, before, after));
                             return item;
                         })
                     ;
                     this.originsOf(step.stream).forEach(origin -> this.follow(other.stream, origin));
-                    this.tell(name, node, step.items, step, step.name + " waitFor(" + wait + " s, " + other.name + ") join latest" + window);
+                    this.tell(name, node, step.items, step, step.name + " join latest" + described);
+                }
+                case 8 -> {
+                    var node = step.node
+                        .join(Window.latest(other.node), (item, latest) -> {
+                            this.checkLatest(item, latest, step, other, value -> !value.isLate() && value.at <= item.at);
+                            return item;
+                        })
+                    ;
+                    this.originsOf(step.stream).forEach(origin -> this.follow(other.stream, origin));
+                    this.tell(name, node, step.items, step, step.name + " join latest of all " + other.name);
+                }
+                default -> {
+                    var node = step.node
+                        .join(window.soFar().on(Item::key, Item::key), (item, last) -> {
+                            if (!item.isLate() && last.isPresent() && !item.finds(last.get(), before, after))
+                                this.problems.add(item + " reads " + last.get() + " of " + other.name + ", which isn't in its window");
+                            return item;
+                        })
+                    ;
+                    this.originsOf(step.stream).forEach(origin -> this.follow(other.stream, origin));
+                    this.tell(name, node, step.items, step, step.name + " join so far" + described);
                 }
             }
         }
@@ -524,13 +551,16 @@ class RandomTimedFlowsTest
         }
 
         /**
-         * The value read is the one with the highest time up to the item's, within the distance.
+         * The value read is the one with the highest time in the item's window.
          */
-        private void checkLatest(Item item, Optional<Item> latest, Told other, long distance)
+        private void checkLatest(Item item, Optional<Item> latest, Told step, Told other, Predicate<Item> isInWindow)
         {
             if (item.isLate() || item.id.contains(FILLER) || other.isAggregate || this.streams == Streams.GO_QUIET)
                 return;
-            var expected = other.items.stream().filter(value -> value.isWithin(distance, item) && value.at <= item.at).map(Item::at).max(Long::compare);
+            /* Another run may miss a value whose stream waits for the item's to be done, and the other way around */
+            if (this.streams == Streams.RESTART && this.originsOf(step.stream).anyMatch(origin -> this.isFollowedBy(origin, other.stream, new HashSet<>())))
+                return;
+            var expected = other.items.stream().filter(isInWindow).map(Item::at).max(Long::compare);
             if (!latest.map(Item::at).equals(expected))
                 this.problems.add(item + " reads " + latest + " of " + other.name + ", instead of one at " + expected);
         }

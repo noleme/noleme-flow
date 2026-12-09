@@ -28,6 +28,13 @@ class WindowTest
         assertThrows(NullPointerException.class, () -> Window.within(null, stream));
         assertThrows(NullPointerException.class, () -> Window.within(Duration.ZERO, (Sink<?>) null));
         assertDoesNotThrow(() -> Window.within(Duration.ZERO, stream));
+        assertThrows(IllegalArgumentException.class, () -> Window.before(NEGATIVE, stream));
+        assertThrows(IllegalArgumentException.class, () -> Window.after(NEGATIVE, stream));
+        assertThrows(IllegalArgumentException.class, () -> Window.after(NEGATIVE, sink));
+        assertEquals(new Window.OfValues<>(Duration.ofSeconds(1), Duration.ZERO, stream), Window.before(Duration.ofSeconds(1), stream));
+        assertEquals(new Window.OfValues<>(Duration.ZERO, Duration.ofSeconds(1), stream), Window.after(Duration.ofSeconds(1), stream));
+        assertEquals(new Window.OfSink(Duration.ofSeconds(1), Duration.ZERO, sink), Window.before(Duration.ofSeconds(1), sink));
+        assertEquals(new Window.OfSink(Duration.ZERO, Duration.ofSeconds(1), sink), Window.after(Duration.ofSeconds(1), sink));
         assertThrows(NullPointerException.class, () -> Window.within(Duration.ZERO, stream).on(i -> i, null));
         assertThrows(NullPointerException.class, () -> Window.within(Duration.ZERO, stream).on(null, i -> i));
     }

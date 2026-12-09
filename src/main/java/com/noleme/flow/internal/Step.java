@@ -30,8 +30,8 @@ public sealed interface Step
             case ReadInput _, Extract _ -> List.of();
             case Transform(_, _, var input) -> List.of(input);
             case Combine(_, _, var left, var right) -> List.of(left, right);
-            case CombineLatest(_, _, var input, _) -> List.of(input);
-            case CombineLatestWithin(_, _, var input, _, _) -> List.of(input.value());
+            case CombineSoFar(_, _, var input, _) -> List.of(input);
+            case CombineLatestWithin(_, _, var input, _, _, _) -> List.of(input.value());
             case Match(_, _, var left, var right, _, _) -> List.of(left.value(), right.value());
             case ItemTime(_, _, var input, _) -> List.of(input);
             case ItemKey(_, _, var input) -> List.of(input);
@@ -50,7 +50,7 @@ public sealed interface Step
     {
         return switch (this) {
             case Generate _, Match _, AccumulateWindow _ -> true;
-            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, CombineLatest _, CombineLatestWithin _, Load _, Collect _, Accumulate _ -> false;
+            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, CombineSoFar _, CombineLatestWithin _, Load _, Collect _, Accumulate _ -> false;
         };
     }
 
@@ -93,43 +93,58 @@ public sealed interface Step
      */
     record Side(NodeId value, NodeId key) {}
 
+    /**
+     * How far around an item's time a window goes, on each side.
+     */
+    record Span(Duration before, Duration after)
+    {
+        /**
+         * @return the span seen from the other side: if B is up to an hour after A, A is up to an hour before B
+         */
+        Span reversed()
+        {
+            return new Span(this.after, this.before);
+        }
+    }
+
     record Combine(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId left, NodeId right) implements Step {}
 
     /**
-     * Combines its input with the latest value of a step of another stream, if there is one. It doesn't wait for that
-     * step, which is no input of its own.
+     * Combines its input with the last value generated so far by a step of another stream, if there is one. It doesn't wait
+     * for that step, which is no input of its own.
      *
      * @param id the step's id
      * @param actor receives the input's value, then an {@code Optional} of the latest one
      * @param input the step whose value it consumes
      * @param latest the step whose latest value it reads
      */
-    record CombineLatest(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId input, NodeId latest) implements Step {}
+    record CombineSoFar(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId input, NodeId latest) implements Step {}
 
     /**
-     * Combines its input with the latest value of another stream that has the same key, and a time at most
-     * {@code distance} away, if there is one. It doesn't wait for that stream.
+     * Combines its input with the last value of another stream that has the same key, and a time in the span around its own,
+     * if there is one.
      *
      * @param id the step's id
      * @param actor receives the input's value, then an {@code Optional} of the latest one
      * @param input what it consumes
      * @param latest what it reads the latest value of
-     * @param distance how far apart the times of the two may be
+     * @param span where the times of those it reads are, around its own item's
+     * @param waits whether it waits for that stream to be past the span, or takes what is there
      */
-    record CombineLatestWithin(NodeId id, BiTransformer<Object, Object, Object> actor, Side input, Side latest, Duration distance) implements Step {}
+    record CombineLatestWithin(NodeId id, BiTransformer<Object, Object, Object> actor, Side input, Side latest, Span span, boolean waits) implements Step {}
 
     /**
-     * Starts a stream with an item per pair of items, one from each side, that have the same key and times at most
-     * {@code distance} apart.
+     * Starts a stream with an item per pair of items, one from each side, that have the same key, when the time of the right
+     * one is in the span around the left one's.
      *
      * @param id the step's id
      * @param actor makes the item from the two values
      * @param left the stream that joins
      * @param right the stream it joins with
-     * @param distance how far apart the times of the two may be
+     * @param span where the times of the right items are, around a left one's
      * @param maxParallelism how many of the stream's items may be in flight at once
      */
-    record Match(NodeId id, BiTransformer<Object, Object, Object> actor, Side left, Side right, Duration distance, int maxParallelism) implements Step {}
+    record Match(NodeId id, BiTransformer<Object, Object, Object> actor, Side left, Side right, Span span, int maxParallelism) implements Step {}
 
     record Load(NodeId id, Loader<Object> actor, NodeId input) implements Step {}
 

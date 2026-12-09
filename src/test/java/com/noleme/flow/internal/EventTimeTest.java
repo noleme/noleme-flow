@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -13,8 +12,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class EventTimeTest
 {
     private static final Duration HOUR = Duration.ofHours(1);
-    /* Longer than all of time: a distance that never ends */
-    private static final Duration FOREVER = ChronoUnit.FOREVER.getDuration();
 
     @Test
     void testWindowsStartAtMultiplesOfTheirSize()
@@ -48,9 +45,11 @@ class EventTimeTest
     @Test
     void testNothingOverflows()
     {
-        assertFalse(EventTime.isPast(Instant.EPOCH, Instant.EPOCH, FOREVER));
-        assertTrue(EventTime.isPast(EventTime.COMPLETE, Instant.EPOCH, FOREVER));
-        assertEquals(Instant.MIN, EventTime.minus(Instant.EPOCH, FOREVER));
-        assertEquals(Instant.MAX, EventTime.plus(Instant.EPOCH, FOREVER));
+        assertFalse(EventTime.isPast(Instant.EPOCH, Instant.EPOCH, EventTime.FOREVER));
+        assertTrue(EventTime.isPast(EventTime.COMPLETE, Instant.EPOCH, EventTime.FOREVER));
+        assertEquals(Instant.MIN, EventTime.minus(Instant.EPOCH, EventTime.FOREVER));
+        assertEquals(Instant.MAX, EventTime.plus(Instant.EPOCH, EventTime.FOREVER));
+        assertEquals(Instant.MIN, EventTime.minus(Instant.EPOCH, Duration.ofDays(1_000_000_000_000L)));
+        assertEquals(Instant.MAX, EventTime.plus(Instant.EPOCH, Duration.ofDays(1_000_000_000_000L)));
     }
 }

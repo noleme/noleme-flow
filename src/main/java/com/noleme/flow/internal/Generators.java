@@ -19,7 +19,7 @@ import java.util.TreeMap;
  * The generators of a run's streams, from their creation to their closing, and the callbacks of the items they generated
  * ({@link Next.Item#onDone()}). Owned by a single thread: the runtime's loop, which also runs the callbacks.
  * <p>
- * An item is done once it closed, nothing keeps it ({@code Latest}, a window, an item made from it that isn't done, or items
+ * An item is done once it closed, nothing keeps it (a window, a join that may read its value, an item made from it that isn't done, or items
  * that read it in a window and may be generated again),
  * and what accumulated it is done: the item enclosing its stream, or the run at the root. A generator can be closed once its
  * stream closed and none of its items' callbacks is left to run, or as the run ends.

@@ -1,7 +1,7 @@
 package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
-import com.noleme.flow.Latest;
+import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.RunException;
@@ -110,7 +110,7 @@ class GeneratorContractTest
             return i;
         });
         var sink = Flow.stream(() -> new Tracked("rows", log, 10).waitingFor(10, "status 3"))
-            .join(Latest.of(status), (i, _) -> i)
+            .join(Window.soFar(status), (i, _) -> i)
             .sink(i -> log.add("sink " + i))
         ;
 

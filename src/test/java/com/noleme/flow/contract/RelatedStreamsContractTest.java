@@ -1,7 +1,7 @@
 package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
-import com.noleme.flow.Latest;
+import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.RunException;
@@ -102,7 +102,7 @@ class RelatedStreamsContractTest
         var status = Flow.stream(() -> script(when(() -> joined.get() == 1, "a"), when(() -> joined.get() == 2, "b"), now("c"))).pipe(s -> s + "!");
         status.sink(_ -> statuses.incrementAndGet());
         var result = Flow.stream(() -> script(now(1), when(() -> statuses.get() == 1, 2), when(() -> statuses.get() == 3, 3), when(() -> joined.get() == 3, 4)))
-            .join(Latest.of(status), (i, latest) -> i + latest.orElse("-"))
+            .join(Window.soFar(status), (i, latest) -> i + latest.orElse("-"))
             .pipe(s -> count(joined, s))
             .accumulate(List::copyOf)
             .collect()
@@ -124,7 +124,7 @@ class RelatedStreamsContractTest
                 int before = statuses.get();
                 return script(now(1), when(() -> statuses.get() == before + 1, 2));
             })
-            .join(Latest.of(status), (i, latest) -> i + latest.orElse("-"))
+            .join(Window.soFar(status), (i, latest) -> i + latest.orElse("-"))
             .pipe(s -> count(joined, s))
             .accumulate(List::copyOf)
             .collect()
@@ -153,7 +153,7 @@ class RelatedStreamsContractTest
         var tried = new AtomicInteger();
         source.sink(_ -> tried.incrementAndGet());
         var result = Flow.stream(() -> script(when(() -> statuses.get() == 1 && tried.get() == 2, 1), when(() -> statuses.get() == 2, 2)))
-            .join(Latest.of(status), (i, latest) -> i + latest.orElse("-"))
+            .join(Window.soFar(status), (i, latest) -> i + latest.orElse("-"))
             .pipe(s -> count(joined, s))
             .accumulate(List::copyOf)
             .collect()
@@ -173,8 +173,8 @@ class RelatedStreamsContractTest
         var plus = status.join(status.pipe(i -> i * 10), Integer::sum).accumulate(List::copyOf);
         var all = status.accumulate(List::copyOf);
         var result = Flow.stream(() -> script(when(() -> statuses.get() == 3, 0)))
-            .join(Latest.of(status), (_, latest) -> latest.orElse(-1))
-            .join(Latest.of(status), (first, second) -> List.of(first, second.orElse(-1)))
+            .join(Window.soFar(status), (_, latest) -> latest.orElse(-1))
+            .join(Window.soFar(status), (first, second) -> List.of(first, second.orElse(-1)))
             .accumulate(List::copyOf)
             .join(all, (latest, values) -> List.of(latest, values))
             .join(plus, (others, sums) -> List.of(others, sums))
@@ -193,11 +193,11 @@ class RelatedStreamsContractTest
     void testSideOnlyStreamsEndWithTheOnesTheyServe(Runtimes runtime) throws Exception
     {
         var far = Flow.stream(() -> endless(now(100)));
-        var near = Flow.stream(() -> endless(now(10))).join(Latest.of(far), (i, _) -> i);
+        var near = Flow.stream(() -> endless(now(10))).join(Window.soFar(far), (i, _) -> i);
         var control = Flow.<String>stream(() -> endless());
         var result = Flow.stream(() -> script(now(1), now(2)))
             .until(control, "halt"::equals)
-            .join(Latest.of(near), (i, _) -> i)
+            .join(Window.soFar(near), (i, _) -> i)
             .accumulate(List::copyOf)
             .collect()
         ;
@@ -265,7 +265,7 @@ class RelatedStreamsContractTest
         sums.sink(_ -> summed.incrementAndGet());
         var result = Flow.stream(() -> endless(when(() -> summed.get() == 1, "a"), when(() -> summed.get() == 2, "b")))
             .until(sums, sum -> sum == 33)
-            .join(Latest.of(sums), (s, sum) -> s + sum.orElse(0))
+            .join(Window.soFar(sums), (s, sum) -> s + sum.orElse(0))
             .stream(s -> script(now(s + "x"), now(s + "y")))
             .accumulate(List::copyOf)
             .pipe(list -> count(joined, list))

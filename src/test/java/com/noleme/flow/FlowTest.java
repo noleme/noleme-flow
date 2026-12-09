@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.noleme.flow.Flow.nonFatal;
@@ -230,7 +231,7 @@ public class FlowTest
     {
         var control = Flow.stream(() -> Next::<Integer>end);
         var stream = Flow.stream(() -> Next::<Integer>end).until(control, i -> i == 0);
-        var joined = stream.join(Latest.of(control), (i, latest) -> i + latest.orElse(0));
+        var joined = stream.join(Window.soFar(control), (i, latest) -> i + latest.orElse(0));
         var plain = stream.join(stream, Integer::sum);
 
         var signal = stream.getSignals().getFirst();
@@ -238,8 +239,8 @@ public class FlowTest
         Assertions.assertEquals(List.of(stream), signal.getRelated());
         Assertions.assertEquals(List.of(), stream.getRequirements());
 
-        Assertions.assertTrue(joined.joinsLatest());
-        Assertions.assertFalse(plain.joinsLatest());
+        Assertions.assertEquals(Optional.of(Window.soFar(control)), joined.getLast());
+        Assertions.assertEquals(Optional.empty(), plain.getLast());
         Assertions.assertEquals(List.of(stream), joined.getRequirements());
         Assertions.assertEquals(List.of(stream, control), joined.getUpstream());
         Assertions.assertEquals(List.of(control), joined.getRelated());

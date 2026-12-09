@@ -4,7 +4,6 @@ import com.noleme.flow.Flow;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
 import com.noleme.flow.FlowOut;
-import com.noleme.flow.Latest;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.node.Node;
@@ -478,7 +477,7 @@ class SchedulerTest
     {
         var status = Flow.stream(() -> Next::<Integer>end).name("status");
         var acc = Flow.stream(() -> Next::<Integer>end).setMaxParallelism(2).name("gen")
-            .join(Latest.of(status), (i, _) -> i).name("join")
+            .join(Window.soFar(status), (i, _) -> i).name("join")
             .accumulate(List::copyOf).name("acc")
         ;
         var script = new Script(OptionalInt.empty(), acc);

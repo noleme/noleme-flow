@@ -20,7 +20,7 @@ import java.util.function.Supplier;
 public final class Heap implements AutoCloseable
 {
     private final Map<Slot, Entry> values = new HashMap<>();
-    /* For each step read through Latest, the slot of its latest value, which it holds */
+    /* For each step whose last value so far is read, the slot of that value, which it holds */
     private final Map<NodeId, Slot> latest = new HashMap<>();
     private final Optional<EncodedValues> encoded;
 

@@ -24,8 +24,7 @@ import java.util.function.Function;
 public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
 {
     private final BiTransformer<I1, I2, O> actor;
-    private final boolean latest;
-    private final Optional<Window.Keyed<?, ?>> window;
+    private final Optional<Window.LastValue> last;
 
     /**
      *
@@ -37,30 +36,17 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
     {
         super(input1, input2);
         this.actor = actor;
-        this.latest = false;
-        this.window = Optional.empty();
+        this.last = Optional.empty();
     }
 
     /**
-     * Joins with the latest value of another stream: {@code I2} is then an {@code Optional} of that stream's values.
+     * Joins with the last value of another stream: {@code I2} is then an {@code Optional} of that stream's values.
      */
-    Join(FlowOut<I1> input, Latest<?> latest, BiTransformer<I1, I2, O> actor)
+    Join(FlowOut<I1> input, Window.LastValue last, BiTransformer<I1, I2, O> actor)
     {
-        super(input, latest);
+        super(input, last);
         this.actor = actor;
-        this.latest = true;
-        this.window = Optional.empty();
-    }
-
-    /**
-     * Joins with the latest value of a window: {@code I2} is then an {@code Optional} of the other stream's values.
-     */
-    Join(FlowOut<I1> input, Window.Keyed<I1, ?> window, BiTransformer<I1, I2, O> actor)
-    {
-        super(input, new Latest<>(window.window().other()));
-        this.actor = actor;
-        this.latest = true;
-        this.window = Optional.of(window);
+        this.last = Optional.of(last);
     }
 
     /**
@@ -73,19 +59,11 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
     }
 
     /**
-     * @return whether the second input is the latest value of another stream, which the join doesn't wait for
+     * @return what the second input is, if it's the last value of another stream
      */
-    public boolean joinsLatest()
+    public Optional<Window.LastValue> getLast()
     {
-        return this.latest;
-    }
-
-    /**
-     * @return the window the latest value is read from, if it is read from one
-     */
-    public Optional<Window.Keyed<?, ?>> getWindow()
-    {
-        return this.window;
+        return this.last;
     }
 
     @Override
