@@ -2,7 +2,6 @@ package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
-import com.noleme.flow.Latest;
 import com.noleme.flow.Pipe;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
@@ -151,32 +150,143 @@ class WindowContractTest
         Assertions.assertEquals(6, this.done.size());
     }
 
-    /* The latest cancel of the same shipment, if there is one within the distance. An item that waited for a stream finds
-       everything it waited for */
+    /* The last cancel of the same shipment, if its window has one */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testTheLatestValueOfAKey(Runtimes runtime) throws Exception
     {
         var cancels = this.timed(at("b", 1), at("a", 2), at("a", 3), at("a", 30));
         var shipments = this.timed(at("a", 4), at("b", 5), at("c", 6), at("a", 14));
-        var result = shipments.waitFor(Window.within(TEN_MINUTES, cancels)).join(Latest.of(within(cancels)), (shipment, cancel) -> shipment.key + cancel.map(Event::minute).map(String::valueOf).orElse("-")).accumulate(List::copyOf).collect();
+        var result = shipments.join(latestWithin(cancels), (shipment, cancel) -> shipment.key + cancel.map(Event::minute).map(String::valueOf).orElse("-")).accumulate(List::copyOf).collect();
 
         Assertions.assertEquals(List.of("a3", "b1", "c-", "a-"), runtime.run(result).get(result));
     }
 
-    /* What comes after an item doesn't count, even if it's there: an order pays the price of its time */
+    /* "Which orders are paid within 10 minutes?" The payments come after the orders, and later still: each order waits for its
+       own, and none is said to be unpaid by mistake. A payment before the order, or too late, isn't one for it */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
-    void testTheLatestValueIsNeverFromTheFuture(Runtimes runtime) throws Exception
+    void testTheLatestValueAfterAnItem(Runtimes runtime) throws Exception
+    {
+        var payments = this.timed(at("b", 4), at("a", 7), at("c", 10), at("a", 15), at("d", 21), at("a", 40)).pipe(payment -> {
+            Thread.sleep(10);
+            return payment;
+        });
+        var result = this.timed(at("a", 5), at("b", 5), at("c", 10), at("d", 10), at("a", 30))
+            .join(Window.after(TEN_MINUTES, payments).latest().on(order -> order.key, payment -> payment.key), (order, payment) -> order.key + order.minute + payment.map(paid -> " paid at " + paid.minute).orElse(" unpaid"))
+            .accumulate(List::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(List.of("a5 paid at 15", "b5 unpaid", "c10 paid at 10", "d10 unpaid", "a30 paid at 40"), runtime.run(result).get(result));
+        Assertions.assertEquals(11, this.done.size());
+    }
+
+    /* A window on one side of an item only has what is on that side, the item's own time included */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testMatchesOnOneSide(Runtimes runtime) throws Exception
+    {
+        var labels = this.timed(at("a", 9), at("a", 10), at("a", 20), at("a", 30), at("a", 31));
+        var shipments = this.timed(at("a", 20));
+        var before = shipments.join(Window.before(TEN_MINUTES, labels).on(Event::key, Event::key), (_, label) -> label.minute).accumulate(Set::copyOf).collect();
+        var after = shipments.join(Window.after(TEN_MINUTES, labels).on(Event::key, Event::key), (_, label) -> label.minute).accumulate(Set::copyOf).collect();
+        var within = shipments.join(within(labels), (_, label) -> label.minute).accumulate(Set::copyOf).collect();
+
+        var output = runtime.run(before, after, within);
+
+        Assertions.assertEquals(Set.of(10L, 20L), output.get(before));
+        Assertions.assertEquals(Set.of(20L, 30L), output.get(after));
+        Assertions.assertEquals(Set.of(10L, 20L, 30L), output.get(within));
+        Assertions.assertEquals(6, this.done.size());
+    }
+
+    /* What comes after an item isn't in a window before it, even if it's there: an order pays the price of its time */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAWindowBeforeAnItemHasNothingFromTheFuture(Runtimes runtime) throws Exception
     {
         var prices = this.timed(at("a", 0), at("a", 10), at("a", 10), at("a", 20));
         var result = this.timed(at("a", 5), at("a", 10), at("a", 21), at("a", 31))
-            .waitFor(Window.within(TEN_MINUTES, prices))
-            .join(Latest.of(within(prices)), (order, price) -> order.minute + " pays " + price.map(Event::minute).map(String::valueOf).orElse("nothing"))
+            .join(Window.before(TEN_MINUTES, prices).latest().on(Event::key, Event::key), (order, price) -> order.minute + " pays " + price.map(Event::minute).map(String::valueOf).orElse("nothing"))
             .accumulate(List::copyOf).collect()
         ;
 
         Assertions.assertEquals(List.of("5 pays 0", "10 pays 10", "21 pays 20", "31 pays nothing"), runtime.run(result).get(result));
+    }
+
+    /* "Which rate applies?" The last one up to the order's time, however old it is and whatever its key. The rates are slow to
+       come: each order waits for its own */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testTheLatestValueOfAll(Runtimes runtime) throws Exception
+    {
+        var rates = this.timed(at("first", 10), at("second", 20), at("corrected", 20), at("last", 5_000)).pipe(rate -> {
+            Thread.sleep(10);
+            return rate;
+        });
+        var result = this.timed(at("a", 5), at("b", 10), at("c", 19), at("d", 4_999), at("e", 9_999))
+            .join(Window.latest(rates), (order, rate) -> order.key + " " + rate.map(Event::key).orElse("none"))
+            .accumulate(List::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(List.of("a none", "b first", "c first", "d corrected", "e last"), runtime.run(result).get(result));
+        Assertions.assertEquals(9, this.done.size());
+    }
+
+    /* No other rate comes, and they may be quiet: the order takes the one there is */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testTheLatestValueOfAQuietStream(Runtimes runtime) throws Exception
+    {
+        var rates = Flow.stream(() -> new Endless(List.of(), 0, List.of(at("first", 10)))).timed(Event::time, IN_ORDER.idleAfter(Duration.ofMillis(50)));
+        var result = this.timed(at("a", 20), at("b", 9_999))
+            .join(Window.latest(rates), (order, rate) -> order.key + " " + rate.map(Event::key).orElse("none"))
+            .accumulate(List::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(List.of("a first", "b first"), runtime.run(result).get(result));
+    }
+
+    /* "Where is each vehicle?" What has arrived is enough, although more could come at any time: an old position isn't told, nor
+       one that is still to come at the time of the question */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testTheLastValueOfAKeySoFar(Runtimes runtime) throws Exception
+    {
+        var arrived = new CopyOnWriteArrayList<String>();
+        var events = List.of(at("a", 0), at("c", 1), at("b", 11), at("a", 12), at("a", 16));
+        int[] next = { 0 };
+        var positions = this.stream(() -> () -> {
+            if (next[0] < events.size())
+                return Next.item(events.get(next[0]++));
+            /* It yields one at a time: it's asked for another once those are there */
+            arrived.add("all");
+            Thread.sleep(1);
+            return Next.skip();
+        }).timed(Event::time, IN_ORDER);
+        var result = this.scripted(arrived, 1, at("a", 15), at("b", 15), at("c", 15), at("d", 15), at("a", 100))
+            .join(Window.before(TEN_MINUTES, positions).soFar().on(Event::key, Event::key), (vehicle, position) -> vehicle.key + position.map(Event::minute).map(String::valueOf).orElse("-"))
+            .accumulate(List::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(List.of("a12", "b11", "c-", "d-", "a-"), runtime.run(result).get(result));
+    }
+
+    /* Nothing has arrived, nor ever will: nothing waits for it */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testNothingWaitsForTheLastValueSoFar(Runtimes runtime) throws Exception
+    {
+        var positions = Flow.stream(() -> new Endless(List.of(), 0, List.of())).timed(Event::time, IN_ORDER);
+        var vehicles = this.timed(at("a", 0), at("a", 1_000));
+        var keyed = vehicles.join(Window.within(TEN_MINUTES, positions).soFar().on(Event::key, Event::key), (_, position) -> position.isPresent()).accumulate(List::copyOf).collect();
+        var ofAll = vehicles.join(Window.soFar(positions), (_, position) -> position.isPresent()).accumulate(List::copyOf).collect();
+
+        var output = runtime.run(keyed, ofAll);
+
+        Assertions.assertEquals(List.of(false, false), output.get(keyed));
+        Assertions.assertEquals(List.of(false, false), output.get(ofAll));
+        Assertions.assertEquals(2, this.done.size());
     }
 
     /* A shipment that isn't done is read again by another run, and has to find the same cancel: that one isn't done either */
@@ -187,8 +297,7 @@ class WindowContractTest
         var cancels = this.timed(at("cancel", 0), at("later cancel", 100));
         var seen = new CopyOnWriteArrayList<String>();
         var result = this.timed(at("shipment", 5), at("later shipment", 200))
-            .waitFor(Window.within(TEN_MINUTES, cancels))
-            .join(Latest.of(Window.within(TEN_MINUTES, cancels).on(_ -> 0, _ -> 0)), (shipment, cancel) -> shipment.key + cancel.map(Event::key))
+            .join(Window.within(TEN_MINUTES, cancels).latest().on(_ -> 0, _ -> 0), (shipment, cancel) -> shipment.key + cancel.map(Event::key))
             .pipe(read -> {
                 seen.add(read);
                 return read;
@@ -221,8 +330,7 @@ class WindowContractTest
 
         runtime.run(this.stream(at("first", 8), at("second", 5), at("last", 200))
             .timed(Event::time, Watermarks.bounded(Duration.ofMinutes(5)))
-            .waitFor(Window.within(TEN_MINUTES, cancels))
-            .join(Latest.of(within(cancels)), (shipment, cancel) -> shipment.key + " cancelled: " + cancel.isPresent())
+            .join(latestWithin(cancels), (shipment, cancel) -> shipment.key + " cancelled: " + cancel.isPresent())
             .waitFor(Window.within(Duration.ZERO, approvals))
             .sink(sunk::add)
         );
@@ -246,8 +354,7 @@ class WindowContractTest
             .timed(Event::time, IN_ORDER.idleAfter(Duration.ofMillis(50)))
         ;
         var result = this.timed(at("a", 5))
-            .waitFor(Window.within(TEN_MINUTES, labels))
-            .join(Latest.of(within(labels)), (_, label) -> label.isPresent())
+            .join(latestWithin(labels), (_, label) -> label.isPresent())
             .accumulate(List::copyOf).collect()
         ;
 
@@ -377,17 +484,17 @@ class WindowContractTest
         Assertions.assertEquals(List.of(at("a", 5), at("a", 15)), sunk);
     }
 
-    /* The cancels wait themselves, and take a while to tell their keys: the shipment waits for those too */
+    /* The cancels wait themselves, and take a while to tell their keys: the shipment waits for those */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
-    void testAWaitCoversTheKeysOfALatest(Runtimes runtime) throws Exception
+    void testTheLatestWaitsForKeys(Runtimes runtime) throws Exception
     {
         var cancels = this.timed(at("a", 0)).waitFor(Window.within(TEN_MINUTES, this.timed(at("anything", 0))));
-        var latest = Latest.of(Window.within(TEN_MINUTES, cancels).on(Event::key, (Event cancel) -> {
+        var latest = Window.within(TEN_MINUTES, cancels).latest().on(Event::key, (Event cancel) -> {
             Thread.sleep(50);
             return cancel.key;
-        }));
-        var result = this.timed(at("a", 5)).waitFor(Window.within(TEN_MINUTES, cancels)).join(latest, (_, cancel) -> cancel.isPresent()).accumulate(List::copyOf).collect();
+        });
+        var result = this.timed(at("a", 5)).join(latest, (_, cancel) -> cancel.isPresent()).accumulate(List::copyOf).collect();
 
         Assertions.assertEquals(List.of(true), runtime.run(result).get(result));
     }
@@ -399,7 +506,7 @@ class WindowContractTest
     {
         var result = this.timed(at("a", 0), at("left out", 1), at("c", 2))
             .interruptIf(event -> event.key.equals("left out"))
-            .join(Latest.of(within(this.timed(at("a", 0)))), (event, _) -> event.key)
+            .join(latestWithin(this.timed(at("a", 0))), (event, _) -> event.key)
             .accumulate(List::copyOf).collect()
         ;
 
@@ -833,7 +940,7 @@ class WindowContractTest
         var labels = this.timed(at("a", 1));
         var window = Window.within(TEN_MINUTES, labels).on((List<String> all) -> all.isEmpty() ? "a" : all.getFirst().substring(0, 1), Event::key);
         parts.join(window, (all, label) -> all + label.key).sink(log::add);
-        parts.waitFor(Window.within(TEN_MINUTES, labels)).join(Latest.of(window), (all, label) -> all + label.map(Event::key).orElse("-")).sink(all -> log.add("latest " + all));
+        parts.join(new Window.KeyedLast<>(window, true), (all, label) -> all + label.map(Event::key).orElse("-")).sink(all -> log.add("latest " + all));
         var perHour = parts.accumulate(Window.tumbling(Duration.ofHours(1)), (_, all) -> List.copyOf(all).toString()).accumulate(List::copyOf).collect();
 
         Assertions.assertEquals(List.of("[[a1, a2]]"), runtime.run(perHour).get(perHour));
@@ -899,7 +1006,7 @@ class WindowContractTest
         var statuses = this.timed(at("a", 1), at("a", 21));
         var stored = shipments.waitFor(Window.within(TEN_MINUTES, statuses)).pipe(shipment -> shipment);
         var confirmed = statuses.waitFor(Window.within(TEN_MINUTES, stored)).pipe(status -> status);
-        var result = shipments.join(Latest.of(within(confirmed)), (shipment, _) -> shipment.minute).accumulate(List::copyOf).collect();
+        var result = shipments.join(latestWithin(confirmed), (shipment, _) -> shipment.minute).accumulate(List::copyOf).collect();
         var all = confirmed.accumulate(List::copyOf).collect();
 
         var output = runtime.run(result, all);
@@ -917,7 +1024,7 @@ class WindowContractTest
         var window = Window.within(TEN_MINUTES, this.timed(at("a", 0))).on((Event _) -> (String) null, _ -> null);
         var shipments = this.timed(at("b", 1));
         var joined = shipments.join(window, (shipment, label) -> shipment.key + label.key).accumulate(List::copyOf).collect();
-        var latest = shipments.waitFor(Window.within(TEN_MINUTES, window.window().other())).join(Latest.of(window), (_, label) -> label.map(Event::key).orElse("none")).accumulate(List::copyOf).collect();
+        var latest = shipments.join(new Window.KeyedLast<>(window, true), (_, label) -> label.map(Event::key).orElse("none")).accumulate(List::copyOf).collect();
 
         var output = runtime.run(joined, latest);
 
@@ -983,7 +1090,7 @@ class WindowContractTest
         ;
         var matches = joined.accumulate(List::copyOf).collect();
         var perHour = joined.accumulate(Window.tumbling(Duration.ofHours(1)), (_, all) -> all.size()).accumulate(List::copyOf).collect();
-        var latest = left.join(Latest.of(within(right)), (shipment, _) -> shipment).accumulate(Collection::size).collect();
+        var latest = left.join(latestWithin(right), (shipment, _) -> shipment).accumulate(Collection::size).collect();
 
         var output = runtime.run(matches, perHour, latest);
 
@@ -1076,6 +1183,11 @@ class WindowContractTest
     private static Window.Keyed<Event, Event> within(FlowOut<Event> other)
     {
         return Window.within(TEN_MINUTES, other).on(Event::key, Event::key);
+    }
+
+    private static Window.KeyedLast<Event, Event> latestWithin(FlowOut<Event> other)
+    {
+        return Window.within(TEN_MINUTES, other).latest().on(Event::key, Event::key);
     }
 
     private static Event logged(List<String> log, Event event, String as)

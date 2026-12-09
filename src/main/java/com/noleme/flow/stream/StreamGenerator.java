@@ -133,7 +133,7 @@ public final class StreamGenerator<I, O> extends SimpleNode<Function<I, Generato
      * What waits for another stream, in this one or in one made from it, doesn't keep that stream going, even if this
      * generator has ended: it's dropped, unless that stream goes on for itself and brings what is missing.
      * <p>
-     * A stream that only serves others, as a signal or as a {@code Latest}, ends with the last stream it serves. One with a
+     * A stream that only serves others, as a signal or for its last value, ends with the last stream it serves. One with a
      * sink or an accumulation goes on to its own end, whoever waits for that sink: if it's endless, it needs its own
      * {@code until}. Both streams must be started once per run: otherwise the compilation fails with a
      * {@code CompilationException}.

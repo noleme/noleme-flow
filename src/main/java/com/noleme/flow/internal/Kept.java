@@ -18,18 +18,19 @@ import java.util.TreeMap;
  */
 final class Kept
 {
-    private final Duration distance;
+    /* Around the time of an item it keeps, where those of the other stream that may need it are */
+    private final Step.Span span;
     /* By key, then by time */
     private final Map<Object, NavigableMap<Rank, Entry>> byKey = new HashMap<>();
     /* When each can go. One that was replaced comes twice, and the first counts */
     private final Queue<Expiry> expiries = new PriorityQueue<>(Comparator.comparing(Expiry::last));
 
     /**
-     * @param distance how far apart the times of two items that relate may be
+     * @param span where the items that may need one it keeps are, around that one's time
      */
-    Kept(Duration distance)
+    Kept(Step.Span span)
     {
-        this.distance = distance;
+        this.span = span;
     }
 
     /**
@@ -39,13 +40,16 @@ final class Kept
     {
         var entry = new Entry(item, key, time);
         this.byKey.computeIfAbsent(key, _ -> new TreeMap<>()).put(entry.rank(), entry);
-        this.expiries.add(new Expiry(EventTime.plus(time, this.distance), entry));
+        /* One that is needed for ever would leave its expiry behind once replaced */
+        var last = EventTime.plus(time, this.span.after());
+        if (last.isBefore(EventTime.COMPLETE))
+            this.expiries.add(new Expiry(last, entry));
         return entry;
     }
 
     /**
-     * Keeps an item that is preferred to those before it, which are kept for as long as an item with a time before this
-     * one's may come.
+     * Keeps an item that is preferred to those before it, which are kept for as long as an item too early to need this one
+     * may come.
      */
     void addLatest(StreamGroup.Item item, Object key, Instant time)
     {
@@ -56,31 +60,31 @@ final class Kept
     }
 
     /**
-     * @return the entries with that key that are within the distance of that time, in generation order
+     * @return the entries with that key that an item of the other stream at that time needs, in generation order
      */
-    List<Entry> within(Object key, Instant time)
+    List<Entry> neededAt(Object key, Instant time)
     {
         var sameKey = this.byKey.get(key);
         if (sameKey == null)
             return List.of();
-        return sameKey.subMap(new Rank(EventTime.minus(time, this.distance), 0), true, Rank.lastAt(EventTime.plus(time, this.distance)), true).values().stream()
+        return sameKey.subMap(new Rank(this.firstNeededAt(time), 0), true, Rank.lastAt(this.lastNeededAt(time)), true).values().stream()
             .sorted(Comparator.comparing(entry -> entry.item.scope().index()))
             .toList()
         ;
     }
 
     /**
-     * @return the last entry with that key at that time or before it, if it's within the distance. Among those of one time,
-     *         the last is the one generated last
+     * @return the last entry with that key that an item of the other stream at that time needs, if there is one. Among those
+     *         of one time, the last is the one generated last
      */
-    Optional<Entry> latest(Object key, Instant time)
+    Optional<Entry> latestNeededAt(Object key, Instant time)
     {
         var sameKey = this.byKey.get(key);
         if (sameKey == null)
             return Optional.empty();
-        return Optional.ofNullable(sameKey.floorEntry(Rank.lastAt(time)))
+        return Optional.ofNullable(sameKey.floorEntry(Rank.lastAt(this.lastNeededAt(time))))
             .map(Map.Entry::getValue)
-            .filter(entry -> !entry.time.isBefore(EventTime.minus(time, this.distance)))
+            .filter(entry -> !entry.time.isBefore(this.firstNeededAt(time)))
         ;
     }
 
@@ -91,6 +95,9 @@ final class Kept
      */
     List<Entry> expire(Instant watermark)
     {
+        if (watermark.equals(EventTime.COMPLETE))
+            return this.clear();
+
         List<Entry> expired = new ArrayList<>();
         while (!this.expiries.isEmpty() && EventTime.isPast(watermark, this.expiries.peek().last(), Duration.ZERO))
         {
@@ -106,7 +113,13 @@ final class Kept
      */
     List<Entry> clear()
     {
-        return this.expire(EventTime.COMPLETE);
+        var all = this.byKey.values().stream()
+            .flatMap(sameKey -> sameKey.values().stream())
+            .toList()
+        ;
+        this.byKey.clear();
+        this.expiries.clear();
+        return all;
     }
 
     boolean isEmpty()
@@ -114,9 +127,27 @@ final class Kept
         return this.byKey.isEmpty();
     }
 
+    /**
+     * @return how many entries are to expire, those that were replaced and can't go yet included
+     */
+    int pending()
+    {
+        return this.expiries.size();
+    }
+
+    private Instant firstNeededAt(Instant time)
+    {
+        return EventTime.minus(time, this.span.after());
+    }
+
+    private Instant lastNeededAt(Instant time)
+    {
+        return EventTime.plus(time, this.span.before());
+    }
+
     private void replace(Entry older, Entry newer)
     {
-        this.expiries.add(new Expiry(EventTime.minus(newer.time, Duration.ofNanos(1)), older));
+        this.expiries.add(new Expiry(EventTime.minus(EventTime.minus(newer.time, this.span.before()), Duration.ofNanos(1)), older));
     }
 
     private boolean remove(Entry entry)

@@ -1,7 +1,6 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
-import com.noleme.flow.Latest;
 import com.noleme.flow.Pipe;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
@@ -312,7 +311,7 @@ class ParallelLoopTest
         var window = Window.within(Duration.ofSeconds(2), streams.getLast()).on((Integer _) -> 0, _ -> 0);
         var joined = streams.getFirst().join(window, Integer::sum).setMaxParallelism(2);
         joined.accumulate(Window.tumbling(Duration.ofSeconds(10)), (_, sums) -> sums.size()).sink(_ -> {});
-        streams.getFirst().join(Latest.of(window), (_, latest) -> latest.isPresent()).sink(_ -> {});
+        streams.getFirst().join(new Window.KeyedLast<>(window, true), (_, latest) -> latest.isPresent()).sink(_ -> {});
 
         new ParallelLoop(Compiler.compile(List.of(joined)), () -> heap).run(Input.empty(), new OutputMap(), Runnable::run, OptionalInt.empty());
 

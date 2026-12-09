@@ -28,7 +28,8 @@ public sealed interface Next<O>
          *     <li>How its steps ended doesn't matter, an interruption included.</li>
          *     <li>An item that went into an accumulation is done along with what accumulated it: the enclosing item, for a
          *     nested stream, or the whole run.</li>
-         *     <li>An item whose value is read through {@code Latest} isn't done until a later one replaces it.</li>
+         *     <li>An item whose value a join reads as the last one ({@code Window.latest}, {@code Window.soFar}) isn't done
+         *     until a later one replaces it, or its window is over.</li>
          * </ul>
          * If the run fails first, or ends while the item is still held, the callback never runs.
          * <p>

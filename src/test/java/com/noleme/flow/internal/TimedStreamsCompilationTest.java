@@ -2,7 +2,6 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
-import com.noleme.flow.Latest;
 import com.noleme.flow.Pipe;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
@@ -67,7 +66,7 @@ class TimedStreamsCompilationTest
             var match = Assertions.assertInstanceOf(Step.Match.class, flow.steps().get(id(flow, "joined")));
             Assertions.assertEquals(new Step.Side(id(flow, "a@"), id(flow, "joined/key")), match.left());
             Assertions.assertEquals(new Step.Side(id(flow, "b@"), id(flow, "joined/other key")), match.right());
-            Assertions.assertEquals(DISTANCE, match.distance());
+            Assertions.assertEquals(new Step.Span(DISTANCE, DISTANCE), match.span());
             Assertions.assertEquals(3, match.maxParallelism());
             Assertions.assertEquals("1-2", match.actor().transform(1, 2));
             Assertions.assertEquals("left 1", key(flow, match.left()).transform(1));
@@ -90,27 +89,74 @@ class TimedStreamsCompilationTest
         }
     }
 
-    /* A join that reads the latest value runs in its own stream, and only waits for its own key */
+    /* A join that reads the latest value runs in its own stream, and waits for the other one until the end of its window */
     @Test
     void testTheLatestValueOfAWindow() throws Exception
     {
-        var joined = timed("a").join(Latest.of(window(timed("b"))), (x, latest) -> x + latest.orElse(0)).name("joined");
+        var joined = timed("a").join(latest(timed("b")), (x, latest) -> x + latest.orElse(0)).name("joined");
         var flow = compile(joined.sink(_ -> {}));
 
         Assertions.assertEquals(2, segments(flow).size());
         var step = Assertions.assertInstanceOf(Step.CombineLatestWithin.class, flow.steps().get(id(flow, "joined")));
         Assertions.assertEquals(new Step.Side(id(flow, "a@"), id(flow, "joined/key")), step.input());
         Assertions.assertEquals(new Step.Side(id(flow, "b@"), id(flow, "joined/other key")), step.latest());
-        Assertions.assertEquals(DISTANCE, step.distance());
+        Assertions.assertEquals(new Step.Span(DISTANCE, DISTANCE), step.span());
+        Assertions.assertEquals("left 1", key(flow, step.input()).transform(1));
+        Assertions.assertEquals("right 1", key(flow, step.latest()).transform(1));
+        Assertions.assertEquals(
+            List.of(new Requirement.SameScope(id(flow, "a@")), new Requirement.SameScope(id(flow, "joined/key")), new Requirement.Passed(id(flow, "joined/other key"), id(flow, "b"), DISTANCE)),
+            flow.requirements().get(id(flow, "joined"))
+        );
+        Assertions.assertEquals(List.of(id(flow, "joined")), flow.dependents().get(id(flow, "joined/other key")));
+        Assertions.assertEquals(2, flow.consumersOf(id(flow, "a@")));
+        Assertions.assertEquals(Map.of(id(flow, "b"), List.of(id(flow, "a"))), flow.users());
+    }
+
+    /* It takes what is there: it waits for its own key only, and the other stream still ends with it */
+    @Test
+    void testTheLastValueSoFarOfAWindow() throws Exception
+    {
+        var joined = timed("a").join(Window.within(DISTANCE, timed("b")).soFar().on(i -> "left " + i, i -> "right " + i), (x, last) -> x + last.orElse(0)).name("joined");
+        var flow = compile(joined.sink(_ -> {}));
+
+        Assertions.assertEquals(2, group(flow).size());
+        var step = Assertions.assertInstanceOf(Step.CombineLatestWithin.class, flow.steps().get(id(flow, "joined")));
+        Assertions.assertFalse(step.waits());
         Assertions.assertEquals("left 1", key(flow, step.input()).transform(1));
         Assertions.assertEquals("right 1", key(flow, step.latest()).transform(1));
         Assertions.assertEquals(
             List.of(new Requirement.SameScope(id(flow, "a@")), new Requirement.SameScope(id(flow, "joined/key"))),
             flow.requirements().get(id(flow, "joined"))
         );
-        Assertions.assertEquals(List.of(), flow.dependents().get(id(flow, "joined/other key")));
-        Assertions.assertEquals(2, flow.consumersOf(id(flow, "a@")));
         Assertions.assertEquals(Map.of(id(flow, "b"), List.of(id(flow, "a"))), flow.users());
+    }
+
+    /* The latest value of all is that of a window that starts at the beginning of time, for a single key. It isn't one from after
+       the item: it waits for the item's own time */
+    @Test
+    void testTheLatestValueOfAll() throws Exception
+    {
+        var flow = compile(timed("a").join(Window.latest(timed("b")), (x, latest) -> x + latest.orElse(0)).name("joined").sink(_ -> {}));
+
+        var step = Assertions.assertInstanceOf(Step.CombineLatestWithin.class, flow.steps().get(id(flow, "joined")));
+        Assertions.assertTrue(step.waits());
+        Assertions.assertEquals(new Step.Span(EventTime.FOREVER, Duration.ZERO), step.span());
+        Assertions.assertEquals(key(flow, step.input()).transform(1), key(flow, step.latest()).transform(2));
+        Assertions.assertEquals(
+            List.of(new Requirement.SameScope(id(flow, "a@")), new Requirement.SameScope(id(flow, "joined/key")), new Requirement.Passed(id(flow, "joined/other key"), id(flow, "b"), Duration.ZERO)),
+            flow.requirements().get(id(flow, "joined"))
+        );
+        Assertions.assertEquals(Map.of(id(flow, "b"), List.of(id(flow, "a"))), flow.users());
+    }
+
+    /* Without a window nor a wait, neither stream needs a time */
+    @Test
+    void testTheLastValueSoFar()
+    {
+        var flow = compile(generated("a").join(Window.soFar(generated("b")), (i, _) -> i).name("joined").sink(_ -> {}));
+
+        Assertions.assertInstanceOf(Step.CombineSoFar.class, flow.steps().get(id(flow, "joined")));
+        Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "a"))), flow.requirements().get(id(flow, "joined")));
     }
 
     /* A window accumulation starts a stream, which can be accumulated as a whole, once per run */
@@ -172,7 +218,7 @@ class TimedStreamsCompilationTest
             return generated("events").until(control, i -> i == 0)
                 .timed(TimedStreamsCompilationTest::time, WATERMARKS).name("events@")
                 .join(window(labels), Integer::sum).name("labelled")
-                .join(Latest.of(window(control.pipe(i -> i).name("cancels"))), (x, _) -> x)
+                .join(latest(control.pipe(i -> i).name("cancels")), (x, _) -> x)
                 .sink(_ -> {});
         };
         var flow = compile(build.get());
@@ -198,13 +244,13 @@ class TimedStreamsCompilationTest
     {
         Supplier<FlowOut<Integer>> hourly = () -> timed("rates").accumulate(Window.tumbling(DISTANCE), (_, items) -> items.size()).name("hourly");
 
-        var flow = compile(timed("a").join(Latest.of(hourly.get()), (i, _) -> i).sink(_ -> {}));
+        var flow = compile(timed("a").join(Window.soFar(hourly.get()), (i, _) -> i).sink(_ -> {}));
         Assertions.assertEquals(Map.of("rates", Set.of("hourly"), "hourly", Set.of("a")), users(flow));
 
         /* With a use of its own, neither ends early */
         var used = hourly.get();
         used.sink(_ -> {});
-        Assertions.assertEquals(Map.of(), users(compile(timed("a").join(Latest.of(used), (i, _) -> i).sink(_ -> {}))));
+        Assertions.assertEquals(Map.of(), users(compile(timed("a").join(Window.soFar(used), (i, _) -> i).sink(_ -> {}))));
 
         /* Through a join: both of its sides end with what reads it */
         var joined = timed("left").join(window(timed("right")), Integer::sum).name("joined");
@@ -234,10 +280,10 @@ class TimedStreamsCompilationTest
         var daily = rates
             .accumulate(Window.tumbling(DISTANCE), (_, items) -> items.size()).name("hourly")
             .accumulate(Window.tumbling(DISTANCE.multipliedBy(24)), (_, items) -> items.size()).name("daily")
-            .join(Latest.of(rates), (i, _) -> i);
+            .join(Window.soFar(rates), (i, _) -> i);
         Assertions.assertEquals(
             Map.of("rates", Set.of("hourly", "daily"), "hourly", Set.of("daily"), "daily", Set.of("a")),
-            users(compile(timed("a").join(Latest.of(daily), (i, _) -> i).sink(_ -> {})))
+            users(compile(timed("a").join(Window.soFar(daily), (i, _) -> i).sink(_ -> {})))
         );
     }
 
@@ -262,7 +308,7 @@ class TimedStreamsCompilationTest
             var events = generated("events");
             var labels = timed("labels");
             var joined = events.timed(TimedStreamsCompilationTest::time, WATERMARKS).join(window(labels), Integer::sum);
-            events.until(labels.join(Latest.of(joined), (i, _) -> i), i -> i == 0);
+            events.until(labels.join(Window.soFar(joined), (i, _) -> i), i -> i == 0);
             return joined;
         });
     }
@@ -289,8 +335,12 @@ class TimedStreamsCompilationTest
     {
         assertRejected("generated has no time", () -> generated("generated").join(window(timed("b")), Integer::sum));
         assertRejected("generated has no time", () -> timed("a").join(window(generated("generated")), Integer::sum));
-        assertRejected("generated has no time", () -> generated("generated").join(Latest.of(window(timed("b"))), (i, _) -> i));
-        assertRejected("generated has no time", () -> timed("a").join(Latest.of(window(generated("generated"))), (i, _) -> i));
+        assertRejected("generated has no time", () -> generated("generated").join(latest(timed("b")), (i, _) -> i));
+        assertRejected("generated has no time", () -> timed("a").join(latest(generated("generated")), (i, _) -> i));
+        assertRejected("generated has no time", () -> generated("generated").join(Window.latest(timed("b")), (i, _) -> i));
+        assertRejected("with the latest value of generated", () -> timed("a").join(Window.latest(generated("generated")), (i, _) -> i));
+        assertRejected("generated has no time", () -> generated("generated").join(soFar(timed("b")), (i, _) -> i));
+        assertRejected("with the last value so far of generated", () -> timed("a").join(soFar(generated("generated")), (i, _) -> i));
         assertRejected("generated has no time", () -> generated("generated").accumulate(Window.tumbling(DISTANCE), (_, items) -> items));
         assertRejected("generated has no time", () -> generated("generated").waitFor(Window.within(DISTANCE, timed("b"))));
         assertRejected("generated has no time", () -> timed("a").waitFor(Window.within(DISTANCE, generated("generated"))));
@@ -320,7 +370,7 @@ class TimedStreamsCompilationTest
         FlowOut<Integer> single = Flow.from(() -> 1).name("single");
         assertRejected("single doesn't run in a stream", () -> single.join(window(timed("b")), Integer::sum));
         assertRejected("single doesn't run in a stream", () -> timed("a").join(window(single), Integer::sum));
-        assertRejected("single doesn't run in a stream", () -> single.join(Latest.of(window(timed("b"))), (i, _) -> i));
+        assertRejected("single doesn't run in a stream", () -> single.join(latest(timed("b")), (i, _) -> i));
         assertRejected("single doesn't run in a stream", () -> single.accumulate(Window.tumbling(DISTANCE), (_, items) -> items));
         assertRejected("single doesn't run in a stream", () -> timed("a").waitFor(Window.within(DISTANCE, single)));
 
@@ -331,7 +381,9 @@ class TimedStreamsCompilationTest
 
         for (var relation : List.<Function<FlowOut<Integer>, Node>>of(
             a -> a.pipe(i -> i).join(window(a), Integer::sum),
-            a -> a.pipe(i -> i).join(Latest.of(window(a)), (i, _) -> i),
+            a -> a.pipe(i -> i).join(latest(a), (i, _) -> i),
+            a -> a.pipe(i -> i).join(soFar(a), (i, _) -> i),
+            a -> a.pipe(i -> i).join(Window.latest(a), (i, _) -> i),
             a -> a.waitFor(Window.within(DISTANCE, a)),
             a -> a.waitFor(Window.within(DISTANCE, a.sink(_ -> {})))
         ))
@@ -378,6 +430,16 @@ class TimedStreamsCompilationTest
     private static Instant time(int seconds)
     {
         return Instant.ofEpochSecond(seconds);
+    }
+
+    private static Window.KeyedLast<Integer, Integer> latest(FlowOut<Integer> other)
+    {
+        return new Window.KeyedLast<>(window(other), true);
+    }
+
+    private static Window.KeyedLast<Integer, Integer> soFar(FlowOut<Integer> other)
+    {
+        return new Window.KeyedLast<>(window(other), false);
     }
 
     private static Window.Keyed<Integer, Integer> window(FlowOut<Integer> other)

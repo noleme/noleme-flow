@@ -1,7 +1,7 @@
 package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
-import com.noleme.flow.Latest;
+import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.io.input.Input;
@@ -36,7 +36,7 @@ class SerialLoopTest
     {
         var other = Flow.stream(() -> this.numbers("other", 3)).name("other");
         other.sink(i -> this.calls.add("other sink " + i));
-        var stream = Flow.stream(() -> this.numbers("stream", 1)).name("stream").join(Latest.of(other), (i, latest) -> i + "/" + latest.orElse(0));
+        var stream = Flow.stream(() -> this.numbers("stream", 1)).name("stream").join(Window.soFar(other), (i, latest) -> i + "/" + latest.orElse(0));
         var sink = stream.sink(joined -> this.calls.add("stream sink " + joined));
 
         this.run(sink, _ -> true);
@@ -53,7 +53,7 @@ class SerialLoopTest
     {
         var other = Flow.stream(() -> this.numbers("other", 2)).name("other");
         other.sink(_ -> {});
-        var stream = Flow.stream(() -> this.numbers("stream", 2)).name("stream").join(Latest.of(other), (i, latest) -> i + "/" + latest.orElse(0));
+        var stream = Flow.stream(() -> this.numbers("stream", 2)).name("stream").join(Window.soFar(other), (i, latest) -> i + "/" + latest.orElse(0));
         var sink = stream.sink(joined -> this.calls.add("stream sink " + joined));
 
         var order = new ArrayList<>(List.of("other", "stream", "other", "other", "stream", "stream"));
@@ -73,8 +73,8 @@ class SerialLoopTest
     void testSideOnlyStreamsAreNotAskedForMore() throws Exception
     {
         var far = Flow.stream(() -> this.numbers("far", 100));
-        var near = Flow.stream(() -> this.numbers("near", 100)).join(Latest.of(far), (i, _) -> i);
-        var sink = Flow.stream(() -> this.numbers("stream", 2)).join(Latest.of(near), (i, _) -> i).sink(_ -> {});
+        var near = Flow.stream(() -> this.numbers("near", 100)).join(Window.soFar(far), (i, _) -> i);
+        var sink = Flow.stream(() -> this.numbers("stream", 2)).join(Window.soFar(near), (i, _) -> i).sink(_ -> {});
 
         this.run(sink, _ -> true);
 
@@ -89,8 +89,8 @@ class SerialLoopTest
     void testASideOnlyStreamGoesOnUntilTheLastStreamItServesIsOver() throws Exception
     {
         var other = Flow.stream(() -> this.numbers("other", 100));
-        var first = Flow.stream(() -> this.numbers("first", 1)).join(Latest.of(other), (i, _) -> i).accumulate();
-        var second = Flow.stream(() -> this.numbers("second", 5)).join(Latest.of(other), (_, latest) -> latest.orElse(0)).accumulate();
+        var first = Flow.stream(() -> this.numbers("first", 1)).join(Window.soFar(other), (i, _) -> i).accumulate();
+        var second = Flow.stream(() -> this.numbers("second", 5)).join(Window.soFar(other), (_, latest) -> latest.orElse(0)).accumulate();
         var sink = first.join(second, (_, values) -> values).sink(values -> this.calls.add("" + values));
 
         this.run(sink, _ -> true);
@@ -153,7 +153,7 @@ class SerialLoopTest
         var held = new ArrayList<Integer>();
         var other = Flow.stream(() -> this.numbers("other", 50));
         var sink = Flow.stream(() -> this.numbers("stream", 50))
-            .join(Latest.of(other), (i, latest) -> i + latest.orElse(0))
+            .join(Window.soFar(other), (i, latest) -> i + latest.orElse(0))
             .sink(_ -> held.add(heap.size()))
         ;
 

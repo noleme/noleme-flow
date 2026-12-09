@@ -45,7 +45,7 @@ public final class ParallelLoop
     private final Map<NodeId, List<NodeId>> members = new HashMap<>();
     /* For each step whose items a stream's accumulators read, how many of them do */
     private final Map<NodeId, Integer> accumulators = new HashMap<>();
-    /* The steps read through Latest */
+    /* The steps whose last value so far is read */
     private final Set<NodeId> latest = new HashSet<>();
     /* For each step whose value windows read, how many do */
     private final Map<NodeId, Integer> windows;
@@ -66,7 +66,7 @@ public final class ParallelLoop
         {
             if (step instanceof Step.Accumulate(_, _, var input))
                 this.accumulators.merge(input, 1, Integer::sum);
-            if (step instanceof Step.CombineLatest(_, _, _, var read))
+            if (step instanceof Step.CombineSoFar(_, _, _, var read))
                 this.latest.add(read);
         }
     }
@@ -244,7 +244,7 @@ public final class ParallelLoop
                 }
                 case Command.Reads.Nothing _ -> {
                     var inputs = this.consume(step, scope);
-                    if (step instanceof Step.CombineLatest(_, _, _, var read))
+                    if (step instanceof Step.CombineSoFar(_, _, _, var read))
                         inputs.add(this.heap.latest(read));
                     yield inputs;
                 }

@@ -53,7 +53,7 @@ public final class SerialLoop
     private final int[][] generators;
     /* For each step that ends a stream, that stream's generator, and -1 for the others */
     private final int[] stops;
-    /* Which steps are read through Latest */
+    /* Which steps have their last value so far read */
     private final boolean[] latest;
     /* For each step, how many windows read its value once told the key of its item */
     private final int[] windows;
@@ -151,7 +151,7 @@ public final class SerialLoop
             ;
             this.stops[i] = Optional.ofNullable(flow.stops().get(id)).map(this.index::get).orElse(-1);
             switch (step) {
-                case Step.CombineLatest(_, _, _, var read) -> this.latest[this.index.get(read)] = true;
+                case Step.CombineSoFar(_, _, _, var read) -> this.latest[this.index.get(read)] = true;
                 case Step.ItemKey _ -> this.arrives[i] = true;
                 case Step.AccumulateWindow(_, _, var input, _) -> this.arrives[this.index.get(input)] = true;
                 case Step.Accumulate(_, _, var stream) -> {
@@ -279,7 +279,7 @@ public final class SerialLoop
         else {
             for (NodeId required : this.inputs[index])
                 inputs.add(run.heap.consume(required, scope));
-            if (step instanceof Step.CombineLatest(_, _, _, var read))
+            if (step instanceof Step.CombineSoFar(_, _, _, var read))
                 inputs.add(run.heap.latest(read));
             if (step instanceof Step.CombineLatestWithin)
             {

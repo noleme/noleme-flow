@@ -133,8 +133,8 @@ final class StreamGroup
         /* Which streams are read for another is only known once each has its sources */
         for (Pairing pairing : this.pairings)
         {
-            limit(pairing.leftGate.stream, pairing.rightGate.stream, pairing.step.distance());
-            limit(pairing.rightGate.stream, pairing.leftGate.stream, pairing.step.distance());
+            limit(pairing.leftGate.stream, pairing.rightGate.stream, pairing.step.span().before());
+            limit(pairing.rightGate.stream, pairing.leftGate.stream, pairing.step.span().after());
         }
         for (Wait wait : this.waits.values())
             wait.needs.forEach(need -> limit(this.streamOf(wait.step, flow), need.gate.stream, need.distance));
@@ -154,7 +154,7 @@ final class StreamGroup
         var left = this.gate(match.left().key(), flow);
         var right = this.gate(match.right().key(), flow);
         output.sources.addAll(List.of(left.stream, right.stream));
-        var pairing = new Pairing(match, output, left, right, new Kept(match.distance()), new Kept(match.distance()));
+        var pairing = new Pairing(match, output, left, right, new Kept(match.span()), new Kept(match.span().reversed()));
         this.pairings.add(pairing);
         this.arrival(match.left().key(), (item, key) -> this.join(pairing, item, key, true));
         this.arrival(match.right().key(), (item, key) -> this.join(pairing, item, key, false));
@@ -172,7 +172,7 @@ final class StreamGroup
 
     private void relate(Step.CombineLatestWithin combine, CompiledFlow flow)
     {
-        var lookup = new Lookup(combine, this.gate(combine.id(), flow), this.gate(combine.latest().key(), flow), new Kept(combine.distance()));
+        var lookup = new Lookup(combine, this.gate(combine.id(), flow), this.gate(combine.latest().key(), flow), new Kept(combine.span().reversed()));
         this.lookups.put(combine.id(), lookup);
         this.arrival(combine.input().key(), (item, key) -> {
             item.keys.put(combine.id(), Optional.ofNullable(key));
@@ -367,7 +367,7 @@ final class StreamGroup
             return Optional.empty();
 
         var lookup = this.lookups.get(step);
-        return lookup.latest.latest(item.keys.remove(step).orElse(null), item.time())
+        return lookup.latest.latestNeededAt(item.keys.remove(step).orElse(null), item.time())
             .map(entry -> new Slot(lookup.step.latest().value(), entry.item.scope))
         ;
     }
@@ -568,7 +568,7 @@ final class StreamGroup
         var entry = (isLeft ? pairing.left : pairing.right).add(item, key, item.time());
         if (pairing.output.isOver())
             return true;
-        for (var match : (isLeft ? pairing.right : pairing.left).within(key, item.time()))
+        for (var match : (isLeft ? pairing.right : pairing.left).neededAt(key, item.time()))
         {
             entry.matched = true;
             match.matched = true;
@@ -792,7 +792,7 @@ final class StreamGroup
         /* For each step to come that reads the latest value of a key, that key */
         private final Map<NodeId, Optional<Object>> keys = new HashMap<>();
 
-        private Item(State stream, Scope.Item scope)
+        Item(State stream, Scope.Item scope)
         {
             this.stream = stream;
             this.scope = scope;

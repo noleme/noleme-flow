@@ -66,7 +66,8 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      *     <li>two branches of the same item: they rejoin within that item.</li>
      * </ul>
      * Joining the items of two different streams makes the compilation fail with a {@link CompilationException}: see
-     * {@link #join(Window.Keyed, BiTransformer)} and {@link #join(Latest, BiTransformer)}.
+     * {@link #join(Window.Keyed, BiTransformer)}, {@link #join(Window.KeyedLast, BiTransformer)} and
+     * {@link #join(Window.Last, BiTransformer)}.
      *
      * @param input the node whose value to join with
      * @param transformer a bi-transformer function for performing the join
@@ -80,22 +81,26 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     }
 
     /**
-     * Joins this node's value with the latest value another stream has produced when the join runs, or none if it
-     * hasn't produced any: the join never waits for one. It runs where this node does, once per value of this node.
-     * <p>
-     * Which value is the latest depends on how the two streams advance, so two runs over the same items may differ. Both
-     * must be streams started once per run: otherwise the compilation fails with a {@link CompilationException}.
+     * Joins this node's value with the last value of another stream, or with none if it has none. It runs where this node
+     * does, once per value of this node.
+     * <ul>
+     *     <li>{@link Window#latest(FlowOut) Window.latest(node)} is the last value up to the item's own time: the item waits
+     *     until the other stream is past it. Both streams need a time.</li>
+     *     <li>{@link Window#soFar(FlowOut) Window.soFar(node)} is the last value that is there when the join runs, without
+     *     waiting.</li>
+     * </ul>
+     * Both must be streams started once per run: otherwise the compilation fails with a {@link CompilationException}.
      *
-     * @param latest the node of another stream whose latest value to join with
+     * @param last what each item joins with
      * @param transformer a bi-transformer function for performing the join
      * @param <JI> the type of the other stream's value
      * @param <JO> the output type of the join
      * @return the resulting Join node
      */
     @Experimental
-    default <JI, JO> Join<O, Optional<JI>, JO> join(Latest<JI> latest, BiTransformer<O, Optional<JI>, JO> transformer)
+    default <JI, JO> Join<O, Optional<JI>, JO> join(Window.Last<JI> last, BiTransformer<O, Optional<JI>, JO> transformer)
     {
-        return new Join<>(this, latest, transformer);
+        return new Join<>(this, last, transformer);
     }
 
     /**
@@ -127,12 +132,13 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     }
 
     /**
-     * Joins each item of this stream with every item of another one that has the same key, and a time at most the
-     * window's distance away. The matches are a stream of their own, one item each: an item with three matches yields
-     * three, and an item without any yields none.
+     * Joins each item of this stream with every item that its window has for its key. The matches are a stream of their
+     * own, one item each: an item with three matches yields three, and an item without any yields none. For one result per
+     * item, matched or not, join with the {@link Window.OfValues#latest() latest} item of the window, or with the last one
+     * {@link Window.OfValues#soFar() so far}.
      * <p>
-     * Both sides keep their items for as long as a match may come. A side that gets ahead of the other by more than the
-     * window's distance isn't read further until the other catches up.
+     * Both sides keep their items for as long as a match may come. A side that gets so far ahead of the other that what it
+     * brings can't match yet isn't read further until the other catches up.
      *
      * @param window what each item joins with, and the keys to compare
      * @param transformer makes an item of the resulting stream from the two that match
@@ -146,18 +152,25 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     }
 
     /**
-     * Joins this node's value with the latest value of a window: among those with the same key, the last one up to this
-     * item's time, never one after it. Of several at the same time, it's the one generated last.
+     * Joins each item of this stream with the last item that its window has for its key, if there is one. There is one
+     * result per item, in this node's own stream.
      * <p>
-     * Like {@link #join(Latest, BiTransformer)}, it takes what is there, and never waits. To miss none, wait for the other
-     * stream first, with {@code waitFor(Window.within(…))}. A value is dropped once this stream has reached the next one of
-     * its key, or is past it by more than the window's distance. Nothing holds the other stream back, so the values it's
+     * With {@link Window.OfValues#latest() latest()}, an item waits until the other stream is past its window: a value that
+     * comes later than the item, but is in its window, is found. While it waits, it doesn't count against the stream's
+     * {@code maxParallelism}. If the other stream is idle, the item takes what is there. With
+     * {@link Window.OfValues#soFar() soFar()}, it always does. Either way, an item behind its own stream's watermark is late,
+     * and what it would find may be gone.
+     * <p>
+     * A value is kept for as long as an item to come may need it. Nothing holds the other stream back, so the values it's
      * ahead by stay in memory.
+     *
+     * @param last what each item joins with, and the keys to compare
+     * @param transformer makes the result from an item, and from what its window has
      */
     @Experimental
-    default <JI, JO> Join<O, Optional<JI>, JO> join(Latest.Keyed<O, JI> latest, BiTransformer<O, Optional<JI>, JO> transformer)
+    default <JI, JO> Join<O, Optional<JI>, JO> join(Window.KeyedLast<O, JI> last, BiTransformer<O, Optional<JI>, JO> transformer)
     {
-        return new Join<>(this, latest.window(), transformer);
+        return new Join<>(this, last, transformer);
     }
 
     /**
@@ -175,15 +188,15 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
 
     /**
      * Passes each item through once a node of another timed stream is past the item's window: once everything that stream
-     * has up to the item's time plus the window's distance has gone through that node. An item that waits doesn't count
-     * against the stream's {@code maxParallelism}.
+     * has up to the window's end has gone through that node. An item that waits doesn't count against the stream's
+     * {@code maxParallelism}. A join with a window needs no wait before it.
      * <p>
-     * {@code waitFor(node)} is the same with a distance of zero, if both streams are timed.
+     * {@code waitFor(node)} waits up to the item's own time, if both streams are timed.
      */
     @Experimental
     default Pipe<O, O> waitFor(Window window)
     {
-        Pipe<O, O> held = this.pipe(new Marker.Held<>(window.distance()));
+        Pipe<O, O> held = this.pipe(new Marker.Held<>(window.after()));
         return held.requiring(window.other());
     }
 

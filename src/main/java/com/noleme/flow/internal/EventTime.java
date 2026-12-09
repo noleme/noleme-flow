@@ -3,6 +3,7 @@ package com.noleme.flow.internal;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 /**
  * Arithmetic on the times of items, and on watermarks. A result too far away to be told stays at the end of time it is
@@ -13,11 +14,16 @@ final class EventTime
     /* The watermark of a stream that has yielded nothing yet, and of one that is complete */
     static final Instant NONE_YET = Instant.MIN;
     static final Instant COMPLETE = Instant.MAX;
+    /* The distance of a window that takes everything on one side of an item */
+    static final Duration FOREVER = ChronoUnit.FOREVER.getDuration();
 
     private EventTime() {}
 
     static Instant plus(Instant time, Duration duration)
     {
+        /* As the catch would tell, without the cost of an exception for each item */
+        if (duration.equals(FOREVER))
+            return Instant.MAX;
         try {
             return time.plus(duration);
         }
@@ -28,6 +34,9 @@ final class EventTime
 
     static Instant minus(Instant time, Duration duration)
     {
+        /* As the catch would tell, without the cost of an exception for each item */
+        if (duration.equals(FOREVER))
+            return Instant.MIN;
         try {
             return time.minus(duration);
         }

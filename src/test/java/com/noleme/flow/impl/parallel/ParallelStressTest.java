@@ -2,7 +2,7 @@ package com.noleme.flow.impl.parallel;
 
 import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
-import com.noleme.flow.Latest;
+import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.FlowRuntime;
@@ -175,7 +175,7 @@ class ParallelStressTest
         var status = Flow.stream(() -> new Confined(Integer.MAX_VALUE)).setMaxParallelism(3).pipe(ParallelStressTest::jitter);
         var result = Flow.stream(() -> new Confined(Integer.MAX_VALUE)).setMaxParallelism(4)
             .until(control, i -> i == 9)
-            .join(Latest.of(status), (i, latest) -> jitter(List.of(i, latest.orElse(-1))))
+            .join(Window.soFar(status), (i, latest) -> jitter(List.of(i, latest.orElse(-1))))
             .accumulate(List::copyOf)
             .collect()
         ;

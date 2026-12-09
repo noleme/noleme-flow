@@ -2,7 +2,6 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
-import com.noleme.flow.Latest;
 import com.noleme.flow.Pipe;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
@@ -103,15 +102,25 @@ class FlowFingerprintTest
             /* A stream with a time, then the ways to relate it to another over the same steps */
             FlowFingerprintTest::timed,
             () -> timed().join(window(timed()), Integer::sum),
-            () -> timed().join(Latest.of(window(timed())), (i, _) -> i),
+            () -> timed().join(latest(timed()), (i, _) -> i),
+            () -> timed().join(soFar(timed()), (i, _) -> i),
             /* Two latest values, of a step then of the next one, or the other way round */
             () -> {
                 var other = timed();
-                return timed().join(Latest.of(window(other)), (i, _) -> i).join(Latest.of(window(other.pipe(i -> i))), (i, _) -> i);
+                return timed().join(latest(other), (i, _) -> i).join(latest(other.pipe(i -> i)), (i, _) -> i);
             },
             () -> {
                 var other = timed();
-                return timed().join(Latest.of(window(other.pipe(i -> i))), (i, _) -> i).join(Latest.of(window(other)), (i, _) -> i);
+                return timed().join(latest(other.pipe(i -> i)), (i, _) -> i).join(latest(other), (i, _) -> i);
+            },
+            /* The same, without a wait: only what each join reads tells them apart */
+            () -> {
+                var other = timed();
+                return timed().join(soFar(other), (i, _) -> i).join(soFar(other.join(soFar(timed()), (i, _) -> i)), (i, _) -> i);
+            },
+            () -> {
+                var other = timed();
+                return timed().join(soFar(other.join(soFar(timed()), (i, _) -> i)), (i, _) -> i).join(soFar(other), (i, _) -> i);
             },
             () -> timed().waitFor(timed()),
             () -> timed().accumulate(Window.tumbling(Duration.ofHours(1)), (_, items) -> items)
@@ -137,6 +146,16 @@ class FlowFingerprintTest
         return Flow.stream(() -> Next::<Integer>end).timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO));
     }
 
+    private static Window.KeyedLast<Integer, Integer> latest(FlowOut<Integer> other)
+    {
+        return new Window.KeyedLast<>(window(other), true);
+    }
+
+    private static Window.KeyedLast<Integer, Integer> soFar(FlowOut<Integer> other)
+    {
+        return new Window.KeyedLast<>(window(other), false);
+    }
+
     private static Window.Keyed<Integer, Integer> window(FlowOut<Integer> other)
     {
         return Window.within(Duration.ofMinutes(1), other).on(i -> i, i -> i);
@@ -144,7 +163,7 @@ class FlowFingerprintTest
 
     private static Node withLatest(FlowOut<Integer> stream, FlowOut<Integer> other)
     {
-        return stream.join(Latest.of(other), (i, _) -> i).accumulate();
+        return stream.join(Window.soFar(other), (i, _) -> i).accumulate();
     }
 
     private static CompiledFlow compile(Node node)

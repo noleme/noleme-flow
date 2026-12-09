@@ -71,7 +71,7 @@ public sealed interface Node extends Comparable<Node> permits AbstractNode, Flow
 
     /**
      * Returns the nodes of other streams this node is related to without either waiting for the other, in both
-     * directions: a join and the node whose {@code Latest} it reads, a stream and what ends it through {@code until(…)}.
+     * directions: a join and the node whose last value it reads, a stream and what ends it through {@code until(…)}.
      *
      * @return the list of related nodes, read-only
      */

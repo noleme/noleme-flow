@@ -104,7 +104,7 @@ public record CompiledFlow(
                     windows.merge(left.value(), 1, Integer::sum);
                     windows.merge(right.value(), 1, Integer::sum);
                 }
-                case Step.CombineLatestWithin(_, _, _, var latest, _) -> windows.merge(latest.value(), 1, Integer::sum);
+                case Step.CombineLatestWithin(_, _, _, var latest, _, _) -> windows.merge(latest.value(), 1, Integer::sum);
                 default -> {}
             }
         }
@@ -123,7 +123,7 @@ public record CompiledFlow(
         {
             if (step instanceof Step.Match || step instanceof Step.AccumulateWindow)
                 step.inputs().forEach(input -> direct.computeIfAbsent(this.generators.get(input), _ -> new HashSet<>()).add(step.id()));
-            if (step instanceof Step.CombineLatestWithin(var id, _, _, var latest, _))
+            if (step instanceof Step.CombineLatestWithin(var id, _, _, var latest, _, _))
             {
                 direct.computeIfAbsent(this.generators.get(latest.value()), _ -> new HashSet<>()).addAll(this.origins(this.generators.get(id)));
                 isAnyRead = true;
@@ -191,7 +191,11 @@ public record CompiledFlow(
                 var inputs = step.inputs().stream().map(input -> ranks.get(input).rank()).toList();
                 var requirements = this.requirements.get(id).stream().map(requirement -> ranks.get(requirement.step()).rank()).sorted().toList();
                 var related = Stream.concat(
-                    step instanceof Step.CombineLatest(_, _, _, var latest) ? Stream.of(latest) : Stream.empty(),
+                    switch (step) {
+                        case Step.CombineSoFar(_, _, _, var latest) -> Stream.of(latest);
+                        case Step.CombineLatestWithin(_, _, _, var latest, _, _) -> Stream.of(latest.key());
+                        default -> Stream.<NodeId>empty();
+                    },
                     Stream.ofNullable(this.stops.get(id))
                 ).map(other -> ranks.get(other).rank()).toList();
                 return step.getClass().getSimpleName() + inputs + requirements + related;
