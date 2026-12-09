@@ -9,14 +9,18 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * The generators of a run's streams, from their creation to their closing, and the callbacks of the items they generated
  * ({@link Next.Item#onDone()}). Owned by a single thread: the runtime's loop, which also runs the callbacks.
  * <p>
- * An item is done once it closed, nothing keeps it ({@code Latest}, a window, or an item made from it that isn't done),
+ * An item is done once it closed, nothing keeps it ({@code Latest}, a window, an item made from it that isn't done, or items
+ * that read it in a window and may be generated again),
  * and what accumulated it is done: the item enclosing its stream, or the run at the root. A generator can be closed once its
  * stream closed and none of its items' callbacks is left to run, or as the run ends.
  * <p>
@@ -34,6 +38,18 @@ final class Generators implements AutoCloseable
     /* The closed items among them, and whether each was accumulated */
     private final Map<Scope.Item, Boolean> held = new HashMap<>();
     private final Queue<Closing> closings = new ArrayDeque<>();
+    /* By stream then index, the generated items that aren't done, with what each of them and those before it keep. Only if items
+       read others in a window */
+    private final Map<Slot, NavigableMap<Long, List<Scope.Item>>> undone = new HashMap<>();
+    private final Map<NodeId, Set<NodeId>> followers;
+
+    /**
+     * @param followers as {@link CompiledFlow#followers()} tells
+     */
+    Generators(Map<NodeId, Set<NodeId>> followers)
+    {
+        this.followers = followers;
+    }
 
     /**
      * @return the generator of a stream, if it was created and the stream goes on
@@ -58,6 +74,8 @@ final class Generators implements AutoCloseable
     void generated(Scope.Item item, Runnable onDone)
     {
         this.callbacks.put(item, new Callback(item, Optional.of(onDone), List.of()));
+        if (!this.followers.isEmpty())
+            this.undone.computeIfAbsent(streamOf(item), _ -> new TreeMap<>()).put(item.index(), new ArrayList<>());
         Optional.ofNullable(this.live.get(streamOf(item))).ifPresent(live -> live.pending++);
     }
 
@@ -68,6 +86,34 @@ final class Generators implements AutoCloseable
     {
         sources.forEach(this::keep);
         this.callbacks.put(item, new Callback(item, Optional.empty(), sources));
+    }
+
+    /**
+     * Records that an item read the value of another. If another run generates it again, it has to read the same. That run
+     * starts from the first item that isn't done, so the value isn't done before the item and all those generated before it.
+     */
+    void read(Scope.Item item, Scope.Item source)
+    {
+        var callback = this.callbacks.get(item);
+        if (callback != null && callback.onDone().isPresent())
+            this.keepFor(item, source);
+        else if (callback != null)
+            callback.sources().forEach(origin -> this.read(origin, source));
+    }
+
+    /**
+     * If the items of the origin's stream wait themselves for those of the source's, each could wait for the other. Then only
+     * what else the source was made from is kept: the value may be missing in another run.
+     */
+    private void keepFor(Scope.Item origin, Scope.Item source)
+    {
+        if (origin.generator().equals(source.generator()) || this.followers.getOrDefault(origin.generator(), Set.of()).contains(source.generator()))
+        {
+            Optional.ofNullable(this.callbacks.get(source)).ifPresent(callback -> callback.sources().forEach(from -> this.keepFor(origin, from)));
+            return;
+        }
+        this.keep(source);
+        this.undone.get(streamOf(origin)).get(origin.index()).add(source);
     }
 
     /**
@@ -212,10 +258,24 @@ final class Generators implements AutoCloseable
             }
 
             var stream = streamOf(callback.item());
+            if (this.undone.containsKey(stream))
+                this.done(this.undone.get(stream), callback.item().index());
             Optional.ofNullable(this.live.get(stream)).ifPresent(live -> {
                 live.pending--;
                 this.closeIfOver(stream, live);
             });
+        }
+    }
+
+    private void done(NavigableMap<Long, List<Scope.Item>> undone, long index) throws StepFailure
+    {
+        var kept = undone.remove(index);
+        var before = undone.lowerEntry(index);
+        if (before != null)
+            before.getValue().addAll(kept);
+        else {
+            for (Scope.Item source : kept)
+                this.letGo(source);
         }
     }
 

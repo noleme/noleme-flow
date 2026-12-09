@@ -95,14 +95,14 @@ class StepExecutionTest
         Assertions.assertEquals(Next.end(), outcome.next());
     }
 
-    /* An interruption stops the stream, which may have more: only Next.end() says that it's complete */
+    /* An interruption stops the stream, as Next.stop() does: only Next.end() says that it's complete */
     @Test
     void testInterruptedNextStopsTheStream()
     {
         Generator<?> generator = () -> { throw interrupt(); };
         var step = new Step.Generate(A, _ -> generator, Optional.empty(), 1);
 
-        Assertions.assertEquals(new Outcome.Stopped(SLOT, generator), execute(step, List.of(), Input.empty()));
+        Assertions.assertEquals(new Outcome.Generated(SLOT, generator, Next.stop()), execute(step, List.of(), Input.empty()));
     }
 
     @Test

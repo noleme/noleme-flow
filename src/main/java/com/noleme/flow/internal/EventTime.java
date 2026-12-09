@@ -46,11 +46,6 @@ final class EventTime
         return a.isBefore(b) ? a : b;
     }
 
-    static boolean areWithin(Instant a, Instant b, Duration distance)
-    {
-        return Duration.between(a, b).abs().compareTo(distance) <= 0;
-    }
-
     /**
      * @return whether a stream has delivered everything it has up to {@code distance} after {@code time}, that time included
      */

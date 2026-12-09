@@ -1,0 +1,702 @@
+package com.noleme.flow.internal;
+
+import com.noleme.flow.Flow;
+import com.noleme.flow.FlowOut;
+import com.noleme.flow.Latest;
+import com.noleme.flow.Watermarks;
+import com.noleme.flow.Window;
+import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.io.input.Input;
+import com.noleme.flow.io.output.OutputMap;
+import com.noleme.flow.node.Node;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static com.noleme.flow.interruption.InterruptionException.interrupt;
+
+/**
+ * Random flows over two or three timed streams, on both runtimes. What must come out is worked out from everything the
+ * streams have, not from what was read of them: a stream that isn't read far enough shows.
+ */
+@Timeout(120)
+class RandomTimedFlowsTest
+{
+    private static final int SEEDS = 1_000;
+    /* Of the items that only follow the others, so that a stream that stops has nothing before them left to answer */
+    private static final String FILLER = "last-";
+    private static final String NOISE = "noise";
+    private static final Duration HANGS = Duration.ofSeconds(10);
+
+    /**
+     * What runs a flow.
+     */
+    enum Loop { SERIAL, SERIAL_IN_RANDOM_TURNS, SCHEDULER_IN_RANDOM_ORDER, PARALLEL }
+
+    /**
+     * What the streams of a flow do.
+     */
+    enum Streams
+    {
+        /* Each returns its last item, then ends. Some items are late */
+        END,
+        /* Each ends or stops, long after the items that count. One without a life of its own may also go on for ever */
+        END_OR_STOP,
+        /* Each is read over several runs, which stop, are halted or fail anywhere, but for the last one */
+        RESTART,
+        /* Each may be quiet for so long that the others don't wait for it */
+        GO_QUIET,
+    }
+
+    /* Each sink gets exactly what its steps mean, and each item is done once */
+    @ParameterizedTest
+    @EnumSource
+    void testEverythingComesOut(Loop loop)
+    {
+        check(Streams.END, loop);
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void testWhatComesBeforeAStopComesOut(Loop loop)
+    {
+        check(Streams.END_OR_STOP, loop);
+    }
+
+    /* Each run starts from the first item of each stream that isn't done: nothing is lost, and each item reads the same */
+    @ParameterizedTest
+    @EnumSource
+    void testNothingIsLostAcrossRuns(Loop loop)
+    {
+        check(Streams.RESTART, loop);
+    }
+
+    /* What doesn't wait may miss something, but nothing comes twice, and everything is done */
+    @ParameterizedTest
+    @EnumSource
+    void testQuietStreamsDontHoldAnything(Loop loop)
+    {
+        check(Streams.GO_QUIET, loop);
+    }
+
+    private static void check(Streams streams, Loop loop)
+    {
+        check(streams, loop, 0, SEEDS);
+    }
+
+    static void check(Streams streams, Loop loop, int from, int to)
+    {
+        int runs = 0;
+        List<String> failures = new ArrayList<>();
+        for (int seed = from; seed < to; seed++)
+        {
+            var graph = new Graph(new Random(seed), streams);
+            var flow = Compiler.compile(graph.ends);
+            var left = mayBeLeft(flow);
+            graph.sources.forEach(source -> source.mayBeLeft = left.contains(source.name));
+            var endless = new Random(seed ^ 0x2545f491);
+            for (Source source : graph.sources)
+                source.isEndless = streams == Streams.END_OR_STOP && flow.users().keySet().stream().anyMatch(id -> id.name().equals(Optional.of(source.name))) && endless.nextBoolean();
+            runs++;
+            try {
+                if (streams == Streams.RESTART)
+                    checkRestarts(graph, flow, loop, seed);
+                else
+                    checkOneRun(graph, flow, loop, seed);
+            }
+            catch (Exception | AssertionError e) {
+                /* The harness tells what led to the failure, which is its cause */
+                failures.add("seed " + seed + ": " + (e.getCause() == null ? e : e.getCause() + "\n" + e) + "\n  " + String.join("\n  ", graph.text));
+                /* Each takes a while, and leaves its threads behind */
+                if (e instanceof TimeoutException)
+                    break;
+            }
+        }
+        if (!failures.isEmpty())
+            Assertions.fail(failures.size() + " of " + runs + " flows fail. The smallest, " + failures.stream().min(Comparator.comparing(String::length)).get());
+        Assertions.assertEquals(to - from, runs);
+    }
+
+    /**
+     * A stream without a life of its own ends where it is once those that use it are over. Its items aren't done, and neither
+     * is what they read: another run may need them.
+     *
+     * @return the names of the sources whose items may not be done
+     */
+    private static Set<String> mayBeLeft(CompiledFlow flow)
+    {
+        Set<NodeId> left = new HashSet<>();
+        flow.users().keySet().forEach(stream -> left.addAll(sources(stream, flow)));
+        boolean isMore = !left.isEmpty();
+        while (isMore)
+        {
+            isMore = false;
+            for (Step step : flow.steps().values())
+            {
+                if (step instanceof Step.CombineLatestWithin(var id, _, _, var latest, _) && sources(flow.generatorOf(id).orElseThrow(), flow).stream().anyMatch(left::contains))
+                    isMore |= left.addAll(sources(flow.generatorOf(latest.value()).orElseThrow(), flow));
+            }
+        }
+        return left.stream().flatMap(id -> id.name().stream()).collect(Collectors.toSet());
+    }
+
+    private static Set<NodeId> sources(NodeId stream, CompiledFlow flow)
+    {
+        if (flow.steps().get(stream) instanceof Step.Generate)
+            return Set.of(stream);
+        return flow.steps().get(stream).inputs().stream()
+            .flatMap(input -> sources(flow.generatorOf(input).orElseThrow(), flow).stream())
+            .collect(Collectors.toSet())
+        ;
+    }
+
+    private static void checkOneRun(Graph graph, CompiledFlow flow, Loop loop, int seed) throws Exception
+    {
+        run(flow, loop, seed);
+
+        for (Sink sink : graph.sinks)
+        {
+            var got = graph.got(sink);
+            if (graph.streams != Streams.GO_QUIET)
+                Assertions.assertEquals(sink.expected().stream().filter(id -> !id.contains(FILLER)).sorted().toList(), got.stream().filter(id -> !id.contains(FILLER)).sorted().toList(), sink.name());
+            else
+            {
+                Assertions.assertEquals(got.size(), Set.copyOf(got).size(), () -> sink.name() + " got something twice: " + got);
+                if (!sink.isAggregate())
+                    Assertions.assertTrue(sink.expected().containsAll(got), () -> sink.name() + " got what isn't there: " + got);
+            }
+        }
+        if (graph.streams != Streams.GO_QUIET)
+            graph.checkOrders();
+        Assertions.assertEquals(List.of(), graph.problems);
+
+        for (Source source : graph.sources)
+        {
+            for (int i = 0; i < source.read; i++)
+            {
+                int done = source.done.getOrDefault(i, 0);
+                boolean isLeft = done == 0 && (source.mayBeLeft || source.items.get(i).id.startsWith(FILLER));
+                Assertions.assertTrue(done == 1 || isLeft, source.items.get(i) + " is done " + done + " times");
+            }
+        }
+    }
+
+    private static void checkRestarts(Graph graph, CompiledFlow flow, Loop loop, int seed) throws Exception
+    {
+        var random = new Random(seed ^ 0x5bd1e995);
+        int runs = 2 + random.nextInt(3);
+        for (int run = 0; run < runs; run++)
+        {
+            boolean isLast = run == runs - 1;
+            for (Source source : graph.sources)
+                source.restart(random, isLast);
+            /* The harness reports failures its own way */
+            boolean fails = !isLast && loop != Loop.SCHEDULER_IN_RANDOM_ORDER && random.nextInt(2) == 0;
+            graph.writesLeft.set(fails ? random.nextInt(12) : Integer.MAX_VALUE);
+            graph.text.add("run " + run + (fails ? ", which fails: " : ": ") + graph.sources.stream().map(source -> source.name + " from " + source.from + " to " + source.stopsAt).toList());
+            try {
+                run(flow, loop, seed + run);
+            }
+            catch (StepFailure | com.noleme.flow.compiler.RunException e) {
+                if (!fails || !(root(e) instanceof IOException))
+                    throw e;
+            }
+        }
+
+        for (Sink sink : graph.sinks)
+        {
+            var got = Set.copyOf(graph.got(sink));
+            var missing = new HashSet<>(sink.expected());
+            missing.removeAll(got);
+            Assertions.assertEquals(Set.of(), missing, () -> sink.name() + " never got them, but " + got);
+            /* A window may be told again with what an earlier run didn't have */
+            if (!sink.isAggregate())
+                Assertions.assertTrue(sink.expected().containsAll(got), () -> sink.name() + " got what isn't there: " + got);
+        }
+        Assertions.assertEquals(List.of(), graph.problems);
+        for (Source source : graph.sources)
+        {
+            for (int i = 0; i < source.read && !source.mayBeLeft; i++)
+                Assertions.assertTrue(source.done.containsKey(i), source.items.get(i) + " isn't done");
+        }
+    }
+
+    private static void run(CompiledFlow flow, Loop loop, int seed) throws Exception
+    {
+        var random = new Random(seed * 31L + 7);
+        var maxConcurrency = random.nextBoolean() ? OptionalInt.empty() : OptionalInt.of(1 + random.nextInt(3));
+        var run = new FutureTask<Void>(() -> {
+            switch (loop) {
+                case SERIAL -> new SerialLoop(flow, Heap::new).run(Input.empty(), new OutputMap());
+                case SERIAL_IN_RANDOM_TURNS -> new SerialLoop(flow, Heap::new, Optional.of(_ -> random.nextBoolean()), InstantSource.system()).run(Input.empty(), new OutputMap());
+                case SCHEDULER_IN_RANDOM_ORDER -> {
+                    var replayed = new SchedulerReplayTest.Case("flow", flow, maxConcurrency, List.of(), SchedulerReplayTest.Oracle.MODEL, new OutputMap(), Optional.empty());
+                    new SchedulerReplayTest.Replay(replayed, random::nextInt, () -> Integer.MAX_VALUE, "in a random order").run();
+                }
+                case PARALLEL -> {
+                    try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                        new ParallelLoop(flow, Heap::new).run(Input.empty(), new OutputMap(), executor, maxConcurrency);
+                    }
+                }
+            }
+            return null;
+        });
+        var thread = Thread.ofPlatform().daemon().start(run);
+        try {
+            run.get(HANGS.toMillis(), TimeUnit.MILLISECONDS);
+        }
+        catch (TimeoutException _) {
+            thread.interrupt();
+            throw new TimeoutException("the run doesn't end");
+        }
+        catch (ExecutionException e) {
+            if (e.getCause() instanceof Error error)
+                throw error;
+            throw (Exception) e.getCause();
+        }
+    }
+
+    private static Throwable root(Throwable error)
+    {
+        return error.getCause() == null ? error : root(error.getCause());
+    }
+
+    private static Duration seconds(long seconds)
+    {
+        return Duration.ofSeconds(seconds);
+    }
+
+    /**
+     * @param at when it happened, in seconds
+     * @param before how far its stream was when it came
+     */
+    private record Item(String id, int key, long at, long before)
+    {
+        /* What is made from others is never late */
+        Item(String id, int key, long at)
+        {
+            this(id, key, at, Long.MIN_VALUE);
+        }
+
+        static Item pair(Item left, Item right)
+        {
+            return new Item("(" + left.id + "&" + right.id + ")", left.key, Math.max(left.at, right.at));
+        }
+
+        static Item window(long end, Collection<Item> items)
+        {
+            return new Item("[" + end + ":" + items.stream().map(Item::id).sorted().collect(Collectors.joining(",")) + "]", 0, end);
+        }
+
+        boolean isLate()
+        {
+            return this.at < this.before;
+        }
+
+        boolean isWithin(long distance, Item other)
+        {
+            return !this.isLate() && !other.isLate() && this.key == other.key && Math.abs(this.at - other.at) <= distance;
+        }
+
+        Instant time()
+        {
+            return Instant.ofEpochSecond(this.at);
+        }
+    }
+
+    /**
+     * A step, and what comes out of it over all that the streams have.
+     *
+     * @param stream which stream it runs in
+     * @param isAggregate whether some of it is made from as much as there was
+     */
+    private record Told(String name, FlowOut<Item> node, List<Item> items, int stream, boolean isAggregate) {}
+
+    private record Sink(String name, List<String> expected, boolean isAggregate) {}
+
+    private static final class Graph
+    {
+        private final Random random;
+        private final Streams streams;
+        private final List<Source> sources = new ArrayList<>();
+        private final List<Told> told = new ArrayList<>();
+        private int streamCount;
+        /* For each stream made from others, those */
+        private final Map<Integer, Set<Integer>> origins = new HashMap<>();
+        /* For each stream, those whose items have to be done before its own */
+        private final Map<Integer, Set<Integer>> followers = new HashMap<>();
+
+        private final List<Node> ends = new ArrayList<>();
+        private final List<Sink> sinks = new ArrayList<>();
+        private final List<String> text = new ArrayList<>();
+
+        private final List<String> log = Collections.synchronizedList(new ArrayList<>());
+        private final List<String> problems = Collections.synchronizedList(new ArrayList<>());
+        private final List<Runnable> orders = new ArrayList<>();
+        private final AtomicInteger writesLeft = new AtomicInteger(Integer.MAX_VALUE);
+
+        Graph(Random random, Streams streams)
+        {
+            this.random = random;
+            this.streams = streams;
+
+            for (String name : List.of("a", "b", "c").subList(0, 2 + random.nextInt(2)))
+            {
+                var source = new Source(name, random, streams);
+                this.sources.add(source);
+                this.tell(name, source.stream(), source.items, true, false, source.toString());
+            }
+
+            int steps = 1 + random.nextInt(5);
+            for (int i = 0; i < steps; i++)
+                this.addStep("n" + i);
+
+            /* The last one has a sink, and others may */
+            for (Told step : this.told.reversed())
+            {
+                if (this.ends.isEmpty() || step == this.told.getLast() || random.nextInt(4) == 0)
+                    this.ends.add(this.sink("sink of " + step.name, step));
+            }
+        }
+
+        private void addStep(String name)
+        {
+            var step = this.told.get(this.random.nextInt(this.told.size()));
+            var others = this.told.stream().filter(other -> other.stream != step.stream).toList();
+            var other = others.get(this.random.nextInt(others.size()));
+            long distance = this.random.nextInt(6);
+            String window = "(" + distance + " s, " + other.name + ")";
+
+            switch (this.random.nextInt(8)) {
+                case 0, 1 -> {
+                    /* Each match can match in turn */
+                    if (step.items.size() * other.items.size() > 1_500)
+                        return;
+                    var pairs = step.items.stream().flatMap(left -> other.items.stream().filter(right -> left.isWithin(distance, right)).map(right -> Item.pair(left, right))).toList();
+                    var node = step.node.join(Window.within(seconds(distance), other.node).on(Item::key, Item::key), Item::pair).setMaxParallelism(1 + this.random.nextInt(3));
+                    this.derive(step);
+                    this.derive(other);
+                    this.tell(name, node, pairs, true, step.isAggregate || other.isAggregate, step.name + " join" + window);
+                }
+                case 2 -> {
+                    long size = 1 + this.random.nextInt(8);
+                    var windows = new TreeMap<Long, List<Item>>();
+                    for (Item item : step.items)
+                    {
+                        long end = (Math.floorDiv(item.at, size) + 1) * size;
+                        if (end > item.before)
+                            windows.computeIfAbsent(end, _ -> new ArrayList<>()).add(item);
+                    }
+                    var node = step.node.accumulate(Window.tumbling(seconds(size)), (start, items) -> Item.window(start.getEpochSecond() + size, items));
+                    this.derive(step);
+                    this.tell(name, node, windows.entrySet().stream().map(entry -> Item.window(entry.getKey(), entry.getValue())).toList(), true, true, step.name + " by windows of " + size + " s");
+                }
+                case 3 -> {
+                    int left = this.random.nextInt(4);
+                    Predicate<Item> isLeftOut = item -> Math.floorMod(item.id.hashCode(), 4) == left;
+                    this.tell(name, step.node.interruptIf(isLeftOut), step.items.stream().filter(isLeftOut.negate()).toList(), step, step.name + " but a quarter");
+                }
+                case 4 -> {
+                    var node = step.node.stream(item -> {
+                        int[] next = { 0 };
+                        return () -> next[0]++ < 2 ? Next.item(item) : Next.end();
+                    }).accumulate(items -> {
+                        /* Its item may have been left out before */
+                        if (items.isEmpty())
+                            throw interrupt();
+                        if (items.size() != 2)
+                            this.problems.add("a stream of 2 gave " + items);
+                        return items.iterator().next();
+                    });
+                    this.tell(name, node, step.items, step, step.name + " through a stream of its own");
+                }
+                case 5 -> this.tell(name, step.node.waitFor(Window.within(seconds(distance), other.node)), step.items, step, step.name + " waitFor" + window);
+                case 6 -> {
+                    String storedName = "stored " + name;
+                    String afterName = "after " + name;
+                    var stored = this.sink(storedName, other);
+                    var after = new Told(name, step.node.waitFor(Window.within(seconds(distance), stored)), step.items, step.stream, step.isAggregate);
+                    this.ends.add(stored);
+                    this.ends.add(this.sink(afterName, after));
+                    this.tell(name, after.node, step.items, step, step.name + " waitFor(" + distance + " s, a sink of " + other.name + ")");
+                    if (!step.isAggregate && !other.isAggregate)
+                        this.orders.add(() -> this.checkOrder(step, afterName, other, storedName, distance));
+                }
+                default -> {
+                    long wait = this.random.nextInt(6);
+                    var node = step.node
+                        .waitFor(Window.within(seconds(wait), other.node))
+                        .join(Latest.of(Window.within(seconds(distance), other.node).on(Item::key, Item::key)), (item, latest) -> {
+                            /* Another run may miss a value whose stream waits for the item's to be done, and the other way around */
+                            if (this.streams != Streams.RESTART || this.originsOf(step.stream).noneMatch(origin -> this.isFollowedBy(origin, other.stream, new HashSet<>())))
+                                this.checkLatest(item, latest, other, distance);
+                            return item;
+                        })
+                    ;
+                    this.originsOf(step.stream).forEach(origin -> this.follow(other.stream, origin));
+                    this.tell(name, node, step.items, step, step.name + " waitFor(" + wait + " s, " + other.name + ") join latest" + window);
+                }
+            }
+        }
+
+        private void tell(String name, FlowOut<Item> node, List<Item> items, Told in, String text)
+        {
+            this.told.add(new Told(name, node, items, in.stream, in.isAggregate));
+            this.text.add(name + " = " + text);
+        }
+
+        private void tell(String name, FlowOut<Item> node, List<Item> items, boolean isStream, boolean isAggregate, String text)
+        {
+            this.told.add(new Told(name, node, items, this.streamCount++, isAggregate));
+            this.text.add(name + " = " + text);
+        }
+
+        /**
+         * The next stream is made from that one.
+         */
+        private void derive(Told from)
+        {
+            this.origins.computeIfAbsent(this.streamCount, _ -> new HashSet<>()).add(from.stream);
+            this.follow(from.stream, this.streamCount);
+        }
+
+        private void follow(int stream, int follower)
+        {
+            this.followers.computeIfAbsent(stream, _ -> new HashSet<>()).add(follower);
+        }
+
+        private Stream<Integer> originsOf(int stream)
+        {
+            return this.origins.containsKey(stream) ? this.origins.get(stream).stream().flatMap(this::originsOf) : Stream.of(stream);
+        }
+
+        private boolean isFollowedBy(int stream, int other, Set<Integer> seen)
+        {
+            return stream == other || seen.add(stream) && this.followers.getOrDefault(stream, Set.of()).stream().anyMatch(follower -> this.isFollowedBy(follower, other, seen));
+        }
+
+        private com.noleme.flow.Sink<Item> sink(String name, Told step)
+        {
+            this.sinks.add(new Sink(name, step.items.stream().map(Item::id).toList(), step.isAggregate));
+            this.text.add(name + " has a sink");
+            return step.node.sink(item -> {
+                if (this.writesLeft.getAndDecrement() <= 0)
+                    throw new IOException("the disk is full");
+                this.log.add(name + ": " + item.id);
+            });
+        }
+
+        List<String> got(Sink sink)
+        {
+            String prefix = sink.name + ": ";
+            return List.copyOf(this.log).stream().filter(line -> line.startsWith(prefix)).map(line -> line.substring(prefix.length())).toList();
+        }
+
+        /**
+         * The value read is the one with the highest time up to the item's, within the distance.
+         */
+        private void checkLatest(Item item, Optional<Item> latest, Told other, long distance)
+        {
+            if (item.isLate() || item.id.contains(FILLER) || other.isAggregate || this.streams == Streams.GO_QUIET)
+                return;
+            var expected = other.items.stream().filter(value -> value.isWithin(distance, item) && value.at <= item.at).map(Item::at).max(Long::compare);
+            if (!latest.map(Item::at).equals(expected))
+                this.problems.add(item + " reads " + latest + " of " + other.name + ", instead of one at " + expected);
+        }
+
+        void checkOrders()
+        {
+            this.orders.forEach(Runnable::run);
+        }
+
+        private void checkOrder(Told step, String afterName, Told other, String storedName, long distance)
+        {
+            var log = List.copyOf(this.log);
+            for (Item item : step.items)
+            {
+                int at = log.indexOf(afterName + ": " + item.id);
+                for (Item before : other.items)
+                {
+                    if (at >= 0 && !before.isLate() && before.at <= item.at + distance && log.indexOf(storedName + ": " + before.id) > at)
+                        this.problems.add(item + " doesn't wait for " + before + " to be stored");
+                }
+            }
+        }
+    }
+
+    /**
+     * A stream of random items, more or less in order.
+     */
+    private static final class Source
+    {
+        private final String name;
+        private final Random random;
+        private final Streams streams;
+        private final List<Item> items = new ArrayList<>();
+        private final long lateness;
+        private final int parallelism;
+        private final boolean hasSignal;
+        private final boolean isMixed;
+        private boolean mayBeLeft;
+        private boolean isEndless;
+
+        /* Of the run */
+        private int from;
+        private int stopsAt;
+        private boolean stops;
+        /* After how many calls its signal comes, or -1 */
+        private int signalAfter = -1;
+        private int skips;
+        private volatile int read;
+
+        /* How many times each item was done */
+        private final Map<Integer, Integer> done = new ConcurrentHashMap<>();
+
+        Source(String name, Random random, Streams streams)
+        {
+            this.name = name;
+            this.random = new Random(random.nextLong());
+            this.streams = streams;
+            this.lateness = random.nextInt(3);
+            this.parallelism = 1 + random.nextInt(3);
+            this.hasSignal = streams == Streams.RESTART && random.nextBoolean();
+
+            int count = random.nextInt(12);
+            long at = random.nextInt(12);
+            long watermark = Long.MIN_VALUE;
+            /* A run that starts later has other late items: what they give isn't defined */
+            boolean hasLateItems = streams == Streams.END && random.nextBoolean();
+            for (int i = 0; i < count; i++)
+            {
+                at += random.nextInt(5);
+                var item = new Item(name + i, random.nextInt(2), at - random.nextInt((int) this.lateness + 1 + (hasLateItems ? 5 : 0)), watermark);
+                this.items.add(item);
+                watermark = Math.max(watermark, item.at - this.lateness);
+            }
+            /* Some of what the generator yields never has a time */
+            this.isMixed = random.nextInt(3) == 0;
+            if (streams == Streams.END_OR_STOP)
+            {
+                this.stops = random.nextBoolean();
+                /* Each with a key of its own */
+                for (int i = 0; i < 9; i++)
+                    this.items.add(new Item(FILLER + name + i, 1_000 + 10 * name.charAt(0) + i, 1_000 + 100L * i, watermark));
+            }
+            this.stopsAt = this.items.size();
+        }
+
+        FlowOut<Item> stream()
+        {
+            var stream = Flow.stream(this::open).setMaxParallelism(this.parallelism).name(this.name);
+            if (this.hasSignal)
+                stream.until(Flow.stream(this::signal), _ -> true);
+            var watermarks = Watermarks.bounded(seconds(this.lateness));
+            return stream.interruptIf(item -> item.id.equals(NOISE)).timed(Item::time, this.streams == Streams.GO_QUIET ? watermarks.idleAfter(Duration.ofNanos(100_000)) : watermarks);
+        }
+
+        private Generator<Item> open()
+        {
+            int[] next = { this.from };
+            return () -> {
+                if (this.streams == Streams.GO_QUIET && this.skips-- > 0)
+                {
+                    Thread.sleep(Duration.ofNanos(50_000));
+                    return this.nothing();
+                }
+                if (this.random.nextInt(4) == 0)
+                {
+                    this.skips = 4;
+                    return this.nothing();
+                }
+                int index = next[0];
+                if (index >= this.stopsAt && this.isEndless)
+                    return Next.item(new Item(FILLER + this.name + index, 1_000_000 * this.name.charAt(0) + index, 2_000 + 100L * next[0]++));
+                if (index == this.stopsAt)
+                {
+                    if (this.stops)
+                        throw interrupt();
+                    return Next.end();
+                }
+                this.read = ++next[0];
+                return Next.item(this.items.get(index)).onDone(() -> this.done.merge(index, 1, Integer::sum));
+            };
+        }
+
+        private Next<Item> nothing()
+        {
+            return this.isMixed && this.random.nextBoolean() ? Next.item(new Item(NOISE, 0, 0)) : Next.skip();
+        }
+
+        private Generator<Boolean> signal()
+        {
+            int[] calls = { 0 };
+            return () -> {
+                if (this.signalAfter < 0)
+                    return Next.end();
+                return calls[0]++ < this.signalAfter ? Next.skip() : Next.item(true);
+            };
+        }
+
+        /**
+         * Goes back to the first item that isn't done, and picks where the next run stops: no earlier than the last one, and
+         * at the end if it's the last.
+         */
+        void restart(Random random, boolean isLast)
+        {
+            this.from = 0;
+            while (this.done.containsKey(this.from))
+                this.from++;
+            this.done.keySet().removeIf(index -> index > this.from);
+            this.read = this.from;
+
+            int size = this.items.size();
+            this.stops = !isLast;
+            this.stopsAt = isLast ? size : Math.max(this.stopsAt == size ? 0 : this.stopsAt, this.from + random.nextInt(size - this.from + 1));
+            this.signalAfter = !isLast && this.hasSignal && random.nextBoolean() ? random.nextInt(30) : -1;
+            /* A signal may also find a stream that has ended */
+            if (this.signalAfter >= 0 && random.nextBoolean())
+            {
+                this.stops = false;
+                this.stopsAt = size;
+            }
+        }
+
+        @Override
+        public String toString()
+        {
+            return Arrays.toString(this.items.stream().map(item -> item.id + "@" + item.at + "#" + item.key + (item.isLate() ? " late" : "")).toArray())
+                + ", " + this.lateness + " s late at most, " + this.parallelism + " at once" + (this.isEndless ? ", then goes on" : this.stops ? ", then stops" : "") + (this.hasSignal ? ", with a signal" : "");
+        }
+    }
+}

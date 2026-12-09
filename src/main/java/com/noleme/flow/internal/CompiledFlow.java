@@ -6,11 +6,15 @@ import com.noleme.flow.state.StepId;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -30,8 +34,9 @@ import java.util.stream.Stream;
  * @param consumers for each step, how many steps take its value as an input, once each. A {@link Step.Match} isn't one:
  *                  it takes a value as many times as it has matches
  * @param stops for each step that ends a stream by completing, that stream's generator
- * @param serves for each stream that exists only for the streams that read its latest value, or that it ends, their
- *               generators: it ends once they have
+ * @param users for each stream without a life of its own, the streams that use it: those made from its items, those that wait
+ *              for it or read its latest value, and those it ends. It ends once they have no use for it. A stream with a sink,
+ *              an accumulation or any other step that nothing takes goes on to its own end, and isn't there
  * @param times for the generator of each stream that is given a time, the {@link Step.ItemTime} step that tells it. A stream
  *              made from the items of others takes its times from theirs, and isn't there
  */
@@ -44,7 +49,7 @@ public record CompiledFlow(
     Map<NodeId, NodeId> enclosing,
     Map<NodeId, Integer> consumers,
     Map<NodeId, NodeId> stops,
-    Map<NodeId, List<NodeId>> serves,
+    Map<NodeId, List<NodeId>> users,
     Map<NodeId, NodeId> times
 )
 {
@@ -58,7 +63,7 @@ public record CompiledFlow(
         enclosing = Map.copyOf(enclosing);
         consumers = Map.copyOf(consumers);
         stops = Map.copyOf(stops);
-        serves = Map.copyOf(serves);
+        users = Map.copyOf(users);
         times = Map.copyOf(times);
     }
 
@@ -104,6 +109,55 @@ public record CompiledFlow(
             }
         }
         return windows;
+    }
+
+    /**
+     * @return for each stream, those whose items have to be done before its own are, directly or not: those made from its
+     *         items, and those that the items that read its latest values in a window come from. Empty if none reads any
+     */
+    public Map<NodeId, Set<NodeId>> followers()
+    {
+        Map<NodeId, Set<NodeId>> direct = new HashMap<>();
+        boolean isAnyRead = false;
+        for (Step step : this.steps.values())
+        {
+            if (step instanceof Step.Match || step instanceof Step.AccumulateWindow)
+                step.inputs().forEach(input -> direct.computeIfAbsent(this.generators.get(input), _ -> new HashSet<>()).add(step.id()));
+            if (step instanceof Step.CombineLatestWithin(var id, _, _, var latest, _))
+            {
+                direct.computeIfAbsent(this.generators.get(latest.value()), _ -> new HashSet<>()).addAll(this.origins(this.generators.get(id)));
+                isAnyRead = true;
+            }
+        }
+        if (!isAnyRead)
+            return Map.of();
+
+        Map<NodeId, Set<NodeId>> all = new HashMap<>();
+        direct.forEach((stream, others) -> {
+            Deque<NodeId> left = new ArrayDeque<>(others);
+            Set<NodeId> seen = new HashSet<>();
+            while (!left.isEmpty())
+            {
+                NodeId other = left.poll();
+                if (seen.add(other))
+                    left.addAll(direct.getOrDefault(other, Set.of()));
+            }
+            all.put(stream, seen);
+        });
+        return all;
+    }
+
+    /**
+     * @return the generated streams that a stream's items come from: itself, if it's one
+     */
+    private Set<NodeId> origins(NodeId stream)
+    {
+        if (this.steps.get(stream) instanceof Step.Generate)
+            return Set.of(stream);
+        return this.steps.get(stream).inputs().stream()
+            .flatMap(input -> this.origins(this.generators.get(input)).stream())
+            .collect(Collectors.toSet())
+        ;
     }
 
     /**

@@ -12,7 +12,8 @@ import java.util.Objects;
  * <ul>
  *     <li>{@code x.waitFor(within(d, other))} holds each item until all of it has passed {@code other};</li>
  *     <li>{@code x.join(within(d, other).on(…), …)} pairs each item with every item of it that has the same key;</li>
- *     <li>{@code x.join(Latest.of(within(d, other).on(…)), …)} pairs each item with the latest of those, if any.</li>
+ *     <li>{@code x.join(Latest.of(within(d, other).on(…)), …)} pairs each item with the last of those up to its time, if
+ *     any.</li>
  * </ul>
  */
 @Experimental
@@ -59,7 +60,8 @@ public sealed interface Window
         }
 
         /**
-         * Keeps the items whose key equals the joined item's. Keys are compared with {@code equals}, and null is one.
+         * Keeps the items whose key equals the joined item's. Keys are compared with {@code equals}, and null is one. An
+         * array only equals itself, so a key that is one fails the run.
          *
          * @param key the key of the item that joins
          * @param otherKey the key of the other stream's items

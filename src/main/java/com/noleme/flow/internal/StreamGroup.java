@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -19,6 +20,7 @@ import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Queue;
+import java.util.SequencedSet;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
@@ -46,6 +48,8 @@ final class StreamGroup
     private final Map<NodeId, Lookup> lookups = new HashMap<>();
     private final Map<NodeId, Wait> waits = new LinkedHashMap<>();
     private final Queue<Change> changes = new ArrayDeque<>();
+    /* Only tells how long a stream has been quiet, or held back */
+    private final InstantSource clock;
 
     /* What the run did, for its log */
     private long late;
@@ -54,21 +58,10 @@ final class StreamGroup
     private int kept;
     private int mostKept;
 
-    private static final Logger logger = LoggerFactory.getLogger(StreamGroup.class);
+    /* A stream held back for that long is told in the log */
+    private static final Duration HELD_BACK_FOR_LONG = Duration.ofMinutes(1);
 
-    /**
-     * How a stream ends.
-     */
-    private enum End
-    {
-        /* It has no more items: every window can close */
-        COMPLETE,
-        /* It may have more in another run, so its windows stay open. What was read of it still gets its answer: the streams
-           that serve it go on until nothing of it waits for them */
-        STOPPED,
-        /* The same, but it was told to end where it is: what waits is given up */
-        HALTED,
-    }
+    private static final Logger logger = LoggerFactory.getLogger(StreamGroup.class);
 
     /**
      * What the loop has to do, in that order.
@@ -113,8 +106,9 @@ final class StreamGroup
         record Dropped(Slot value) implements Change {}
     }
 
-    StreamGroup(CompiledFlow flow, Unit.Group group)
+    StreamGroup(CompiledFlow flow, Unit.Group group, InstantSource clock)
     {
+        this.clock = clock;
         for (Unit.Segment segment : group.segments())
         {
             var watermarks = Optional.ofNullable(flow.times().get(segment.generator())).map(time -> ((Step.ItemTime) flow.steps().get(time)).watermarks());
@@ -131,17 +125,26 @@ final class StreamGroup
             for (Requirement requirement : flow.requirements().get(id))
             {
                 if (requirement instanceof Requirement.Passed(var step, _, var distance))
-                {
                     needs.add(new Need(this.gate(step, flow), distance));
-                    limit(this.streamOf(id, flow), this.streamOf(step, flow), distance);
-                }
             }
             if (!needs.isEmpty())
                 this.waits.put(id, new Wait(id, needs));
         });
-        flow.serves().forEach((stream, served) -> {
+        /* Which streams are read for another is only known once each has its sources */
+        for (Pairing pairing : this.pairings)
+        {
+            limit(pairing.leftGate.stream, pairing.rightGate.stream, pairing.step.distance());
+            limit(pairing.rightGate.stream, pairing.leftGate.stream, pairing.step.distance());
+        }
+        for (Wait wait : this.waits.values())
+            wait.needs.forEach(need -> limit(this.streamOf(wait.step, flow), need.gate.stream, need.distance));
+        flow.users().forEach((stream, users) -> {
             if (this.streams.containsKey(stream))
-                served.forEach(other -> this.streams.get(stream).served.add(this.streams.get(other)));
+                users.forEach(user -> this.streams.get(stream).users.add(this.streams.get(user)));
+        });
+        flow.stops().forEach((signal, stream) -> {
+            if (this.streams.containsKey(stream))
+                this.streamOf(signal, flow).isSignal = true;
         });
     }
 
@@ -155,8 +158,6 @@ final class StreamGroup
         this.pairings.add(pairing);
         this.arrival(match.left().key(), (item, key) -> this.join(pairing, item, key, true));
         this.arrival(match.right().key(), (item, key) -> this.join(pairing, item, key, false));
-        limit(left.stream, right.stream, match.distance());
-        limit(right.stream, left.stream, match.distance());
     }
 
     private void relate(Step.AccumulateWindow accumulate, CompiledFlow flow)
@@ -234,8 +235,6 @@ final class StreamGroup
     Item generated(NodeId generator)
     {
         var stream = this.streams.get(generator);
-        stream.quietSince = Optional.empty();
-        stream.idle = false;
         var item = this.open(stream, Optional.empty());
         this.back(stream);
         return item;
@@ -243,17 +242,27 @@ final class StreamGroup
 
     /**
      * A generator had nothing.
-     *
-     * @param now the wall-clock time, which only tells how long the stream has been quiet
      */
-    void skipped(NodeId generator, Instant now)
+    void skipped(NodeId generator)
     {
         var stream = this.streams.get(generator);
-        if (stream.quietSince.isEmpty())
-            stream.quietSince = Optional.of(now);
-        var quiet = Duration.between(stream.quietSince.get(), now);
-        stream.idle = stream.watermarks.flatMap(Watermarks::idleAfter).filter(limit -> quiet.compareTo(limit) >= 0).isPresent();
+        this.quiet(stream);
         this.back(stream);
+    }
+
+    /**
+     * What came last of a stream has no time.
+     */
+    private void quiet(State stream)
+    {
+        var now = this.clock.instant();
+        if (stream.quietSince.isEmpty())
+        {
+            stream.quietSince = Optional.of(now);
+            stream.beforeQuiet = stream.items;
+        }
+        var quiet = Duration.between(stream.quietSince.get(), now);
+        stream.idle = stream.told >= stream.beforeQuiet && stream.watermarks.flatMap(Watermarks::idleAfter).filter(limit -> quiet.compareTo(limit) >= 0).isPresent();
     }
 
     /**
@@ -262,8 +271,8 @@ final class StreamGroup
     void ended(NodeId generator)
     {
         var stream = this.streams.get(generator);
-        stream.isRead = false;
-        stream.end = Optional.of(End.COMPLETE);
+        this.back(stream);
+        end(stream, true);
     }
 
     /**
@@ -274,24 +283,28 @@ final class StreamGroup
     {
         var stream = this.streams.get(generator);
         this.back(stream);
-        this.end(stream, End.STOPPED);
+        end(stream, false);
     }
 
     /**
-     * Ends a stream where it is, as soon as its generator is back: what waits for others goes no further.
+     * Ends a stream where it is, as soon as its generator is back: what waits for others goes no further. That holds for one
+     * that has already ended too.
      */
     void stop(NodeId generator)
     {
-        this.end(this.streams.get(generator), End.HALTED);
+        halt(this.streams.get(generator));
     }
 
-    /**
-     * A stream ends once, except that one that stopped by itself can still be told to end where it is.
-     */
-    private void end(State stream, End end)
+    private static void end(State stream, boolean isComplete)
     {
-        if (stream.end.isEmpty() || stream.end.get() == End.STOPPED && end == End.HALTED)
-            stream.end = Optional.of(end);
+        stream.hasEnded = true;
+        stream.hasNoMore = isComplete;
+    }
+
+    private static void halt(State stream)
+    {
+        stream.hasEnded = true;
+        stream.isHalted = true;
     }
 
     private void back(State stream)
@@ -306,12 +319,18 @@ final class StreamGroup
      */
     void timed(Item item, Optional<Instant> time)
     {
-        item.before = Optional.of(item.stream.watermark);
+        var stream = item.stream;
+        item.before = Optional.of(stream.watermark);
+        stream.told++;
         if (time.isEmpty())
+        {
+            this.quiet(stream);
             return;
+        }
+        stream.quietSince = Optional.empty();
+        stream.idle = false;
         this.setTime(item, time.get());
-        var watermark = EventTime.minus(time.get(), item.stream.watermarks.orElseThrow().lateness());
-        item.stream.watermark = EventTime.max(item.stream.watermark, watermark);
+        stream.watermark = EventTime.max(stream.watermark, EventTime.minus(time.get(), stream.watermarks.orElseThrow().lateness()));
     }
 
     /**
@@ -381,6 +400,9 @@ final class StreamGroup
      */
     void passed(Item item, Predicate<NodeId> isPending)
     {
+        /* Nothing that waits comes before the step that tells the time: it was interrupted, or blocked */
+        if (item.before.isEmpty() && item.stream.watermarks.isPresent())
+            this.timed(item, Optional.empty());
         for (Gate gate : item.stream.gates)
         {
             if (!isPending.test(gate.step))
@@ -449,19 +471,41 @@ final class StreamGroup
      */
     boolean isHeldBack(NodeId generator)
     {
-        return this.streams.get(generator).isHeldBack();
+        var stream = this.streams.get(generator);
+        var limit = stream.heldBackBy();
+        if (limit.isEmpty())
+        {
+            stream.heldBackSince = Optional.empty();
+            stream.isHeldBackTold = false;
+            return false;
+        }
+
+        /* It isn't asked, so nobody knows whether it's quiet */
+        if (!stream.idle)
+            stream.quietSince = Optional.empty();
+        var now = this.clock.instant();
+        if (stream.heldBackSince.isEmpty())
+            stream.heldBackSince = Optional.of(now);
+        if (!stream.isHeldBackTold && Duration.between(stream.heldBackSince.get(), now).compareTo(HELD_BACK_FOR_LONG) >= 0)
+        {
+            stream.isHeldBackTold = true;
+            logger.warn("The stream of {} hasn't been read for {}: it's at {}, more than {} past that of {}, which is at {}", generator, HELD_BACK_FOR_LONG, stream.watermark, limit.get().distance, limit.get().other.generator, limit.get().other.watermark);
+        }
+        return true;
     }
 
     /**
      * @return whether it's the stream's turn: no other that could take it is less far. One that had nothing the last time
-     *         doesn't count, nor does one that has no time
+     *         doesn't count, nor does one that has no time. It's always that of a stream that may end another
      */
     boolean isBehind(NodeId generator)
     {
         var stream = this.streams.get(generator);
+        if (stream.isSignal)
+            return true;
         for (State other : this.streams.values())
         {
-            if (!other.isOver() && other.watermarks.isPresent() && other.quietSince.isEmpty() && other.watermark.isBefore(stream.watermark) && !other.isHeldBack())
+            if (!other.isOver() && other.watermarks.isPresent() && other.quietSince.isEmpty() && other.watermark.isBefore(stream.watermark) && other.heldBackBy().isEmpty())
                 return false;
         }
         return true;
@@ -499,6 +543,7 @@ final class StreamGroup
         if (time.isPresent())
         {
             item.before = Optional.of(stream.watermark);
+            stream.told++;
             this.setTime(item, time.get());
         }
         return item;
@@ -559,10 +604,9 @@ final class StreamGroup
             moved = false;
             for (State stream : this.streams.values())
             {
-                if (stream.end.isEmpty() && this.isUnneeded(stream))
+                if (!stream.isHalted && !isNeeded(stream, new HashSet<>()))
                 {
-                    /* Never complete: that nothing needs more of it doesn't mean that there isn't more */
-                    this.end(stream, stream.served.stream().anyMatch(State::isHalted) ? End.HALTED : End.STOPPED);
+                    halt(stream);
                     moved = true;
                 }
             }
@@ -578,35 +622,12 @@ final class StreamGroup
     }
 
     /**
-     * @return whether a stream only serves others that are over, and have no item that runs or that waits for it. What
-     *         waits in one that was told to end where it is doesn't count
+     * @return whether a stream goes on to its own end, or one that does can still use it, directly or through others
      */
-    private boolean isUnneeded(State stream)
+    private static boolean isNeeded(State stream, Set<State> seen)
     {
-        if (stream.served.isEmpty())
-            return false;
-        for (State other : stream.served)
-        {
-            long busy = other.isHalted() ? other.running - other.waiting : other.running;
-            if (!other.isOver() || busy > 0 || !other.isHalted() && this.isAwaited(stream, other))
-                return false;
-        }
-        return true;
-    }
-
-    /**
-     * @return whether a window keeps items of {@code other} until {@code stream} has passed them
-     */
-    private boolean isAwaited(State stream, State other)
-    {
-        for (Pairing pairing : this.pairings)
-        {
-            if (pairing.leftGate.stream == other && pairing.rightGate.stream == stream && !pairing.left.isEmpty())
-                return true;
-            if (pairing.rightGate.stream == other && pairing.leftGate.stream == stream && !pairing.right.isEmpty())
-                return true;
-        }
-        return false;
+        /* One that was seen has been found of no use so far: streams that only use each other don't need anything */
+        return stream.users.isEmpty() || stream.users.stream().anyMatch(user -> seen.add(user) && user.isActive() && isNeeded(user, seen));
     }
 
     private boolean advance(Pairing pairing)
@@ -618,16 +639,20 @@ final class StreamGroup
         if (output.isOver())
             return this.release(pairing.left, step.left(), output.isComplete()) | this.release(pairing.right, step.right(), output.isComplete());
 
-        boolean moved = this.expire(pairing.right, step.right(), left.seenFrom(right), true) | this.expire(pairing.left, step.left(), right.seenFrom(left), true);
+        boolean moved = this.expire(pairing.right, step.right(), left.seenFrom(right), true)
+            | this.expire(pairing.left, step.left(), right.isIdle() && left.isComplete() ? EventTime.COMPLETE : right.seenFrom(left), true)
+        ;
         if (left.isCutShort())
             moved |= this.release(pairing.right, step.right(), false);
-        if (right.isCutShort() && this.release(pairing.left, step.left(), false))
+        /* Nothing else would end what is left of a stream that is over, if the other one stays quiet, or gets no further */
+        if ((right.isCutShort() || right.isIdle() && left.isCutShort() || right.isStuck() && left.isClosed()) && this.release(pairing.left, step.left(), false))
         {
             pairing.isCutShort = true;
             moved = true;
         }
 
-        output.idle = left.isIdle() && right.isIdle();
+        output.idle = (left.isIdle() || right.isIdle()) && (left.isIdle() || left.isComplete()) && (right.isIdle() || right.isComplete());
+        output.farthest = EventTime.min(left.farthest(), right.farthest());
         if (!output.idle)
         {
             var watermark = left.isIdle() ? right.watermark()
@@ -639,7 +664,7 @@ final class StreamGroup
         /* Nothing is left to match. The other side may go on, for others */
         if (left.isClosed() && pairing.left.isEmpty())
         {
-            this.end(output, left.isComplete() && pairing.isCutShort ? End.STOPPED : left.end());
+            end(output, left.isComplete() && !pairing.isCutShort);
             moved = true;
         }
         return moved;
@@ -667,10 +692,11 @@ final class StreamGroup
             moved = true;
         }
         output.idle = input.isIdle();
+        output.farthest = input.farthest();
         moved |= output.reach(watermark);
         if (input.isClosed())
         {
-            this.end(output, input.end());
+            end(output, input.isComplete());
             moved = true;
         }
         return moved;
@@ -692,10 +718,10 @@ final class StreamGroup
             this.changes.add(new Change.Resumed(item, wait.step));
         }
 
-        if (wait.needs.stream().noneMatch(need -> need.gate.isCutShort()))
+        if (wait.needs.stream().allMatch(need -> need.gate.farthest().equals(EventTime.COMPLETE)))
             return;
         wait.items.removeIf(item -> {
-            if (wait.needs.stream().noneMatch(need -> need.gate.isCutShort() && !need.isMet(item)))
+            if (wait.needs.stream().allMatch(need -> need.isMet(item) || need.canBeMet(item)))
                 return false;
             this.dropped++;
             waited(item);
@@ -808,13 +834,15 @@ final class StreamGroup
         /* Of a stream that is read, and has a time */
         final Optional<Watermarks> watermarks;
         /* The streams whose items make its own, empty for a stream that is read */
-        final Set<State> sources = new LinkedHashSet<>();
-        /* If it only serves others, those */
-        final List<State> served = new ArrayList<>();
+        final SequencedSet<State> sources = new LinkedHashSet<>();
+        /* If it has no life of its own, those that use it: it ends once none that has one can */
+        final List<State> users = new ArrayList<>();
         final List<Gate> gates = new ArrayList<>();
         final List<Limit> limits = new ArrayList<>();
 
         long items;
+        /* How many have their time, or will never have one, in generation order */
+        long told;
         /* How many aren't closed, and how many of those have a step that waits for another stream */
         long running;
         long waiting;
@@ -823,12 +851,26 @@ final class StreamGroup
         long firstOpen;
         /* Up to its last item that has a time: once it's over, a gate that every item has passed says so */
         Instant watermark = EventTime.NONE_YET;
+        /* How far it can get in this run, if it's made from others that stopped, or that wait for some that did */
+        Instant farthest = EventTime.COMPLETE;
         /* Its generator is asked for an item: even if it's told to end meanwhile, it isn't over until that call is */
         boolean isRead;
-        Optional<End> end = Optional.empty();
-        /* If its generator had nothing the last time, since when, in wall-clock time */
+        /* No item is to come in this run */
+        boolean hasEnded;
+        /* Nor in another: every window can close. Otherwise they stay open, and what isn't answered is left to that run */
+        boolean hasNoMore;
+        /* Told to end where it is: what waits in it doesn't need the streams it waits for to go on */
+        boolean isHalted;
+        /* One of its steps ends another stream */
+        boolean isSignal;
+        /* If nothing with a time came of it the last time, since when, in wall-clock time */
         Optional<Instant> quietSince = Optional.empty();
+        /* How many items it had then: it isn't idle while one of them may still have a time */
+        long beforeQuiet;
         boolean idle;
+        /* If another one is too far behind, since when, in wall-clock time, and whether the log tells it */
+        Optional<Instant> heldBackSince = Optional.empty();
+        boolean isHeldBackTold;
 
         State(NodeId generator, Optional<Watermarks> watermarks)
         {
@@ -838,17 +880,28 @@ final class StreamGroup
 
         boolean isOver()
         {
-            return this.end.isPresent() && !this.isRead;
+            return this.hasEnded && !this.isRead;
         }
 
         boolean isComplete()
         {
-            return this.isOver() && this.end.get() == End.COMPLETE;
+            return this.isOver() && this.hasNoMore;
         }
 
-        boolean isHalted()
+        /**
+         * @return whether it was told to end where it is, or is made from one that was
+         */
+        boolean isGivenUp()
         {
-            return this.isOver() && this.end.get() == End.HALTED;
+            return this.isHalted || !this.sources.isEmpty() && this.sources.getFirst().isGivenUp();
+        }
+
+        /**
+         * @return whether anything may still happen in it, for which it may use others
+         */
+        boolean isActive()
+        {
+            return this.isRead || this.running > this.waiting || !this.isGivenUp() && (!this.isOver() || this.waiting > 0);
         }
 
         /**
@@ -863,14 +916,14 @@ final class StreamGroup
             return roots;
         }
 
-        boolean isHeldBack()
+        Optional<Limit> heldBackBy()
         {
             for (Limit limit : this.limits)
             {
                 if (!limit.other.isOver() && !limit.other.idle && EventTime.isPast(this.watermark, limit.other.watermark, limit.distance))
-                    return true;
+                    return Optional.of(limit);
             }
-            return false;
+            return Optional.empty();
         }
 
         /**
@@ -940,16 +993,20 @@ final class StreamGroup
         }
 
         /**
-         * An idle stream counts as being as far as the one that looks at it.
+         * An idle stream counts as being as far as the one that looks at it, while more comes of that one: what is kept of it
+         * would only grow.
          */
         Instant seenFrom(Gate other)
         {
-            return this.isIdle() ? EventTime.max(this.watermark(), other.watermark()) : this.watermark();
+            return this.isIdle() && !other.isClosed() ? EventTime.max(this.watermark(), other.watermark()) : this.watermark();
         }
 
+        /**
+         * An item that came while its stream was idle changes nothing until it has a time.
+         */
         boolean isIdle()
         {
-            return this.stream.idle && !this.stream.isOver() && this.next == this.stream.items;
+            return this.stream.idle && !this.stream.isOver() && this.next >= this.stream.told;
         }
 
         /**
@@ -966,20 +1023,34 @@ final class StreamGroup
         }
 
         /**
-         * @return how the stream ended for what comes after the step, once it's closed: some items may never have passed
-         */
-        End end()
-        {
-            var end = this.stream.end.orElseThrow();
-            return end == End.COMPLETE && !this.isComplete() ? End.STOPPED : end;
-        }
-
-        /**
          * @return whether no item is to come in this run, although there would be some in another
          */
         boolean isCutShort()
         {
             return this.isClosed() && !this.isComplete();
+        }
+
+        /**
+         * @return how far the stream can get at this step in this run, whatever comes of it: no further than where it stopped,
+         *         nor than the first item that never passes. An endless stream may go on, and get nowhere
+         */
+        Instant farthest()
+        {
+            if (this.missed.contains(this.next))
+                return this.watermark();
+            /* Its last items may still say that it got further */
+            if (this.stream.isOver() && this.stream.told == this.stream.items)
+                return this.stream.isComplete() ? EventTime.COMPLETE : this.stream.watermark;
+            return EventTime.max(this.stream.farthest, this.stream.watermark);
+        }
+
+        /**
+         * @return whether the stream is as far as it can get, with nothing on its way
+         */
+        boolean isStuck()
+        {
+            boolean isAnyOnItsWay = this.next + this.ahead.size() + this.missed.size() < this.stream.items;
+            return this.missed.contains(this.next) || !isAnyOnItsWay && !this.farthest().isAfter(this.watermark()) && !this.isComplete();
         }
     }
 
@@ -1036,6 +1107,11 @@ final class StreamGroup
         boolean isMet(Item item)
         {
             return this.gate.isIdle() || EventTime.isPast(this.gate.watermark(), item.time(), this.distance);
+        }
+
+        boolean canBeMet(Item item)
+        {
+            return EventTime.isPast(this.gate.farthest(), item.time(), this.distance);
         }
     }
 

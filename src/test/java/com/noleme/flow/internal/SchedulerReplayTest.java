@@ -787,7 +787,7 @@ class SchedulerReplayTest
         private final String order;
         private final Scheduler scheduler;
         private final Heap heap = new Heap();
-        private final Generators generators = new Generators();
+        private final Generators generators;
         /* The items whose callback ran */
         private final Set<Scope.Item> done = new HashSet<>();
         private final OutputMap output = new OutputMap();
@@ -834,6 +834,7 @@ class SchedulerReplayTest
             this.choose = choose;
             this.capacity = capacity;
             this.order = order;
+            this.generators = new Generators(flow.flow().followers());
             this.scheduler = new Scheduler(flow.flow(), flow.maxConcurrency(), clock);
             this.windows = flow.flow().windows();
             for (Step step : flow.flow().steps().values())
@@ -957,7 +958,9 @@ class SchedulerReplayTest
                     case Requirement.SameScope(var step) -> this.assertMet(new Slot(step, waitsIn));
                     case Requirement.Enclosing(var step, var level) -> this.assertMet(new Slot(step, waitsIn.ancestor(level)));
                     case Requirement.StreamClosed(_, var generator) -> Assertions.assertTrue(this.closedStreams.contains(this.instance(generator, waitsIn)), "dispatched before " + generator + " closed");
-                    case Requirement.Passed passed -> this.assertPassed(slot, passed);
+                    /* Once the other stream is idle, a wait is over, whatever comes before the step runs */
+                    case Requirement.Passed passed when !this.mayBeIdle() -> this.assertPassed(slot, passed);
+                    case Requirement.Passed _ -> {}
                     /* The item is there because of it */
                     case Requirement.Matched _, Requirement.WindowClosed _ -> {}
                 }
@@ -990,13 +993,19 @@ class SchedulerReplayTest
         }
 
         /**
-         * @return whether a stream only serves others, and all of them closed. With windows, that isn't enough to end it, as
-         *         they may keep items of closed streams for it, nor needed, as the items of a stopped stream may wait for it
+         * @return whether a stream has no life of its own, and those that use it closed, or are in the same case. With windows,
+         *         that isn't enough to end it, as they may keep items of closed streams for it, nor needed, as the items of a
+         *         stopped stream may wait for it
          */
         private boolean servesNobody(NodeId generator)
         {
-            var served = this.flow.flow().serves().getOrDefault(generator, List.of());
-            return this.flow.flow().times().isEmpty() && !served.isEmpty() && served.stream().allMatch(other -> this.closedStreams.contains(new Instance(other, Scope.ROOT)));
+            return this.flow.flow().times().isEmpty() && this.isUseless(generator, new HashSet<>());
+        }
+
+        private boolean isUseless(NodeId generator, Set<NodeId> seen)
+        {
+            var users = this.flow.flow().users().getOrDefault(generator, List.of());
+            return !users.isEmpty() && users.stream().allMatch(user -> !seen.add(user) || this.closedStreams.contains(new Instance(user, Scope.ROOT)) || this.isUseless(user, seen));
         }
 
         /**
@@ -1042,7 +1051,7 @@ class SchedulerReplayTest
                     this.turns.add(stream);
                 this.latestTurns.put(slot.step(), after);
             }
-            else if (this.isActivation(slot) && !reads && !this.flow.flow().serves().containsKey(stream))
+            else if (this.isActivation(slot) && !reads && !this.flow.flow().users().containsKey(stream))
                 this.turns.add(stream);
         }
 
@@ -1110,9 +1119,14 @@ class SchedulerReplayTest
                 }
                 else if (dispatch.reads() instanceof Command.Reads.Latest(var latest))
                 {
-                    /* Some of what a late item would read may be gone */
-                    if (!this.isLate((Scope.Item) slot.scope()))
-                        Assertions.assertEquals(this.latestWithin((Step.CombineLatestWithin) step, (Scope.Item) slot.scope()), latest);
+                    /* Some of what a late item would read may be gone. What comes back from an idle stream may be late itself,
+                       and an item doesn't wait for it: an earlier value is fine then, or none */
+                    var readable = this.readable((Step.CombineLatestWithin) step, (Scope.Item) slot.scope());
+                    if (this.mayBeIdle())
+                        latest.ifPresent(value -> Assertions.assertTrue(readable.contains(value), () -> value + " read, and not one of " + readable));
+                    else if (!this.isLate((Scope.Item) slot.scope()))
+                        Assertions.assertEquals(readable.isEmpty() ? Optional.empty() : Optional.of(readable.getLast()), latest);
+                    latest.ifPresent(value -> this.generators.read((Scope.Item) slot.scope(), (Scope.Item) value.scope()));
                     var inputs = this.consume(step, slot.scope());
                     inputs.add(latest.map(this.heap::held));
                     outcome = StepExecution.execute(step, slot, inputs, Input.empty(), Optional.empty());
@@ -1154,19 +1168,26 @@ class SchedulerReplayTest
             return value;
         }
 
+        private boolean mayBeIdle()
+        {
+            return this.flow.flow().times().values().stream().anyMatch(step -> ((Step.ItemTime) this.flow.flow().steps().get(step)).watermarks().idleAfter().isPresent());
+        }
+
         /**
-         * @return the slot of the value an item has to read: of those with its key, that aren't late, and are within the
-         *         distance, the one of the item generated last
+         * @return the slots of the values an item may read, up to the one it has to: of those with its key that aren't late,
+         *         the ones up to its time and within the distance
          */
-        private Optional<Slot> latestWithin(Step.CombineLatestWithin step, Scope.Item reader)
+        private List<Slot> readable(Step.CombineLatestWithin step, Scope.Item reader)
         {
             var key = this.keys.get(new Slot(step.input().key(), reader));
             return this.keys.entrySet().stream()
                 .filter(told -> told.getKey().step().equals(step.latest().key()) && told.getValue().equals(key))
                 .map(told -> (Scope.Item) told.getKey().scope())
-                .filter(item -> !this.isLate(item) && EventTime.areWithin(this.times.get(item), this.times.get(reader), step.distance()))
-                .max(Comparator.comparing(Scope.Item::index))
+                .filter(item -> !this.isLate(item) && !this.times.get(item).isAfter(this.times.get(reader)))
+                .filter(item -> !this.times.get(item).isBefore(this.times.get(reader).minus(step.distance())))
+                .sorted(Comparator.<Scope.Item, Instant>comparing(this.times::get).thenComparing(Scope.Item::index))
                 .map(item -> new Slot(step.latest().value(), item))
+                .toList()
             ;
         }
 
@@ -1334,7 +1355,7 @@ class SchedulerReplayTest
                         Assertions.assertTrue(this.closedStreams.add(instance), "stream " + instance + " closed twice");
                         Assertions.assertTrue(this.openItems.getOrDefault(instance, Set.of()).isEmpty(), "stream " + instance + " closed with open items");
                         Assertions.assertTrue(
-                            !this.flow.flow().times().isEmpty() && this.flow.flow().serves().containsKey(generator) || this.exhausted.contains(generator) || this.stopped.contains(generator) || this.servesNobody(generator) || !this.activations.containsKey(instance),
+                            !this.flow.flow().times().isEmpty() && this.flow.flow().users().containsKey(generator) || this.exhausted.contains(generator) || this.stopped.contains(generator) || this.servesNobody(generator) || !this.activations.containsKey(instance),
                             "stream " + instance + " closed, and nothing ended it"
                         );
                     }

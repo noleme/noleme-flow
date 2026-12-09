@@ -105,10 +105,14 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      *     their window.</li>
      *     <li>An item behind the stream's watermark is late: a join matches it with nothing, and a window accumulation
      *     takes it only if its window is still open. Its other steps run.</li>
-     *     <li>The stream is complete once its generator returns {@code Next.end()}: every window can close. If its generator
-     *     interrupts instead, more could come in another run: what waits for it is dropped, and the items it came from aren't
-     *     done. Either way, the streams that serve it go on until nothing that was read of it waits for them.</li>
-     *     <li>{@code until(…)} ends it where it is: what waits, in it or for it, is dropped.</li>
+     *     <li>The stream is complete once its generator returns {@code Next.end()}: every window can close. If it returns
+     *     {@code Next.stop()} instead, more could come in another run: what waits for more of it is dropped, and the items it came
+     *     from aren't done. Either way, the streams that serve it go on until nothing that was read of it waits for them, or
+     *     until they can't bring it in this run.</li>
+     *     <li>{@code until(…)} ends it where it is, even if its generator has ended: what waits for it is dropped, and what
+     *     waits in it doesn't keep other streams going.</li>
+     *     <li>An item interrupted before this step has no time: nothing waits for it, and it doesn't keep its stream from
+     *     being idle. To leave items out and still tell how far the stream has got, filter after this step.</li>
      *     <li>A stream is timed once: otherwise the compilation fails with a {@link CompilationException}.</li>
      * </ul>
      *
@@ -142,9 +146,13 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     }
 
     /**
-     * Joins this node's value with the latest value of a window, among those with the same key: like
-     * {@link #join(Latest, BiTransformer)}, it takes what is there, and never waits. A value is dropped once this stream
-     * is past it by more than the window's distance.
+     * Joins this node's value with the latest value of a window: among those with the same key, the last one up to this
+     * item's time, never one after it. Of several at the same time, it's the one generated last.
+     * <p>
+     * Like {@link #join(Latest, BiTransformer)}, it takes what is there, and never waits. To miss none, wait for the other
+     * stream first, with {@code waitFor(Window.within(…))}. A value is dropped once this stream has reached the next one of
+     * its key, or is past it by more than the window's distance. Nothing holds the other stream back, so the values it's
+     * ahead by stay in memory.
      */
     @Experimental
     default <JI, JO> Join<O, Optional<JI>, JO> join(Latest.Keyed<O, JI> latest, BiTransformer<O, Optional<JI>, JO> transformer)

@@ -28,9 +28,9 @@ public sealed interface Event
             case Outcome.Generated(var slot, _, var next) -> new Activated(slot, switch (next) {
                 case Next.Item<?> _ -> Yield.ITEM;
                 case Next.Skip<?> _ -> Yield.SKIP;
+                case Next.Stop<?> _ -> Yield.STOP;
                 case Next.End<?> _ -> Yield.END;
             });
-            case Outcome.Stopped(var slot, _) -> new Activated(slot, Yield.STOP);
         };
     }
 

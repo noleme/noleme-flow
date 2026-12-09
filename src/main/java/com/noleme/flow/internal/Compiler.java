@@ -131,17 +131,17 @@ public final class Compiler
             for (Requirement requirement : classified.get(id))
             {
                 if (requirement instanceof Requirement.Passed(_, var generator, _))
-                    relations.add(new Relation(generator, scopes.get(id).getFirst()));
+                    relations.add(new Relation(generator, scopes.get(id).getFirst(), false));
             }
         }
 
         coverKeys(classified, steps, scopes);
 
         Map<NodeId, List<NodeId>> sources = sources(order, steps, scopes);
-        Map<NodeId, List<NodeId>> serves = sideOnly(relations, sources, order, steps, dependents, stops, scopes, rank, describe);
+        Map<NodeId, List<NodeId>> users = users(relations, sources, order, steps, dependents, stops, scopes, rank, describe);
 
         var units = level(List.of(), steps.keySet(), steps, requirements, scopes, grouped(relations, sources, rank), rank);
-        return new CompiledFlow(steps, units, classified, dependents, generators, enclosing, consumers, stops, serves, times);
+        return new CompiledFlow(steps, units, classified, dependents, generators, enclosing, consumers, stops, users, times);
     }
 
     /**
@@ -412,8 +412,8 @@ public final class Compiler
 
     /**
      * Makes each wait on a stream cover the keys by which others read its latest values: an item that waited reads the
-     * latest of all it waited for, whatever the order steps run in. A key told after a wait of its own is left out: the two
-     * could wait for each other.
+     * latest of all it waited for, whatever the order steps run in. A key told after a wait that the awaited step doesn't
+     * come after is left out: the two streams could wait for each other.
      */
     private static void coverKeys(Map<NodeId, List<Requirement>> requirements, Map<NodeId, Step> steps, Map<NodeId, List<NodeId>> scopes)
     {
@@ -423,13 +423,14 @@ public final class Compiler
                     latest.accept(combine.latest().key());
             })
             .distinct()
-            .filter(key -> !waits(key, requirements, scopes))
             .toList()
         ;
+        Map<NodeId, Set<NodeId>> waits = new HashMap<>();
+        requirements.keySet().forEach(id -> findWaits(id, requirements, scopes, waits));
         requirements.replaceAll((_, required) -> required.stream()
-            .flatMap(requirement -> requirement instanceof Requirement.Passed(_, var generator, var distance)
+            .flatMap(requirement -> requirement instanceof Requirement.Passed(var step, var generator, var distance)
                 ? Stream.concat(Stream.of(requirement), keys.stream()
-                    .filter(key -> scopes.get(key).getFirst().equals(generator))
+                    .filter(key -> scopes.get(key).getFirst().equals(generator) && waits.get(step).containsAll(waits.get(key)))
                     .map(key -> new Requirement.Passed(key, generator, distance)))
                 : Stream.of(requirement))
             .distinct()
@@ -438,16 +439,23 @@ public final class Compiler
     }
 
     /**
-     * @return whether a step comes after a wait for another stream, in its own
+     * @param found for each step seen so far, those that wait for another stream, among it and what comes before it in its own
      */
-    private static boolean waits(NodeId id, Map<NodeId, List<Requirement>> requirements, Map<NodeId, List<NodeId>> scopes)
+    private static Set<NodeId> findWaits(NodeId id, Map<NodeId, List<Requirement>> requirements, Map<NodeId, List<NodeId>> scopes, Map<NodeId, Set<NodeId>> found)
     {
-        return requirements.get(id).stream().anyMatch(requirement ->
-            requirement instanceof Requirement.Passed
-                || !scopes.get(requirement.step()).isEmpty()
-                    && scopes.get(requirement.step()).getFirst().equals(scopes.get(id).getFirst())
-                    && waits(requirement.step(), requirements, scopes)
-        );
+        if (found.containsKey(id))
+            return found.get(id);
+
+        Set<NodeId> waits = new HashSet<>();
+        for (Requirement requirement : requirements.get(id))
+        {
+            if (requirement instanceof Requirement.Passed)
+                waits.add(id);
+            else if (!scopes.get(id).isEmpty() && startsWith(scopes.get(requirement.step()), scopes.get(id).subList(0, 1)))
+                waits.addAll(findWaits(requirement.step(), requirements, scopes, found));
+        }
+        found.put(id, waits);
+        return waits;
     }
 
     /**
@@ -455,8 +463,9 @@ public final class Compiler
      *
      * @param source the generator of the stream whose values are used
      * @param served the generator of the stream that reads them, or that they end
+     * @param isEnd whether they end it
      */
-    private record Relation(NodeId source, NodeId served) {}
+    private record Relation(NodeId source, NodeId served, boolean isEnd) {}
 
     /**
      * @throws CompilationException if a relation isn't between two streams of the root scope, reads its own stream, or
@@ -487,7 +496,8 @@ public final class Compiler
                 }
                 case Step.Match(_, _, var left, var right, _, _) -> {
                     String relation = "Node " + describe.apply(id) + " joins " + describe.apply(left.value()) + " with a window of " + describe.apply(right.value());
-                    relations.add(related(right.value(), left.value(), relation, "join it directly", scopes, describe));
+                    /* The matches are made from both, which relates them */
+                    related(right.value(), left.value(), relation, "join it directly", scopes, describe);
                     requireTimes(List.of(left.value(), right.value()), relation, timed, describe);
                 }
                 case Step.AccumulateWindow(_, _, var input, _) -> {
@@ -509,7 +519,7 @@ public final class Compiler
                 /* The step that matches the signal's values is the library's: the message names the signal */
                 NodeId signal = steps.get(id).inputs().getFirst();
                 String relation = "Stream " + describe.apply(stops.get(id)) + " ends on a value of " + describe.apply(signal);
-                relations.add(new Relation(rootStream(signal, relation, scopes, describe), rootStream(stops.get(id), relation, scopes, describe)));
+                relations.add(new Relation(rootStream(signal, relation, scopes, describe), rootStream(stops.get(id), relation, scopes, describe), true));
             }
         }
         return relations;
@@ -527,7 +537,7 @@ public final class Compiler
         Function<NodeId, String> describe
     )
     {
-        var related = new Relation(rootStream(source, relation, scopes, describe), rootStream(served, relation, scopes, describe));
+        var related = new Relation(rootStream(source, relation, scopes, describe), rootStream(served, relation, scopes, describe), false);
         if (related.source().equals(related.served()))
             throw new CompilationException(relation + ", which runs in the same stream: " + instead);
         return related;
@@ -553,14 +563,13 @@ public final class Compiler
     }
 
     /**
-     * The streams that exist only for others: each of their steps that nothing takes or waits for is read by another stream,
-     * or ends one. A stream whose items make another one exists for those that this other one serves, if it only serves
-     * others too.
+     * The streams without a life of their own: what each of their steps gives goes to another stream, or ends one. A stream
+     * with a sink or an accumulation has one, whatever waits for that, and so does one from which such a stream goes on.
      *
-     * @return for each one's generator, those of the streams it serves
-     * @throws CompilationException if some of them only serve each other: each would end after the other
+     * @return for each one's generator, those of the streams that use it
+     * @throws CompilationException if some of them only use each other: none would even start
      */
-    private static Map<NodeId, List<NodeId>> sideOnly(
+    private static Map<NodeId, List<NodeId>> users(
         List<Relation> relations,
         Map<NodeId, List<NodeId>> sources,
         List<NodeId> order,
@@ -581,76 +590,60 @@ public final class Compiler
                 read.add(latest.key());
         }
 
-        Set<NodeId> plain = new HashSet<>();
-        Map<NodeId, Set<NodeId>> feeds = new HashMap<>();
+        Set<NodeId> ownLives = new HashSet<>();
         for (NodeId id : order)
         {
-            List<NodeId> scope = scopes.get(id);
-            if (scope.isEmpty())
+            if (scopes.get(id).isEmpty())
                 continue;
-            if (dependents.get(id).isEmpty() && !read.contains(id))
-                plain.add(scope.getFirst());
-            for (NodeId dependent : dependents.get(id))
-            {
-                /* The dependents left out run in the same stream, or in another one that waits for this step or reads it */
-                if (scopes.get(dependent).isEmpty())
-                    plain.add(scope.getFirst());
-                else if (isMadeFrom(steps.get(dependent), id))
-                    feeds.computeIfAbsent(scope.getFirst(), _ -> new HashSet<>()).add(dependent);
-            }
+            boolean isLast = dependents.get(id).isEmpty() && !read.contains(id);
+            boolean isAccumulated = dependents.get(id).stream().anyMatch(dependent -> scopes.get(dependent).isEmpty());
+            if (steps.get(id) instanceof Step.Load || isLast || isAccumulated)
+                ownLives.add(scopes.get(id).getFirst());
+        }
+        Map<NodeId, Set<NodeId>> users = new HashMap<>();
+        sources.forEach((stream, from) -> from.forEach(source -> users.computeIfAbsent(source, _ -> new HashSet<>()).add(stream)));
+        for (Relation relation : relations)
+        {
+            var used = users.computeIfAbsent(relation.source(), _ -> new HashSet<>());
+            if (!relation.isEnd())
+                used.add(relation.served());
+            /* What ends a stream ends those that go on from it, even once it is over. A stream that ends itself is of no use to
+               another, with what it makes or not */
+            else if (!goesOnFrom(relation.source(), relation.served(), sources))
+                sources.keySet().stream().filter(stream -> goesOnFrom(stream, relation.served(), sources)).forEach(used::add);
         }
 
         /* Each stream before those it is made from */
-        List<NodeId> streams = sort(sources, rank).reversed();
-        Map<NodeId, List<NodeId>> serves = new HashMap<>();
-        for (NodeId stream : streams)
+        for (NodeId stream : sort(sources, rank).reversed())
         {
-            Set<NodeId> fed = feeds.getOrDefault(stream, Set.of());
-            if (plain.contains(stream) || !serves.keySet().containsAll(fed))
+            if (!ownLives.contains(stream) && !users.getOrDefault(stream, Set.of()).isEmpty())
                 continue;
-            List<NodeId> served = Stream.concat(
-                    relations.stream().filter(relation -> relation.source().equals(stream)).map(Relation::served),
-                    fed.stream().map(serves::get).flatMap(List::stream).sorted(Comparator.comparing(rank::get))
-                )
-                .distinct()
-                .filter(other -> !endsAfter(other, stream, sources))
-                .toList()
-            ;
-            if (!served.isEmpty())
-                serves.put(stream, served);
+            ownLives.add(stream);
+            if (!sources.get(stream).isEmpty())
+                ownLives.add(sources.get(stream).getFirst());
         }
+        users.keySet().removeAll(ownLives);
 
-        Set<NodeId> endless = new HashSet<>(serves.keySet());
-        while (endless.removeIf(stream -> serves.get(stream).stream().noneMatch(endless::contains))) {}
-        if (!endless.isEmpty())
-            throw new CompilationException("None of the streams " + order.stream().filter(endless::contains).map(describe).toList() + " would end: each only serves another of them, through until(…), Latest or a window. Give one of them a step of its own, such as a sink");
-        return serves;
+        Set<NodeId> useless = new HashSet<>(users.keySet());
+        while (useless.removeIf(stream -> !useless.containsAll(users.get(stream)))) {}
+        if (!useless.isEmpty())
+            throw new CompilationException("None of the streams " + order.stream().filter(useless::contains).map(describe).toList() + " would be read: each only serves another of them, through until(…), Latest or a window. Give one of them a step of its own, such as a sink");
+
+        Map<NodeId, List<NodeId>> sorted = new HashMap<>();
+        users.forEach((stream, all) -> sorted.put(stream, all.stream().sorted(Comparator.comparing(rank::get)).toList()));
+        return sorted;
     }
 
     /**
-     * A stream made from others ends after the one that joins, or that is accumulated. It doesn't wait for the one that is
-     * joined with to end: once the first has, and has nothing left to match, no match can come.
-     *
-     * @return whether {@code stream} is {@code other}, or can only end after it because it is made from it
+     * A stream made from others goes on from the one that joins, or that is accumulated: it ends after it. The one that is
+     * joined with is only read: once the first has ended, and has nothing left to match, no match can come.
      */
-    private static boolean endsAfter(NodeId stream, NodeId other, Map<NodeId, List<NodeId>> sources)
+    private static boolean goesOnFrom(NodeId stream, NodeId other, Map<NodeId, List<NodeId>> sources)
     {
         NodeId current = stream;
         while (!current.equals(other) && !sources.get(current).isEmpty())
             current = sources.get(current).getFirst();
         return current.equals(other);
-    }
-
-    /**
-     * @return whether the step starts a stream that goes on from the values of {@code input}, rather than only reads them
-     */
-    private static boolean isMadeFrom(Step step, NodeId input)
-    {
-        return switch (step) {
-            case Step.Match(_, _, var left, _, _, _) -> left.value().equals(input) || left.key().equals(input);
-            case Step.AccumulateWindow _ -> true;
-            default -> false;
-        };
     }
 
     /**
@@ -660,7 +653,7 @@ public final class Compiler
     private static Map<NodeId, NodeId> grouped(List<Relation> relations, Map<NodeId, List<NodeId>> sources, Map<NodeId, Integer> rank)
     {
         List<Relation> links = new ArrayList<>(relations);
-        sources.forEach((stream, from) -> from.forEach(source -> links.add(new Relation(source, stream))));
+        sources.forEach((stream, from) -> from.forEach(source -> links.add(new Relation(source, stream, false))));
 
         Map<NodeId, NodeId> groups = new HashMap<>();
         for (Relation relation : links)

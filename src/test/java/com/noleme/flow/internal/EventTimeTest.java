@@ -50,7 +50,6 @@ class EventTimeTest
     {
         assertFalse(EventTime.isPast(Instant.EPOCH, Instant.EPOCH, FOREVER));
         assertTrue(EventTime.isPast(EventTime.COMPLETE, Instant.EPOCH, FOREVER));
-        assertTrue(EventTime.areWithin(Instant.MIN, Instant.MAX, FOREVER));
         assertEquals(Instant.MIN, EventTime.minus(Instant.EPOCH, FOREVER));
         assertEquals(Instant.MAX, EventTime.plus(Instant.EPOCH, FOREVER));
     }

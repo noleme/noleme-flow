@@ -49,7 +49,7 @@ public sealed interface Outcome
 
     /**
      * One activation of a generator, for the item slot {@code slot}: it opens that item, or it skips and the next
-     * activation tries the same item again, or it ends the stream. The generator travels back so that the runtime can
+     * activation tries the same item again, or it ends the stream, for this run or for good. The generator travels back so that the runtime can
      * keep it for the next activation.
      *
      * @param next what the generator yielded
@@ -61,19 +61,6 @@ public sealed interface Outcome
             Objects.requireNonNull(slot, "slot cannot be null");
             Objects.requireNonNull(generator, "generator cannot be null");
             Objects.requireNonNull(next, "next cannot be null");
-        }
-    }
-
-    /**
-     * A generator interrupted as it was asked for an item: its stream stops there, although it may have more. The generator
-     * travels back so that the runtime can close it.
-     */
-    record Stopped(Slot slot, Generator<?> generator) implements Outcome
-    {
-        public Stopped
-        {
-            Objects.requireNonNull(slot, "slot cannot be null");
-            Objects.requireNonNull(generator, "generator cannot be null");
         }
     }
 
