@@ -10,6 +10,7 @@ import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.interruption.InterruptionException;
+import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.stream.StreamGenerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Timeout;
@@ -106,6 +107,33 @@ class WindowContractTest
         Assertions.assertEquals(7, this.done.size());
     }
 
+    /* A job that has caught up at 10:30 can stop, or say that nothing more ever comes: only then is the hour given as it is */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAWindowThatIsntOverIsLeftToTheNextRun(Runtimes runtime) throws Exception
+    {
+        for (var last : List.of(Next.<Event>stop(), Next.<Event>end()))
+        {
+            this.done.clear();
+            var sales = List.of(at("a", 570), at("b", 610), at("c", 630));
+            int[] next = { 0 };
+            var totals = this.stream(() -> () -> {
+                    if (next[0] == sales.size())
+                        return last;
+                    var sale = sales.get(next[0]++);
+                    return Next.item(sale).onDone(() -> this.done.add(sale));
+                })
+                .timed(Event::time, IN_ORDER)
+                .accumulate(Window.tumbling(Duration.ofHours(1)), (_, hour) -> hour.size())
+                .accumulate(List::copyOf).collect()
+            ;
+
+            boolean isOver = last instanceof Next.End;
+            Assertions.assertEquals(isOver ? List.of(1, 2) : List.of(1), runtime.run(totals).get(totals));
+            Assertions.assertEquals(isOver ? 3 : 1, this.done.size());
+        }
+    }
+
     /* A late item counts for as long as its window is open */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
@@ -134,6 +162,419 @@ class WindowContractTest
         var result = shipments.waitFor(Window.within(TEN_MINUTES, cancels)).join(Latest.of(within(cancels)), (shipment, cancel) -> shipment.key + cancel.map(Event::minute).map(String::valueOf).orElse("-")).accumulate(List::copyOf).collect();
 
         Assertions.assertEquals(List.of("a3", "b1", "c-", "a-"), runtime.run(result).get(result));
+    }
+
+    /* What comes after an item doesn't count, even if it's there: an order pays the price of its time */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testTheLatestValueIsNeverFromTheFuture(Runtimes runtime) throws Exception
+    {
+        var prices = this.timed(at("a", 0), at("a", 10), at("a", 10), at("a", 20));
+        var result = this.timed(at("a", 5), at("a", 10), at("a", 21), at("a", 31))
+            .waitFor(Window.within(TEN_MINUTES, prices))
+            .join(Latest.of(within(prices)), (order, price) -> order.minute + " pays " + price.map(Event::minute).map(String::valueOf).orElse("nothing"))
+            .accumulate(List::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(List.of("5 pays 0", "10 pays 10", "21 pays 20", "31 pays nothing"), runtime.run(result).get(result));
+    }
+
+    /* A shipment that isn't done is read again by another run, and has to find the same cancel: that one isn't done either */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAValueIsDoneAfterWhatReadIt(Runtimes runtime) throws Exception
+    {
+        var cancels = this.timed(at("cancel", 0), at("later cancel", 100));
+        var seen = new CopyOnWriteArrayList<String>();
+        var result = this.timed(at("shipment", 5), at("later shipment", 200))
+            .waitFor(Window.within(TEN_MINUTES, cancels))
+            .join(Latest.of(Window.within(TEN_MINUTES, cancels).on(_ -> 0, _ -> 0)), (shipment, cancel) -> shipment.key + cancel.map(Event::key))
+            .pipe(read -> {
+                seen.add(read);
+                return read;
+            })
+            /* Both have read by then, the second one long after the cancel */
+            .waitFor(Window.within(TEN_MINUTES, this.stream(() -> () -> { throw interrupt(); }).timed(Event::time, IN_ORDER)))
+            .sink(_ -> {})
+        ;
+
+        runtime.run(result);
+
+        Assertions.assertEquals(List.of("shipmentOptional[cancel]", "later shipmentOptional.empty"), seen);
+        Assertions.assertFalse(this.done.contains(at("cancel", 0)), this.done::toString);
+    }
+
+    /* Another run starts from the first shipment that isn't done, and reads those after it again, done or not */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAValueIsDoneAfterWhatComesBeforeItsReader(Runtimes runtime) throws Exception
+    {
+        var sunk = new CopyOnWriteArrayList<String>();
+        var cancels = this.timed(at("second", 0), at("nobody", 100));
+        /* It stops at 6: only the second shipment, at 5, goes through */
+        int[] calls = { 0 };
+        var approvals = this.stream(() -> () -> {
+            if (calls[0]++ == 0)
+                return Next.item(at("approved", 6));
+            throw interrupt();
+        }).timed(Event::time, IN_ORDER);
+
+        runtime.run(this.stream(at("first", 8), at("second", 5), at("last", 200))
+            .timed(Event::time, Watermarks.bounded(Duration.ofMinutes(5)))
+            .waitFor(Window.within(TEN_MINUTES, cancels))
+            .join(Latest.of(within(cancels)), (shipment, cancel) -> shipment.key + " cancelled: " + cancel.isPresent())
+            .waitFor(Window.within(Duration.ZERO, approvals))
+            .sink(sunk::add)
+        );
+
+        Assertions.assertEquals(List.of("second cancelled: true"), sunk);
+        Assertions.assertTrue(this.done.contains(at("second", 5)), this.done::toString);
+        Assertions.assertFalse(this.done.contains(at("second", 0)), this.done::toString);
+    }
+
+    /* A label is on its way, and takes longer to tell its time than its topic takes to be quiet */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAnItemOnItsWayIsntQuiet(Runtimes runtime) throws Exception
+    {
+        var labels = Flow.stream(() -> new Endless(List.of(), 0, List.of(at("a", 5))))
+            .setMaxParallelism(2)
+            .pipe(label -> {
+                Thread.sleep(200);
+                return label;
+            })
+            .timed(Event::time, IN_ORDER.idleAfter(Duration.ofMillis(50)))
+        ;
+        var result = this.timed(at("a", 5))
+            .waitFor(Window.within(TEN_MINUTES, labels))
+            .join(Latest.of(within(labels)), (_, label) -> label.isPresent())
+            .accumulate(List::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(List.of(true), runtime.run(result).get(result));
+    }
+
+    /* The labels have stopped at 0, and may go on in another run: the pairs get no further in this one, quiet or not */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAJoinGetsNoFurtherThanTheSideThatStopped(Runtimes runtime) throws Exception
+    {
+        var sunk = new CopyOnWriteArrayList<Event>();
+        var shipments = Flow.stream(() -> new Endless(List.of(), 0, List.of(at("a", 0)))).timed(Event::time, IN_ORDER.idleAfter(Duration.ofMillis(50)));
+        var pairs = shipments.join(within(this.stopped(at("a", 0))), (shipment, _) -> shipment);
+
+        /* It comes once the shipments are quiet */
+        var invoices = this.stream(at("invoice", 50)).pipe(invoice -> {
+            Thread.sleep(150);
+            return invoice;
+        }).timed(Event::time, IN_ORDER);
+
+        runtime.run(invoices.waitFor(Window.within(TEN_MINUTES, pairs)).sink(sunk::add));
+
+        Assertions.assertEquals(List.of(), sunk);
+        Assertions.assertEquals(List.of(), this.done);
+    }
+
+    /* Every label is there, and more shipments may come: the pairs are quiet, not over, and what comes back isn't late */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAJoinIsQuietWithOneSideComplete(Runtimes runtime) throws Exception
+    {
+        int[] calls = { 0 };
+        var shipments = this.stream(() -> () -> {
+            if (calls[0]++ == 0)
+                return Next.item(at("a", 0));
+            Thread.sleep(5);
+            return calls[0] < 40 ? Next.skip() : calls[0] == 40 ? Next.item(at("a", 5)) : Next.<Event>end();
+        }).timed(Event::time, IN_ORDER.idleAfter(Duration.ofMillis(20)));
+        var pairs = shipments.join(Window.within(Duration.ofMinutes(5), this.timed(at("a", 0))).on(Event::key, Event::key), (shipment, _) -> shipment);
+        var result = pairs.accumulate(Window.tumbling(TEN_MINUTES), (_, window) -> window.size()).accumulate(List::copyOf).collect();
+
+        Assertions.assertEquals(List.of(2), runtime.run(result).get(result));
+    }
+
+    /* The orders stopped at 10, so their payments get no further, although they are read: no one can tell if the order at 10 is paid */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAnEndlessStreamDoesntKeepWhatStoppedWaiting(Runtimes runtime) throws Exception
+    {
+        var sunk = new CopyOnWriteArrayList<Long>();
+        var orders = this.stopped(at("a", 0), at("a", 5), at("a", 10));
+        var paid = goingOn().join(Window.within(Duration.ofMinutes(2), orders).on(Event::key, Event::key), (payment, _) -> payment);
+
+        runtime.run(orders.waitFor(Window.within(Duration.ofMinutes(2), paid)).sink(order -> sunk.add(order.minute)));
+
+        Assertions.assertEquals(List.of(0L, 5L), sunk);
+        Assertions.assertFalse(this.done.contains(at("a", 10)));
+    }
+
+    /* The same with labels that wait for the orders: those after 10 go nowhere, and the order at 10 can't have them all */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAnEndlessStreamThatWaitsDoesntKeepARunAlive(Runtimes runtime) throws Exception
+    {
+        var sunk = new CopyOnWriteArrayList<String>();
+        var orders = this.stopped(at("a", 0), at("a", 5), at("a", 10));
+        var labels = goingOn().waitFor(Window.within(Duration.ZERO, orders));
+
+        runtime.run(orders.join(Window.within(Duration.ofMinutes(2), labels).on(Event::key, Event::key), (order, label) -> order.minute + "+" + label.minute).sink(sunk::add));
+
+        Assertions.assertTrue(sunk.containsAll(List.of("0+0", "0+1", "0+2", "5+3", "5+4", "5+5", "5+6", "5+7")), sunk::toString);
+        Assertions.assertFalse(this.done.contains(at("a", 10)));
+    }
+
+    /* A label at 11 waits for what doesn't come, but one at 9 may still follow: the order at 9 keeps waiting for it */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testWhatFollowsAnItemThatGoesNowhereStillMatches(Runtimes runtime) throws Exception
+    {
+        int[] calls = { 0 };
+        var labels = this.stream(() -> () -> switch (calls[0]++) {
+                case 0 -> Next.item(at("a", 11));
+                case 1 -> {
+                    Thread.sleep(100);
+                    yield Next.item(at("a", 9));
+                }
+                default -> Next.<Event>end();
+            })
+            .timed(Event::time, Watermarks.bounded(Duration.ofMinutes(5)))
+            .waitFor(Window.within(Duration.ZERO, this.stopped(at("tick", 10))))
+        ;
+        int[] asked = { 0 };
+        var orders = this.stream(() -> () -> {
+            if (asked[0]++ == 0)
+                return Next.item(at("a", 9));
+            Thread.sleep(5);
+            return asked[0] < 60 ? Next.skip() : Next.<Event>end();
+        }).timed(Event::time, IN_ORDER);
+        var result = orders.join(Window.within(Duration.ofMinutes(2), labels).on(Event::key, Event::key), (order, label) -> order.minute + "+" + label.minute).accumulate(List::copyOf).collect();
+
+        Assertions.assertEquals(List.of("9+9"), runtime.run(result).get(result));
+    }
+
+    /* The orders have stopped, and the last one takes a while to tell its time: it's still the one that says how far they got */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testTheLastItemOfAStreamThatStoppedStillCounts(Runtimes runtime) throws Exception
+    {
+        var sunk = new CopyOnWriteArrayList<Event>();
+        int[] calls = { 0 };
+        var orders = Flow.stream(() -> () -> {
+                if (calls[0]++ < 2)
+                    return Next.item(at("order", 10L * calls[0]));
+                throw interrupt();
+            })
+            .setMaxParallelism(3)
+            .pipe(order -> {
+                Thread.sleep(order.minute == 20 ? 100 : 0);
+                return order;
+            })
+            .timed(Event::time, IN_ORDER)
+        ;
+
+        runtime.run(this.timed(at("a", 5), at("a", 15), at("a", 25)).waitFor(Window.within(Duration.ZERO, orders)).sink(sunk::add));
+
+        Assertions.assertEquals(List.of(at("a", 5), at("a", 15)), sunk);
+    }
+
+    /* The cancels wait themselves, and take a while to tell their keys: the shipment waits for those too */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAWaitCoversTheKeysOfALatest(Runtimes runtime) throws Exception
+    {
+        var cancels = this.timed(at("a", 0)).waitFor(Window.within(TEN_MINUTES, this.timed(at("anything", 0))));
+        var latest = Latest.of(Window.within(TEN_MINUTES, cancels).on(Event::key, (Event cancel) -> {
+            Thread.sleep(50);
+            return cancel.key;
+        }));
+        var result = this.timed(at("a", 5)).waitFor(Window.within(TEN_MINUTES, cancels)).join(latest, (_, cancel) -> cancel.isPresent()).accumulate(List::copyOf).collect();
+
+        Assertions.assertEquals(List.of(true), runtime.run(result).get(result));
+    }
+
+    /* The step that reads is the last one, and is left out through both its value and its key */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAnItemLeftOutBeforeALatest(Runtimes runtime) throws Exception
+    {
+        var result = this.timed(at("a", 0), at("left out", 1), at("c", 2))
+            .interruptIf(event -> event.key.equals("left out"))
+            .join(Latest.of(within(this.timed(at("a", 0)))), (event, _) -> event.key)
+            .accumulate(List::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(List.of("a", "c"), runtime.run(result).get(result));
+        Assertions.assertEquals(4, this.done.size());
+    }
+
+    /* The halt is read as soon as it's there, however far behind its time the events are */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAHaltDoesntWaitForTheEventsToCatchUp(Runtimes runtime) throws Exception
+    {
+        int[] read = { 0 };
+        var control = this.timed(at("go on", 1400), at("halt", 1500));
+        var events = Flow.stream(() -> () -> {
+                Thread.sleep(1);
+                return read[0] < 2000 ? Next.item(at("a", read[0]++)) : Next.<Event>end();
+            })
+            .until(control, event -> event.key.equals("halt"))
+            .timed(Event::time, IN_ORDER)
+        ;
+
+        runtime.run(events.sink(_ -> {}));
+
+        Assertions.assertTrue(read[0] < 1000, () -> read[0] + " events read");
+    }
+
+    /* An array only equals another if it's the same one: nothing would ever match */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAKeyCantBeAnArray(Runtimes runtime)
+    {
+        var joined = this.timed(at("a", 0)).join(Window.within(TEN_MINUTES, this.timed(at("a", 0))).on(event -> event.key.getBytes(), event -> event.key.getBytes()), (shipment, _) -> shipment).sink(_ -> {});
+
+        var failure = Assertions.assertThrows(RunException.class, () -> runtime.run(joined));
+        Assertions.assertTrue(failure.getCause().getMessage().startsWith("The key of an item can't be an array (byte[])"), failure.getCause()::toString);
+    }
+
+    /* Whatever waits for it, a sink gets all of its stream, which goes on after the one that waits */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testASinkThatIsWaitedForGetsEverything(Runtimes runtime) throws Exception
+    {
+        var archived = new CopyOnWriteArrayList<Event>();
+        var reported = new CopyOnWriteArrayList<Integer>();
+        var labels = this.timed(IntStream.range(0, 100).mapToObj(minute -> at("label", minute)).toArray(Event[]::new));
+        var archive = labels.sink(archived::add);
+        var report = labels.accumulate(Window.tumbling(Duration.ofHours(1)), (_, hour) -> hour.size()).sink(reported::add);
+
+        runtime.run(this.timed(at("shipment", 5)).waitFor(Window.within(TEN_MINUTES, archive)).waitFor(Window.within(TEN_MINUTES, report)).sink(_ -> {}));
+
+        Assertions.assertEquals(100, archived.size());
+        Assertions.assertEquals(List.of(60, 40), reported);
+        Assertions.assertEquals(101, this.done.size());
+    }
+
+    /* The labels are only used through their prices: they are read for as long as those are */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAStreamIsReadForWhatIsMadeFromIt(Runtimes runtime) throws Exception
+    {
+        var labels = this.timed(IntStream.range(0, 50).mapToObj(minute -> at("a", 2L * minute)).toArray(Event[]::new));
+        var prices = this.timed(IntStream.range(0, 50).mapToObj(minute -> at("a", 2L * minute + 1)).toArray(Event[]::new));
+        var priced = labels.join(Window.within(Duration.ofMinutes(1), prices).on(Event::key, Event::key), (label, price) -> label.minute + "+" + price.minute);
+        var result = this.timed(at("a", 10)).join(Window.within(Duration.ofMinutes(5), priced).on(_ -> 0, _ -> 0), (_, pair) -> pair).accumulate(Set::copyOf).collect();
+
+        Assertions.assertEquals(
+            Set.of("4+5", "6+5", "6+7", "8+7", "8+9", "10+9", "10+11", "12+11", "12+13", "14+13", "14+15"),
+            runtime.run(result).get(result)
+        );
+    }
+
+    /* Each shipment waits for the pairs of those around it: what is made from a stream doesn't hold it back */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testWaitingForWhatIsMadeFromAStream(Runtimes runtime) throws Exception
+    {
+        var log = new CopyOnWriteArrayList<String>();
+        var shipments = this.timed(IntStream.range(0, 30).mapToObj(minute -> at("a", minute)).toArray(Event[]::new));
+        var labels = this.stream(() -> new Endless(new CopyOnWriteArrayList<>(), 0, List.of(at("a", 3), at("a", 9)))).timed(Event::time, IN_ORDER.idleAfter(Duration.ofMillis(50)));
+        var stored = shipments.join(Window.within(Duration.ofMinutes(2), labels).on(Event::key, Event::key), (shipment, label) -> shipment.minute + "+" + label.minute).sink(log::add);
+
+        runtime.run(shipments.waitFor(Window.within(Duration.ofMinutes(2), stored)).sink(shipment -> log.add("" + shipment.minute)));
+
+        Assertions.assertEquals(40, log.size());
+        Assertions.assertTrue(log.indexOf("3") > log.indexOf("5+3"), log::toString);
+    }
+
+    /* A shipment that comes after a pause still finds what is around it, although no more labels are to come */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAPauseLosesNothingOnceTheOthersAreOver(Runtimes runtime) throws Exception
+    {
+        int[] calls = { 0 };
+        var labels = this.timed(at("a", 0), at("a", 8));
+        var result = Flow.stream(() -> () -> {
+                if (calls[0]++ == 0)
+                    return Next.item(at("a", 0));
+                Thread.sleep(5);
+                return calls[0] < 40 ? Next.skip() : calls[0] == 40 ? Next.item(at("a", 10)) : Next.<Event>end();
+            })
+            .timed(Event::time, IN_ORDER.idleAfter(Duration.ofMillis(20)))
+            .join(within(labels), (shipment, label) -> shipment.minute + "+" + label.minute)
+            .accumulate(Set::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(Set.of("0+0", "0+8", "10+0", "10+8"), runtime.run(result).get(result));
+    }
+
+    /* A topic that only brings what is left out is as good as quiet */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAStreamWithoutTimesIsQuiet(Runtimes runtime) throws Exception
+    {
+        var others = Flow.stream(() -> () -> {
+                Thread.sleep(1);
+                return Next.item(at("not mine", 0));
+            })
+            .setMaxParallelism(3)
+            .interruptIf(event -> event.key.equals("not mine"))
+            .timed(Event::time, IN_ORDER.idleAfter(Duration.ofMillis(20)))
+        ;
+        var result = this.timed(at("a", 0), at("b", 20), at("c", 40)).waitFor(Window.within(TEN_MINUTES, others)).accumulate(events -> events.size()).collect();
+
+        Assertions.assertEquals(3, runtime.run(result).get(result));
+    }
+
+    /* The shipments are over, and one waits for a label that doesn't come: a signal ends that too */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testASignalEndsWhatWaitsInAStreamThatIsOver(Runtimes runtime) throws Exception
+    {
+        for (boolean isJoin : List.of(true, false))
+        {
+            var control = Flow.stream(() -> new Generator<Boolean>()
+            {
+                private int calls;
+
+                @Override
+                public Next<Boolean> next() throws InterruptedException
+                {
+                    Thread.sleep(1);
+                    return this.calls++ < 30 ? Next.skip() : Next.item(true);
+                }
+            });
+            var labels = Flow.stream(() -> new Endless(List.of(), 0, List.of(at("a", 0)))).timed(Event::time, IN_ORDER);
+            var shipments = Flow.stream(() -> new IterableGenerator<>(List.of(at("a", 0)))).until(control, _ -> true).timed(Event::time, IN_ORDER);
+            var sunk = new CopyOnWriteArrayList<Object>();
+
+            runtime.run(isJoin ? shipments.join(within(labels), (shipment, _) -> shipment).sink(sunk::add) : shipments.waitFor(Window.within(TEN_MINUTES, labels)).sink(sunk::add));
+
+            Assertions.assertEquals(isJoin ? 1 : 0, sunk.size());
+        }
+    }
+
+    /* The shipments are over, and what is left of them only waits for labels that have gone quiet */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAQuietStreamDoesntKeepTheRunAlive(Runtimes runtime) throws Exception
+    {
+        for (boolean ends : List.of(true, false))
+        {
+            var labels = Flow.stream(() -> new Endless(new CopyOnWriteArrayList<>(), 0, List.of(at("a", 0)))).timed(Event::time, IN_ORDER.idleAfter(Duration.ofMillis(20)));
+            int[] calls = { 0 };
+            var shipments = this.stream(() -> () -> {
+                if (calls[0]++ == 0)
+                    return Next.item(at("a", 0));
+                if (ends)
+                    return Next.end();
+                throw interrupt();
+            }).timed(Event::time, IN_ORDER);
+            var result = shipments.join(within(labels), (shipment, _) -> shipment).accumulate(pairs -> pairs.size()).collect();
+
+            Assertions.assertEquals(1, runtime.run(result).get(result));
+        }
     }
 
     /* Every label up to ten minutes after a shipment is stored before the shipment goes on */
@@ -473,8 +914,8 @@ class WindowContractTest
     @EnumSource(Runtimes.class)
     void testNullKeysMatch(Runtimes runtime) throws Exception
     {
-        var window = Window.within(TEN_MINUTES, this.timed(at("a", 1))).on((Event _) -> (String) null, _ -> null);
-        var shipments = this.timed(at("b", 0));
+        var window = Window.within(TEN_MINUTES, this.timed(at("a", 0))).on((Event _) -> (String) null, _ -> null);
+        var shipments = this.timed(at("b", 1));
         var joined = shipments.join(window, (shipment, label) -> shipment.key + label.key).accumulate(List::copyOf).collect();
         var latest = shipments.waitFor(Window.within(TEN_MINUTES, window.window().other())).join(Latest.of(window), (_, label) -> label.map(Event::key).orElse("none")).accumulate(List::copyOf).collect();
 
@@ -581,6 +1022,29 @@ class WindowContractTest
     private Pipe<Event, Event> timed(Event... events)
     {
         return this.stream(events).timed(Event::time, IN_ORDER);
+    }
+
+    /**
+     * @return a stream that yields those, then stops: there may be more in another run
+     */
+    private Pipe<Event, Event> stopped(Event... events)
+    {
+        int[] next = { 0 };
+        return this.stream(() -> () -> {
+            if (next[0] == events.length)
+                return Next.stop();
+            var event = events[next[0]++];
+            return Next.item(event).onDone(() -> this.done.add(event));
+        }).timed(Event::time, IN_ORDER);
+    }
+
+    /**
+     * @return a stream that yields an event a minute, for ever
+     */
+    private static Pipe<Event, Event> goingOn()
+    {
+        int[] next = { 0 };
+        return Flow.stream(() -> () -> Next.item(at("a", next[0]++))).timed(Event::time, IN_ORDER);
     }
 
     private FlowOut<Event> stream(Event... events)

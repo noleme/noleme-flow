@@ -33,9 +33,12 @@ public record Watermarks(Duration lateness, Optional<Duration> idleAfter)
     }
 
     /**
-     * Stops others from waiting for this stream once its generator has only skipped for {@code quiet}, until it yields an
-     * item again. An endless stream needs it as soon as another waits for it, as a topic may stay quiet for hours; one
-     * that ends doesn't.
+     * Stops others from waiting for this stream once it has given nothing with a time for {@code quiet}, until it does
+     * again. An endless stream needs it as soon as another waits for it, as a topic may stay quiet for hours; one that ends
+     * doesn't.
+     * <p>
+     * What comes after a quiet time may be late for those that went on without it. On the serial runtime, a stream is also
+     * quiet while the steps of others run, so {@code quiet} has to be longer than the longest of them.
      */
     public Watermarks idleAfter(Duration quiet)
     {

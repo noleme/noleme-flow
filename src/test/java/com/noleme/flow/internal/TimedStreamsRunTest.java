@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -196,8 +197,8 @@ class TimedStreamsRunTest
     }
 
     /**
-     * The latest value of a key is the last one read, among those within the distance, however far the two streams are from
-     * each other, and even if the item that reads it had to wait.
+     * The latest value of a key is the last one up to the item's time, if it's within the distance, however far the two streams
+     * are from each other, and even if the item that reads it had to wait.
      */
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
@@ -226,8 +227,8 @@ class TimedStreamsRunTest
             var sink = shipments
                 .join(Latest.of(Window.within(seconds(distance), cancels).on(Event::key, Event::key)), (shipment, latest) -> {
                     var expected = b.read.stream()
-                        .filter(event -> !b.isLate(event) && event.key == shipment.key && Math.abs(event.at - shipment.at) <= distance)
-                        .reduce((_, last) -> last)
+                        .filter(event -> !b.isLate(event) && event.key == shipment.key && event.at <= shipment.at && shipment.at - event.at <= distance)
+                        .max(Comparator.comparing(Event::at).thenComparing(Event::index))
                     ;
                     /*
                      * What a late item would read may be gone. In parallel, some of what was read may not be there yet, which
@@ -255,12 +256,12 @@ class TimedStreamsRunTest
                     a.assertAnswered(shipment, b, distance);
             }
 
-            /* A cancel that could still be read by an item of the next run isn't done, unless a later one takes its place */
+            /* A cancel that could still be read by an item of the next run isn't done, unless another one takes its place */
             long left = a.read.stream().filter(event -> !joined.contains(event)).findFirst().map(a::before).orElseGet(a::watermark);
             for (Event cancel : b.read)
             {
                 boolean past = b.isLate(cancel) || left > cancel.at + distance;
-                boolean replaced = b.read.stream().anyMatch(other -> !b.isLate(other) && other.index > cancel.index && other.key == cancel.key && other.at >= cancel.at && left > other.at - distance);
+                boolean replaced = b.read.stream().anyMatch(other -> !b.isLate(other) && other.key == cancel.key && (other.at > cancel.at || other.at == cancel.at && other.index > cancel.index) && left >= other.at);
                 Assertions.assertTrue(b.done(cancel) <= 1);
                 if (past)
                     Assertions.assertEquals(1, b.done(cancel), cancel + " is past");
@@ -513,6 +514,46 @@ class TimedStreamsRunTest
         Assertions.assertEquals(67, shipmentsDone.stream().filter(at -> at < 102).count());
         Assertions.assertEquals(300, shipmentsDone.size());
         Assertions.assertEquals(3, labelsDone.size());
+    }
+
+    /* A stream that isn't read, as it's too far ahead, may have something to give: the first empty answer after that says nothing */
+    @Test
+    void testAStreamHeldBackIsntIdle() throws Exception
+    {
+        var clock = new Clock();
+        var log = new ArrayList<String>();
+        /* A shipment, then nothing for 12 s, then one each second */
+        int[] calls = { 0 };
+        var shipments = Flow.stream(() -> () -> {
+                clock.now = clock.now.plusSeconds(1);
+                int call = calls[0]++;
+                return call == 0 ? Next.item(new Event("a", 0, 0, 0)) : call < 13 ? Next.skip() : call < 43 ? Next.item(new Event("a", call, 0, call - 12)) : Next.<Event>end();
+            })
+            .timed(Event::time, Watermarks.bounded(Duration.ZERO).idleAfter(seconds(5)))
+        ;
+        /* It has nothing after the label at 20, while the shipments are quiet, then again as it's asked once they caught up */
+        var ats = List.of(0, 20, -1, -1, -1, 24, 30, 40);
+        int[] next = { 0 };
+        var labels = Flow.stream(() -> () -> {
+                if (next[0] == ats.size())
+                    return Next.<Event>end();
+                int at = ats.get(next[0]);
+                /* The second empty answer comes only once the shipments are close */
+                if (at < 0 && next[0] == 3 && calls[0] < 25)
+                    return Next.skip();
+                next[0]++;
+                return at < 0 ? Next.skip() : Next.item(new Event("b", next[0], 0, at));
+            })
+            .timed(Event::time, Watermarks.bounded(Duration.ZERO).idleAfter(seconds(20)))
+        ;
+        /* The join is what holds the labels back */
+        shipments.join(Window.within(seconds(3), labels).on(Event::key, Event::key), Pair::new).sink(_ -> {});
+        var stored = labels.sink(label -> log.add("label " + label.at));
+        var sink = shipments.waitFor(Window.within(seconds(3), stored)).sink(shipment -> log.add("shipment " + shipment.at));
+
+        new SerialLoop(Compiler.compile(List.of(sink)), Heap::new, Optional.empty(), clock).run(Input.empty(), new OutputMap());
+
+        Assertions.assertTrue(log.indexOf("shipment 19") > log.indexOf("label 24"), log::toString);
     }
 
     /* What is made from an idle stream and another goes on with the other */

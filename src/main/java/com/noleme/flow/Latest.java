@@ -25,8 +25,8 @@ public record Latest<T>(FlowOut<T> stream)
     }
 
     /**
-     * The latest value in a window, for each key. The window's distance is also how long a value is kept: it is dropped
-     * once the stream that joins has gone past it by that much.
+     * The latest value in a window, for each key: the last one up to the time of the item that joins, and at most the
+     * window's distance before it.
      */
     public static <O, T> Keyed<O, T> of(Window.Keyed<O, T> window)
     {

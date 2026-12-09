@@ -110,7 +110,7 @@ class TimedStreamsCompilationTest
         );
         Assertions.assertEquals(List.of(), flow.dependents().get(id(flow, "joined/other key")));
         Assertions.assertEquals(2, flow.consumersOf(id(flow, "a@")));
-        Assertions.assertEquals(Map.of(id(flow, "b"), List.of(id(flow, "a"))), flow.serves());
+        Assertions.assertEquals(Map.of(id(flow, "b"), List.of(id(flow, "a"))), flow.users());
     }
 
     /* A window accumulation starts a stream, which can be accumulated as a whole, once per run */
@@ -128,7 +128,7 @@ class TimedStreamsCompilationTest
         Assertions.assertEquals(List.of(new Requirement.WindowClosed(id(flow, "a@"), id(flow, "a"))), flow.requirements().get(id(flow, "hourly")));
         Assertions.assertEquals(List.of(new Requirement.StreamClosed(id(flow, "hourly"), id(flow, "hourly"))), flow.requirements().get(id(flow, "all")));
         Assertions.assertTrue(flow.generatorOf(id(flow, "all")).isEmpty());
-        Assertions.assertEquals(Map.of(), flow.serves());
+        Assertions.assertEquals(Map.of(), flow.users());
     }
 
     @Test
@@ -180,7 +180,7 @@ class TimedStreamsCompilationTest
         Assertions.assertEquals(1, flow.order().size());
         Assertions.assertEquals(Set.of("events", "labels", "labelled", "control"), generators(flow));
         Assertions.assertEquals(Set.of("events", "labels", "control"), flow.times().keySet().stream().map(TimedStreamsCompilationTest::name).collect(Collectors.toSet()));
-        Assertions.assertEquals(Map.of("control", Set.of("events", "labelled"), "labels", Set.of("events")), serves(flow));
+        Assertions.assertEquals(Map.of("control", Set.of("events", "labelled"), "labels", Set.of("labelled")), users(flow));
 
         var order = units(flow);
         var fingerprint = flow.fingerprint();
@@ -192,42 +192,42 @@ class TimedStreamsCompilationTest
         }
     }
 
-    /* A stream that another one is made from lives as long as what the other one serves */
+    /* A stream that another one goes on from has a life of its own if that one has */
     @Test
     void testStreamsThatOnlyFeedASideOnlyStreamAreSideOnly()
     {
         Supplier<FlowOut<Integer>> hourly = () -> timed("rates").accumulate(Window.tumbling(DISTANCE), (_, items) -> items.size()).name("hourly");
 
         var flow = compile(timed("a").join(Latest.of(hourly.get()), (i, _) -> i).sink(_ -> {}));
-        Assertions.assertEquals(Map.of("rates", Set.of("a"), "hourly", Set.of("a")), serves(flow));
+        Assertions.assertEquals(Map.of("rates", Set.of("hourly"), "hourly", Set.of("a")), users(flow));
 
         /* With a use of its own, neither ends early */
         var used = hourly.get();
         used.sink(_ -> {});
-        Assertions.assertEquals(Map.of(), serves(compile(timed("a").join(Latest.of(used), (i, _) -> i).sink(_ -> {}))));
+        Assertions.assertEquals(Map.of(), users(compile(timed("a").join(Latest.of(used), (i, _) -> i).sink(_ -> {}))));
 
-        /* Through a join: both of its sides end with what reads it, and the right one with the left one too */
+        /* Through a join: both of its sides end with what reads it */
         var joined = timed("left").join(window(timed("right")), Integer::sum).name("joined");
         Assertions.assertEquals(
-            Map.of("joined", Set.of("a"), "left", Set.of("a"), "right", Set.of("left")),
-            serves(compile(timed("a").join(window(joined), Integer::sum).name("all").sink(_ -> {})))
+            Map.of("joined", Set.of("all"), "left", Set.of("joined"), "right", Set.of("joined")),
+            users(compile(timed("a").join(window(joined), Integer::sum).name("all").sink(_ -> {})))
         );
     }
 
-    /* Matches end after the stream that joins, so it can't wait for them to end. The one it joins with can, and has to */
+    /* What uses a stream may be made from it, or end it */
     @Test
-    void testAStreamDoesntServeWhatEndsAfterIt()
+    void testStreamsThatUseEachOther()
     {
         var labels = timed("labels");
         var joined = timed("events").join(window(labels), Integer::sum).name("joined");
         var flow = compile(joined.waitFor(Window.within(DISTANCE, labels)).sink(_ -> {}));
-        Assertions.assertEquals(Map.of("labels", Set.of("events", "joined")), serves(flow));
+        Assertions.assertEquals(Map.of("labels", Set.of("joined")), users(flow));
 
-        /* The first match ends the stream that joins */
+        /* The first match ends the stream that joins, which ends itself then */
         var events = generated("events");
         var first = events.timed(TimedStreamsCompilationTest::time, WATERMARKS).join(window(timed("labels")), Integer::sum).name("joined");
         events.until(first, _ -> true);
-        Assertions.assertEquals(Map.of("joined", Set.of("events"), "labels", Set.of("events")), serves(compile(first)));
+        Assertions.assertEquals(Map.of("labels", Set.of("joined")), users(compile(first)));
 
         /* Two steps away: days are made from hours, which are made from the rates they are compared with */
         var rates = timed("rates");
@@ -236,8 +236,8 @@ class TimedStreamsCompilationTest
             .accumulate(Window.tumbling(DISTANCE.multipliedBy(24)), (_, items) -> items.size()).name("daily")
             .join(Latest.of(rates), (i, _) -> i);
         Assertions.assertEquals(
-            Map.of("rates", Set.of("a"), "hourly", Set.of("a"), "daily", Set.of("a")),
-            serves(compile(timed("a").join(Latest.of(daily), (i, _) -> i).sink(_ -> {})))
+            Map.of("rates", Set.of("hourly", "daily"), "hourly", Set.of("daily"), "daily", Set.of("a")),
+            users(compile(timed("a").join(Latest.of(daily), (i, _) -> i).sink(_ -> {})))
         );
     }
 
@@ -250,7 +250,7 @@ class TimedStreamsCompilationTest
             var flow = compile(wait.apply(timed("a"), timed("b")).sink(_ -> {}));
 
             Assertions.assertEquals(2, group(flow).size());
-            Assertions.assertEquals(Map.of("b", Set.of("a")), serves(flow));
+            Assertions.assertEquals(Map.of("b", Set.of("a")), users(flow));
         }
     }
 
@@ -405,9 +405,9 @@ class TimedStreamsCompilationTest
         return step.actor();
     }
 
-    private static Map<String, Set<String>> serves(CompiledFlow flow)
+    private static Map<String, Set<String>> users(CompiledFlow flow)
     {
-        return flow.serves().entrySet().stream().collect(Collectors.toMap(
+        return flow.users().entrySet().stream().collect(Collectors.toMap(
             entry -> name(entry.getKey()),
             entry -> entry.getValue().stream().map(TimedStreamsCompilationTest::name).collect(Collectors.toSet())
         ));

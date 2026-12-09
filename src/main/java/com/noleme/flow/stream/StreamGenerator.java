@@ -130,8 +130,13 @@ public final class StreamGenerator<I, O> extends SimpleNode<Function<I, Generato
      * already generated finish, and the accumulators run on those. If the generator is being called as the signal comes,
      * that call finishes too, along with the item it may return. Called several times, the first match ends it.
      * <p>
-     * A stream that only serves others, as a signal or as a {@code Latest}, ends with the last stream it serves. Both
-     * streams must be started once per run: otherwise the compilation fails with a {@code CompilationException}.
+     * What waits for another stream, in this one or in one made from it, doesn't keep that stream going, even if this
+     * generator has ended: it's dropped, unless that stream goes on for itself and brings what is missing.
+     * <p>
+     * A stream that only serves others, as a signal or as a {@code Latest}, ends with the last stream it serves. One with a
+     * sink or an accumulation goes on to its own end, whoever waits for that sink: if it's endless, it needs its own
+     * {@code until}. Both streams must be started once per run: otherwise the compilation fails with a
+     * {@code CompilationException}.
      *
      * @param signal a node of another stream, or of this one
      * @return this node

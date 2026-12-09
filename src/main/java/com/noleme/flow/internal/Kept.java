@@ -19,10 +19,10 @@ import java.util.TreeMap;
 final class Kept
 {
     private final Duration distance;
-    /* By key, then in generation order */
-    private final Map<Object, NavigableMap<Long, Entry>> byKey = new HashMap<>();
+    /* By key, then by time */
+    private final Map<Object, NavigableMap<Rank, Entry>> byKey = new HashMap<>();
     /* When each can go. One that was replaced comes twice, and the first counts */
-    private final Queue<Expiry> expiries = new PriorityQueue<>(Comparator.comparing(Expiry::time));
+    private final Queue<Expiry> expiries = new PriorityQueue<>(Comparator.comparing(Expiry::last));
 
     /**
      * @param distance how far apart the times of two items that relate may be
@@ -38,21 +38,21 @@ final class Kept
     Entry add(StreamGroup.Item item, Object key, Instant time)
     {
         var entry = new Entry(item, key, time);
-        this.byKey.computeIfAbsent(key, _ -> new TreeMap<>()).put(item.scope().index(), entry);
-        this.expiries.add(new Expiry(time, entry));
+        this.byKey.computeIfAbsent(key, _ -> new TreeMap<>()).put(entry.rank(), entry);
+        this.expiries.add(new Expiry(EventTime.plus(time, this.distance), entry));
         return entry;
     }
 
     /**
-     * Keeps an item that is preferred to those generated before it, for which it is enough to be kept until every item
-     * that isn't within the distance of this one has passed.
+     * Keeps an item that is preferred to those before it, which are kept for as long as an item with a time before this
+     * one's may come.
      */
     void addLatest(StreamGroup.Item item, Object key, Instant time)
     {
         var entry = this.add(item, key, time);
         var sameKey = this.byKey.get(key);
-        Optional.ofNullable(sameKey.lowerEntry(item.scope().index())).ifPresent(before -> this.replace(before.getValue(), entry));
-        Optional.ofNullable(sameKey.higherEntry(item.scope().index())).ifPresent(after -> this.replace(entry, after.getValue()));
+        Optional.ofNullable(sameKey.lowerEntry(entry.rank())).ifPresent(before -> this.replace(before.getValue(), entry));
+        Optional.ofNullable(sameKey.higherEntry(entry.rank())).ifPresent(after -> this.replace(entry, after.getValue()));
     }
 
     /**
@@ -63,23 +63,24 @@ final class Kept
         var sameKey = this.byKey.get(key);
         if (sameKey == null)
             return List.of();
-        return sameKey.values().stream()
-            .filter(entry -> EventTime.areWithin(entry.time, time, this.distance))
+        return sameKey.subMap(new Rank(EventTime.minus(time, this.distance), 0), true, Rank.lastAt(EventTime.plus(time, this.distance)), true).values().stream()
+            .sorted(Comparator.comparing(entry -> entry.item.scope().index()))
             .toList()
         ;
     }
 
     /**
-     * @return the entry generated last, among those with that key that are within the distance of that time
+     * @return the last entry with that key at that time or before it, if it's within the distance. Among those of one time,
+     *         the last is the one generated last
      */
     Optional<Entry> latest(Object key, Instant time)
     {
         var sameKey = this.byKey.get(key);
         if (sameKey == null)
             return Optional.empty();
-        return sameKey.descendingMap().values().stream()
-            .filter(entry -> EventTime.areWithin(entry.time, time, this.distance))
-            .findFirst()
+        return Optional.ofNullable(sameKey.floorEntry(Rank.lastAt(time)))
+            .map(Map.Entry::getValue)
+            .filter(entry -> !entry.time.isBefore(EventTime.minus(time, this.distance)))
         ;
     }
 
@@ -91,7 +92,7 @@ final class Kept
     List<Entry> expire(Instant watermark)
     {
         List<Entry> expired = new ArrayList<>();
-        while (!this.expiries.isEmpty() && EventTime.isPast(watermark, this.expiries.peek().time(), this.distance))
+        while (!this.expiries.isEmpty() && EventTime.isPast(watermark, this.expiries.peek().last(), Duration.ZERO))
         {
             var entry = this.expiries.poll().entry();
             if (this.remove(entry))
@@ -113,20 +114,15 @@ final class Kept
         return this.byKey.isEmpty();
     }
 
-    /**
-     * An item to come that is within the distance of {@code older}, but not of {@code newer}, comes before the latter's.
-     */
     private void replace(Entry older, Entry newer)
     {
-        if (!newer.time.isBefore(older.time))
-            this.expiries.add(new Expiry(EventTime.minus(EventTime.minus(newer.time, this.distance), this.distance), older));
+        this.expiries.add(new Expiry(EventTime.minus(newer.time, Duration.ofNanos(1)), older));
     }
 
     private boolean remove(Entry entry)
     {
-        long index = entry.item.scope().index();
         var sameKey = this.byKey.get(entry.key);
-        if (sameKey == null || sameKey.remove(index) == null)
+        if (sameKey == null || sameKey.remove(entry.rank()) == null)
             return false;
         if (sameKey.isEmpty())
             this.byKey.remove(entry.key);
@@ -134,9 +130,27 @@ final class Kept
     }
 
     /**
-     * An item can go once the other stream is past this time by more than the distance.
+     * @param last the time of the last item that may need the entry: it can go once the other stream is past it
      */
-    private record Expiry(Instant time, Entry entry) {}
+    private record Expiry(Instant last, Entry entry) {}
+
+    /**
+     * Where an item is among those of its key: by time, then in generation order.
+     */
+    private record Rank(Instant time, long index) implements Comparable<Rank>
+    {
+        static Rank lastAt(Instant time)
+        {
+            return new Rank(time, Long.MAX_VALUE);
+        }
+
+        @Override
+        public int compareTo(Rank other)
+        {
+            int byTime = this.time.compareTo(other.time);
+            return byTime != 0 ? byTime : Long.compare(this.index, other.index);
+        }
+    }
 
     static final class Entry
     {
@@ -151,6 +165,11 @@ final class Kept
             this.item = item;
             this.key = key;
             this.time = time;
+        }
+
+        private Rank rank()
+        {
+            return new Rank(this.time, this.item.scope().index());
         }
     }
 }

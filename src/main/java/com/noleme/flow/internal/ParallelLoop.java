@@ -49,6 +49,7 @@ public final class ParallelLoop
     private final Set<NodeId> latest = new HashSet<>();
     /* For each step whose value windows read, how many do */
     private final Map<NodeId, Integer> windows;
+    private final Map<NodeId, Set<NodeId>> followers;
     private final Supplier<Heap> heaps;
 
     /**
@@ -59,6 +60,7 @@ public final class ParallelLoop
         this.flow = Objects.requireNonNull(flow, "flow cannot be null");
         this.heaps = Objects.requireNonNull(heaps, "heaps cannot be null");
         this.windows = flow.windows();
+        this.followers = flow.followers();
         Unit.segments(flow.order()).forEach(segment -> this.members.put(segment.generator(), segment.steps()));
         for (Step step : flow.steps().values())
         {
@@ -121,7 +123,7 @@ public final class ParallelLoop
             this.executor = executor;
             this.heap = heap;
             this.scheduler = scheduler;
-            this.generators = new Generators();
+            this.generators = new Generators(ParallelLoop.this.followers);
             this.maxConcurrency = maxConcurrency;
         }
 
@@ -235,6 +237,7 @@ public final class ParallelLoop
                 case Command.Reads.Pair(var left, var right) -> Arrays.asList(this.readOnce(left), this.readOnce(right));
                 case Command.Reads.Window(var start, var values) -> List.of(start, values.stream().map(this::readOnce).toList());
                 case Command.Reads.Latest(var value) -> {
+                    value.ifPresent(latest -> this.generators.read((Scope.Item) scope, (Scope.Item) latest.scope()));
                     var inputs = this.consume(step, scope);
                     inputs.add(value.map(this.heap::held));
                     yield inputs;
@@ -296,8 +299,6 @@ public final class ParallelLoop
             report.failure().ifPresent(cause -> this.failures.add(new Failure(StepFailure.message(report.slot(), cause), cause)));
             if (report instanceof Report.Ran(Outcome.Generated(var slot, var generator, _)))
                 this.generators.created(Generators.streamOf((Scope.Item) slot.scope()), generator);
-            if (report instanceof Report.Ran(Outcome.Stopped(var slot, var generator)))
-                this.generators.created(Generators.streamOf((Scope.Item) slot.scope()), generator);
         }
 
         private void record(Outcome outcome) throws StepFailure
@@ -317,7 +318,7 @@ public final class ParallelLoop
                     }
                 }
                 case Outcome.Timed(var slot, var value, _) -> this.keep(slot, value);
-                case Outcome.Interrupted _, Outcome.Stopped _, Outcome.Failed _ -> {}
+                case Outcome.Interrupted _, Outcome.Failed _ -> {}
             }
         }
 

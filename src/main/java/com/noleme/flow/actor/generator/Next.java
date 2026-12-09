@@ -4,7 +4,8 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * What one call to {@link Generator#next()} yields: an item, nothing this time, or the end of the stream.
+ * What one call to {@link Generator#next()} yields: an item, nothing this time, nothing more in this run, or the end of the
+ * stream.
  */
 public sealed interface Next<O>
 {
@@ -52,7 +53,16 @@ public sealed interface Next<O>
     record Skip<O>() implements Next<O> {}
 
     /**
-     * The stream has no more items.
+     * No more items in this run, although another may have some: for a job that has read all there is of a topic.
+     * <p>
+     * The items already generated run all of their steps. For a timed stream, a window that isn't over isn't given as it is:
+     * what it holds isn't done, and is left to another run.
+     */
+    record Stop<O>() implements Next<O> {}
+
+    /**
+     * No more items, in this run or any other: the stream is complete, and what is left of its windows is given. To stop for
+     * now, return {@link #stop()}.
      */
     record End<O>() implements Next<O> {}
 
@@ -64,6 +74,11 @@ public sealed interface Next<O>
     static <O> Next<O> skip()
     {
         return new Skip<>();
+    }
+
+    static <O> Next<O> stop()
+    {
+        return new Stop<>();
     }
 
     static <O> Next<O> end()

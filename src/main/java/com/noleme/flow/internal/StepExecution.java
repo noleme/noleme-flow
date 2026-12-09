@@ -2,6 +2,7 @@ package com.noleme.flow.internal;
 
 import com.noleme.flow.actor.extractor.ExtractionException;
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.interruption.InterruptionException;
 import com.noleme.flow.io.input.Input;
 
@@ -45,7 +46,7 @@ public final class StepExecution
                 case Step.Match(_, var actor, _, _, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
                 case Step.AccumulateWindow(_, var actor, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
                 case Step.ItemTime(_, var actor, _, _) -> new Outcome.Timed(slot, inputs.getFirst(), time(step, actor.transform(inputs.getFirst())));
-                case Step.ItemKey(_, var actor, _) -> new Outcome.Completed(slot, actor.transform(inputs.getFirst()));
+                case Step.ItemKey(_, var actor, _) -> new Outcome.Completed(slot, comparable(actor.transform(inputs.getFirst())));
                 case Step.Load(_, var actor, _) -> {
                     actor.load(inputs.getFirst());
                     yield new Outcome.Completed(slot, null);
@@ -80,7 +81,7 @@ public final class StepExecution
         }
         /* The items already generated go on */
         catch (InterruptionException _) {
-            return new Outcome.Stopped(slot, generator);
+            return new Outcome.Generated(slot, generator, Next.stop());
         }
         catch (Exception | Error e) {
             /* A failure doesn't carry the generator: nobody else knows about one created here */
@@ -88,6 +89,16 @@ public final class StepExecution
                 closeAfter(e, new Generators.Closing(slot, closeable));
             throw e;
         }
+    }
+
+    /**
+     * An array only equals itself: with the bytes of a record as a key, a window would find nothing, and say nothing.
+     */
+    private static Object comparable(Object key)
+    {
+        if (key != null && key.getClass().isArray())
+            throw new IllegalArgumentException("The key of an item can't be an array (" + key.getClass().getSimpleName() + "), which only equals itself: make it a String, or a List");
+        return key;
     }
 
     private static Instant time(Step step, Object time)

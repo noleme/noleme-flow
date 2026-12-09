@@ -29,8 +29,8 @@ import java.util.stream.Collectors;
  *     are created at once. An item closes when all of its slots ended. A stream closes when its generator is done and
  *     none of its items is open: its accumulators run then, even when it generated nothing.</li>
  *     <li>A stream may be stopped before its generator is done: by a step that ends it, or, if it only serves other
- *     streams, once those have closed. Its generator isn't activated again. An activation in flight goes on, as does
- *     the item it may open.</li>
+ *     streams, once none of those that are left can use it. Its generator isn't activated again. An activation in flight
+ *     goes on, as does the item it may open.</li>
  *     <li>A {@link StreamGroup} says how related streams depend on each other: which ones are over, which one is too far
  *     ahead to be read, what an item waits for, and which items come from those of other streams. An item that only waits
  *     for another stream doesn't count against its own stream's {@code maxParallelism}, until its steps go on.</li>
@@ -256,7 +256,7 @@ public final class Scheduler
         var group = this.groupOf(key);
         switch (next) {
             case ITEM -> stream.items++;
-            case SKIP -> group.ifPresent(related -> related.skipped(key.generator(), this.clock.instant()));
+            case SKIP -> group.ifPresent(related -> related.skipped(key.generator()));
             case END -> {
                 stream.exhausted = true;
                 group.ifPresent(related -> related.ended(key.generator()));
@@ -396,17 +396,18 @@ public final class Scheduler
      */
     private void end(Slot slot, Ending ending)
     {
-        Deque<Slot> lost = new ArrayDeque<>();
+        /* Once each, even if several of its inputs are lost */
+        SequencedSet<Slot> lost = new LinkedHashSet<>();
         this.terminate(slot, ending, lost);
         while (!lost.isEmpty())
-            this.terminate(lost.poll(), ending == Ending.ABANDONED ? ending : Ending.BLOCKED, lost);
+            this.terminate(lost.removeFirst(), ending == Ending.ABANDONED ? ending : Ending.BLOCKED, lost);
     }
 
     /**
      * Records a slot's ending, lets each slot that waits for it go on or queues it in {@code lost}, and counts it in its
      * item or its stream. Closing an item happens here, but going on with a stream only happens in {@link #settle()}.
      */
-    private void terminate(Slot slot, Ending ending, Deque<Slot> lost)
+    private void terminate(Slot slot, Ending ending, Set<Slot> lost)
     {
         switch (this.slots.get(slot)) {
             case null -> throw new IllegalStateException("slot " + slot + " ends " + ending + ", but was never created");
@@ -564,7 +565,7 @@ public final class Scheduler
                         this.activate(key, stream);
                 }
                 case Unit.Group group -> {
-                    var related = new StreamGroup(this.flow, group);
+                    var related = new StreamGroup(this.flow, group, this.clock);
                     this.openGroups.add(related);
                     group.segments().forEach(segment -> this.groups.put(segment.generator(), related));
                     this.open(group.segments(), scope);

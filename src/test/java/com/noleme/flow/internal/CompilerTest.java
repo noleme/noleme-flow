@@ -452,7 +452,7 @@ class CompilerTest
 
         Assertions.assertEquals(List.of("{[gen,pipe],[control,signal,?]}", "acc"), names(flow));
         Assertions.assertEquals(List.of(id(flow, "gen")), List.copyOf(flow.stops().values()));
-        Assertions.assertEquals(Map.of(id(flow, "control"), List.of(id(flow, "gen"))), flow.serves());
+        Assertions.assertEquals(Map.of(id(flow, "control"), List.of(id(flow, "gen"))), flow.users());
         assertRespectsRequirements(flow);
 
         var stop = flow.steps().get(flow.stops().keySet().iterator().next());
@@ -477,7 +477,7 @@ class CompilerTest
         Assertions.assertEquals(List.of(new Requirement.SameScope(id(flow, "gen"))), flow.requirements().get(id(flow, "joined")));
         Assertions.assertEquals(0, flow.consumersOf(id(flow, "status")));
         Assertions.assertEquals(List.of(), flow.dependents().get(id(flow, "status")));
-        Assertions.assertEquals(Map.of(id(flow, "carrier"), List.of(id(flow, "gen"))), flow.serves());
+        Assertions.assertEquals(Map.of(id(flow, "carrier"), List.of(id(flow, "gen"))), flow.users());
         assertRespectsRequirements(flow);
     }
 
@@ -506,7 +506,7 @@ class CompilerTest
         var segment = Assertions.assertInstanceOf(Unit.Segment.class, flow.order().getFirst());
         Assertions.assertEquals(id(flow, "gen"), segment.generator());
         Assertions.assertEquals(List.of(id(flow, "gen")), List.copyOf(flow.stops().values()));
-        Assertions.assertEquals(Map.of(), flow.serves());
+        Assertions.assertEquals(Map.of(), flow.users());
 
         var alone = Compiler.compile(List.of(stream("gen").pipe(i -> i).name("pipe").accumulate().name("acc")));
         Assertions.assertEquals(List.of("[gen,pipe]", "acc"), names(alone));
@@ -592,7 +592,7 @@ class CompilerTest
         var size = control.stream(i -> new IterableGenerator<>(List.of(i))).name("inner").accumulate().name("size");
         var flow = Compiler.compile(List.of(stream("gen").until(size, items -> items.isEmpty()).sink(_ -> {})));
 
-        Assertions.assertEquals(Map.of(id(flow, "control"), List.of(id(flow, "gen"))), flow.serves());
+        Assertions.assertEquals(Map.of(id(flow, "control"), List.of(id(flow, "gen"))), flow.users());
     }
 
     @Test
@@ -608,7 +608,7 @@ class CompilerTest
         var b = stream("b").until(a, i -> i == 0);
         a.until(b, i -> i == 0).sink(_ -> {});
         var flow = Compiler.compile(List.of(a));
-        Assertions.assertEquals(Map.of(id(flow, "b"), List.of(id(flow, "a"))), flow.serves());
+        Assertions.assertEquals(Map.of(id(flow, "b"), List.of(id(flow, "a"))), flow.users());
     }
 
     @Test
@@ -650,7 +650,7 @@ class CompilerTest
         use.accept(control);
 
         var flow = Compiler.compile(List.of(gen));
-        return flow.serves().getOrDefault(id(flow, "control"), List.of()).contains(id(flow, "gen"));
+        return flow.users().getOrDefault(id(flow, "control"), List.of()).contains(id(flow, "gen"));
     }
 
     private static void assertRejected(String message, Supplier<Node> graph)
