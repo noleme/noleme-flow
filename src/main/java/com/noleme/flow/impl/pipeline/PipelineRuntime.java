@@ -30,7 +30,7 @@ public final class PipelineRuntime implements FlowRuntime
 
     PipelineRuntime(CompiledFlow flow, PipelineOptions options)
     {
-        this.loop = new SerialLoop(flow, Heap.factory(flow, options.storage()));
+        this.loop = new SerialLoop(flow, Heap.factory(flow, options.storage()), options.clock());
     }
 
     @Override

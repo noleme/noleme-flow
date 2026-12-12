@@ -60,7 +60,7 @@ class SliceOriginTest
         }
     }
 
-    /* Nodes that no slice created are named by their id alone, and an unnamed slice still has a number */
+    /* Nodes that no slice created only tell their name and their line, and an unnamed slice still has a number */
     @Test
     void testCompilationErrorsWithoutANamedSlice()
     {
@@ -69,7 +69,7 @@ class SliceOriginTest
 
         var message = Assertions.assertThrows(CompilationException.class, () -> Flow.createPipeline(source.pipe(unnamed))).getMessage();
 
-        Assertions.assertTrue(message.contains("(in slice#1) accumulates source#" + source.getUid() + ", which doesn't run in a stream"), message);
+        Assertions.assertTrue(message.contains("(in slice#1) accumulates source(" + source.getLocation().orElseThrow() + "), which doesn't run in a stream"), message);
     }
 
     private static Node probedTwice()

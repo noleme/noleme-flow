@@ -83,7 +83,16 @@ public final class SerialLoop
      */
     public SerialLoop(CompiledFlow flow, Supplier<Heap> heaps)
     {
-        this(flow, heaps, Optional.empty(), InstantSource.system());
+        this(flow, heaps, InstantSource.system());
+    }
+
+    /**
+     * @param heaps creates each run's heap
+     * @param clock tells for how long a stream has been quiet
+     */
+    public SerialLoop(CompiledFlow flow, Supplier<Heap> heaps, InstantSource clock)
+    {
+        this(flow, heaps, Optional.empty(), clock);
     }
 
     /**

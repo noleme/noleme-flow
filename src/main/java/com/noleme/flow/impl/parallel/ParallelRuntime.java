@@ -37,7 +37,7 @@ public final class ParallelRuntime implements FlowRuntime
 
     ParallelRuntime(CompiledFlow flow, ParallelOptions options)
     {
-        this.loop = new ParallelLoop(flow, Heap.factory(flow, options.storage()));
+        this.loop = new ParallelLoop(flow, Heap.factory(flow, options.storage()), options.clock());
         this.options = options;
     }
 

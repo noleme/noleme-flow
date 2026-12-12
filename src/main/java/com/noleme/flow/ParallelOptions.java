@@ -6,6 +6,7 @@ import com.noleme.flow.state.FlowFingerprint;
 import com.noleme.flow.state.Storage;
 import com.noleme.flow.state.store.StateStore;
 
+import java.time.InstantSource;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -20,11 +21,13 @@ import java.util.function.Supplier;
  *                 ends. A provided executor is supplied once, by the runtime's first run, then used as is by every run,
  *                 and never shut down by the runtime.
  * @param storage as in {@link PipelineOptions}
+ * @param clock as in {@link PipelineOptions}
  */
 public record ParallelOptions(
     Concurrency concurrency,
     Optional<Supplier<ExecutorService>> executor,
-    Optional<Storage> storage
+    Optional<Storage> storage,
+    InstantSource clock
 )
 {
     public ParallelOptions
@@ -32,6 +35,7 @@ public record ParallelOptions(
         Objects.requireNonNull(concurrency, "concurrency cannot be null");
         Objects.requireNonNull(executor, "executor cannot be null");
         Objects.requireNonNull(storage, "storage cannot be null");
+        Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -39,7 +43,7 @@ public record ParallelOptions(
      */
     public static ParallelOptions of(Concurrency concurrency)
     {
-        return new ParallelOptions(concurrency, Optional.empty(), Optional.empty());
+        return new ParallelOptions(concurrency, Optional.empty(), Optional.empty(), InstantSource.system());
     }
 
     /**
@@ -47,7 +51,7 @@ public record ParallelOptions(
      */
     public static ParallelOptions of(Concurrency concurrency, Supplier<ExecutorService> executor)
     {
-        return new ParallelOptions(concurrency, Optional.of(Objects.requireNonNull(executor, "executor cannot be null")), Optional.empty());
+        return new ParallelOptions(concurrency, Optional.of(Objects.requireNonNull(executor, "executor cannot be null")), Optional.empty(), InstantSource.system());
     }
 
     /**
@@ -59,7 +63,7 @@ public record ParallelOptions(
     @Experimental
     public ParallelOptions withStore(Codecs codecs)
     {
-        return new ParallelOptions(this.concurrency, this.executor, Optional.of(new Storage(codecs)));
+        return new ParallelOptions(this.concurrency, this.executor, Optional.of(new Storage(codecs)), this.clock);
     }
 
     /**
@@ -71,6 +75,16 @@ public record ParallelOptions(
     @Experimental
     public ParallelOptions withStore(Function<FlowFingerprint, StateStore> store, Codecs codecs)
     {
-        return new ParallelOptions(this.concurrency, this.executor, Optional.of(new Storage(store, codecs)));
+        return new ParallelOptions(this.concurrency, this.executor, Optional.of(new Storage(store, codecs)), this.clock);
+    }
+
+    /**
+     * Tells how long a stream has been quiet from another clock than the system's: a test moves its own forward, rather than
+     * wait for {@link Watermarks#idleAfter}.
+     */
+    @Experimental
+    public ParallelOptions withClock(InstantSource clock)
+    {
+        return new ParallelOptions(this.concurrency, this.executor, this.storage, clock);
     }
 }

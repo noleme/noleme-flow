@@ -57,7 +57,7 @@ class FluentApiTest
 
         var thrown = Assertions.assertThrows(CompilationException.class, () -> runtime.compile(sampled));
 
-        Assertions.assertTrue(thrown.getMessage().contains("items#"), thrown.getMessage());
+        Assertions.assertTrue(thrown.getMessage().contains("items(FluentApiTest.java:"), thrown.getMessage());
         Assertions.assertTrue(thrown.getMessage().contains("\"items-sample\""), thrown.getMessage());
     }
 

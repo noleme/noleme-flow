@@ -381,8 +381,8 @@ class SchedulerTest
     @Test
     void testStallIsReported()
     {
-        var step = new NodeId("step", Optional.of("step"));
-        var ghost = new NodeId("ghost", Optional.of("ghost"));
+        var step = new NodeId("step", Optional.of("step"), "step");
+        var ghost = new NodeId("ghost", Optional.of("ghost"), "ghost");
         var flow = new CompiledFlow(
             Map.of(step, new Step.Transform(step, i -> i, ghost)),
             List.of(new Unit.Single(step)),
@@ -402,7 +402,7 @@ class SchedulerTest
         Assertions.assertEquals(List.of(), scheduler.poll(Integer.MAX_VALUE));
         Assertions.assertEquals(Scheduler.Status.STALLED, scheduler.status());
         var report = scheduler.stall().orElseThrow();
-        Assertions.assertTrue(report.contains("waits for 1 of [SameScope[step=ghost#ghost"), report);
+        Assertions.assertTrue(report.contains("waits for 1 of [SameScope[step=ghost"), report);
     }
 
     /* A ready activation never runs once its stream is stopped, and the control stream, which only served it, closes with it */

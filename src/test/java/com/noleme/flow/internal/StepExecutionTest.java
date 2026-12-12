@@ -20,8 +20,8 @@ import static com.noleme.flow.interruption.InterruptionException.interrupt;
 
 class StepExecutionTest
 {
-    private static final NodeId A = new NodeId("a", Optional.of("a"));
-    private static final NodeId B = new NodeId("b", Optional.of("b"));
+    private static final NodeId A = new NodeId("a", Optional.of("a"), "a");
+    private static final NodeId B = new NodeId("b", Optional.of("b"), "b");
     private static final Slot SLOT = new Slot(A, Scope.ROOT);
 
     @Test

@@ -456,8 +456,8 @@ class TimedStreamsCompilationTest
     {
         Node node = graph.get();
         var thrown = Assertions.assertThrows(CompilationException.class, () -> compile(node));
-        /* Without the generated part of the ids */
-        Assertions.assertTrue(thrown.getMessage().replaceAll("#[0-9a-f-]{36}", "").contains(message), thrown.getMessage());
+        /* Without the lines that created the nodes */
+        Assertions.assertTrue(thrown.getMessage().replaceAll("\\(\\w+\\.java:\\d+\\)", "").contains(message), thrown.getMessage());
     }
 
     private static Transformer<Object, Object> key(CompiledFlow flow, Step.Side side)

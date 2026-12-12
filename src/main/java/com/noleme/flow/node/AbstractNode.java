@@ -1,5 +1,6 @@
 package com.noleme.flow.node;
 
+import com.noleme.flow.Flow;
 import com.noleme.flow.slice.SliceApplication;
 
 import java.util.*;
@@ -12,11 +13,14 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
 {
     private final String uid;
     private final Optional<SliceApplication> origin;
+    private final Optional<String> location;
     protected String name;
     final List<Node> downstream;
     final List<Node> requirements;
     final List<Node> requiredBy;
     private final List<Node> related;
+
+    private static final StackWalker WALKER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
     /**
      *
@@ -25,6 +29,7 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     {
         this.uid = UUID.randomUUID().toString();
         this.origin = SliceApplication.current();
+        this.location = locate();
         this.downstream = new ArrayList<>();
         this.requirements = new ArrayList<>();
         this.requiredBy = new ArrayList<>();
@@ -46,6 +51,12 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     public Optional<SliceApplication> getOrigin()
     {
         return this.origin;
+    }
+
+    @Override
+    public Optional<String> getLocation()
+    {
+        return this.location;
     }
 
     @Override
@@ -101,6 +112,19 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     {
         this.related.add(other);
         base(other).related.add(this);
+    }
+
+    /**
+     * The first caller that isn't a node, nor {@link Flow}: these create nodes for others.
+     */
+    private static Optional<String> locate()
+    {
+        return WALKER.walk(frames -> frames
+            .filter(frame -> !Node.class.isAssignableFrom(frame.getDeclaringClass()) && frame.getDeclaringClass() != Flow.class)
+            .findFirst()
+            .filter(frame -> frame.getFileName() != null && frame.getLineNumber() > 0)
+            .map(frame -> frame.getFileName() + ":" + frame.getLineNumber())
+        );
     }
 
     /**
