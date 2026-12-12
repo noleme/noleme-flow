@@ -51,6 +51,9 @@ final class StreamGroup
     /* Only tells how long a stream has been quiet, or held back */
     private final InstantSource clock;
 
+    /* The first stream that was told to end, if one was, and when */
+    private Optional<Told> ended = Optional.empty();
+
     /* What the run did, for its log */
     private long late;
     private long unmatched;
@@ -58,8 +61,8 @@ final class StreamGroup
     private int kept;
     private int mostKept;
 
-    /* A stream held back for that long is told in the log */
-    private static final Duration HELD_BACK_FOR_LONG = Duration.ofMinutes(1);
+    /* What lasts for that long is told in the log, and what comes again and again is told that often */
+    private static final Duration A_WHILE = Duration.ofMinutes(1);
 
     private static final Logger logger = LoggerFactory.getLogger(StreamGroup.class);
 
@@ -262,7 +265,13 @@ final class StreamGroup
             stream.beforeQuiet = stream.items;
         }
         var quiet = Duration.between(stream.quietSince.get(), now);
+        boolean wasIdle = stream.idle;
         stream.idle = stream.told >= stream.beforeQuiet && stream.watermarks.flatMap(Watermarks::idleAfter).filter(limit -> quiet.compareTo(limit) >= 0).isPresent();
+        if (stream.idle && !wasIdle && isDue(stream.idleTold, now))
+        {
+            stream.idleTold = Optional.of(now);
+            logger.info("{} has brought nothing for {}: what waits for it goes on without it", stream.generator, quiet.compareTo(Duration.ofSeconds(1)) < 0 ? quiet.toMillis() + " ms" : quiet.toSeconds() + " s");
+        }
     }
 
     /**
@@ -293,6 +302,8 @@ final class StreamGroup
     void stop(NodeId generator)
     {
         halt(this.streams.get(generator));
+        if (this.ended.isEmpty())
+            this.ended = Optional.of(new Told(generator, this.clock.instant()));
     }
 
     private static void end(State stream, boolean isComplete)
@@ -310,6 +321,20 @@ final class StreamGroup
     private void back(State stream)
     {
         stream.isRead = false;
+        if (this.ended.isEmpty() || stream.hasEnded || stream.isGoingOnTold || !stream.users.isEmpty())
+            return;
+
+        /* It may be meant, or what keeps the run from ending */
+        var since = Duration.between(this.ended.get().at, this.clock.instant());
+        if (since.compareTo(A_WHILE) < 0)
+            return;
+        stream.isGoingOnTold = true;
+        logger.info("{} is still read, {} s after {} was told to end: it has a use of its own, such as a sink, so it goes on to its own end. To end it too, give it an until(…)", stream.generator, since.toSeconds(), this.ended.get().generator);
+    }
+
+    private static boolean isDue(Optional<Instant> last, Instant now)
+    {
+        return last.isEmpty() || Duration.between(last.get(), now).compareTo(A_WHILE) >= 0;
     }
 
     /**
@@ -486,10 +511,18 @@ final class StreamGroup
         var now = this.clock.instant();
         if (stream.heldBackSince.isEmpty())
             stream.heldBackSince = Optional.of(now);
-        if (!stream.isHeldBackTold && Duration.between(stream.heldBackSince.get(), now).compareTo(HELD_BACK_FOR_LONG) >= 0)
+        if (!stream.isHeldBackTold && Duration.between(stream.heldBackSince.get(), now).compareTo(A_WHILE) >= 0)
         {
             stream.isHeldBackTold = true;
-            logger.warn("The stream of {} hasn't been read for {}: it's at {}, more than {} past that of {}, which is at {}", generator, HELD_BACK_FOR_LONG, stream.watermark, limit.get().distance, limit.get().other.generator, limit.get().other.watermark);
+            var other = limit.get().other;
+            logger.warn("{} hasn't been read for {} s: it's at {}, and waits for {}, which {}{}",
+                generator,
+                A_WHILE.toSeconds(),
+                stream.watermark,
+                other.generator,
+                other.watermark.equals(EventTime.NONE_YET) ? "has brought nothing yet" : "is at " + other.watermark,
+                other.watermarks.flatMap(Watermarks::idleAfter).isPresent() ? "" : ". If that one may stay quiet, give its time an idleAfter"
+            );
         }
         return true;
     }
@@ -555,7 +588,14 @@ final class StreamGroup
         if (item.isLate())
         {
             this.late++;
+            item.stream.late++;
             logger.debug("Item {} is late: its time is {}, and its stream was at {}", item.scope, time, item.before());
+            var now = this.clock.instant();
+            if (isDue(item.stream.lateTold, now))
+            {
+                item.stream.lateTold = Optional.of(now);
+                logger.warn("Late items in {}: {} so far. The last one is of {}, and the stream was at {} already", item.stream.generator, item.stream.late, time, item.before());
+            }
         }
     }
 
@@ -871,6 +911,11 @@ final class StreamGroup
         /* If another one is too far behind, since when, in wall-clock time, and whether the log tells it */
         Optional<Instant> heldBackSince = Optional.empty();
         boolean isHeldBackTold;
+        /* The rest of what the log tells of it, and when it last did, in wall-clock time */
+        long late;
+        Optional<Instant> lateTold = Optional.empty();
+        Optional<Instant> idleTold = Optional.empty();
+        boolean isGoingOnTold;
 
         State(NodeId generator, Optional<Watermarks> watermarks)
         {
@@ -950,6 +995,11 @@ final class StreamGroup
             }
         }
     }
+
+    /**
+     * A stream was told to end, at that wall-clock time.
+     */
+    private record Told(NodeId generator, Instant at) {}
 
     /**
      * A stream isn't read while it's past the other one by more than that.

@@ -276,8 +276,8 @@ class ParallelLoopTest
     @Test
     void testStallFailsTheRun()
     {
-        var step = new NodeId("step", Optional.of("step"));
-        var ghost = new NodeId("ghost", Optional.of("ghost"));
+        var step = new NodeId("step", Optional.of("step"), "step");
+        var ghost = new NodeId("ghost", Optional.of("ghost"), "ghost");
         var flow = new CompiledFlow(
             Map.of(step, new Step.Transform(step, i -> i, ghost)),
             List.of(new Unit.Single(step)),

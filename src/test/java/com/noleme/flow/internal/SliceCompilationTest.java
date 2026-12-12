@@ -48,11 +48,17 @@ class SliceCompilationTest
     private static Node[] withSlices()
     {
         Slice<Void, FlowOut<List<String>>> source = Slice.of(() -> Flow.from(LINES));
-        Slice<FlowOut<String>, FlowOut<Integer>> words = Slice.of(line -> line.pipe(STRIP).pipe(WORDS));
+        Slice<FlowOut<String>, FlowOut<Integer>> words = Slice.of(line -> line
+            .pipe(STRIP)
+            .pipe(WORDS)
+        );
         /* A stream opened and closed inside, a slice within the slice, two inputs and two outputs */
         Slice<Scaling, Totals> totals = Slice.of(in -> {
             var counts = in.lines().stream(EACH).setMaxParallelism(3).pipe(words);
-            return new Totals(counts.accumulate(SUM), counts.join(in.factor(), SCALE).accumulate(SUM));
+            return new Totals(
+                counts.accumulate(SUM),
+                counts.join(in.factor(), SCALE).accumulate(SUM)
+            );
         });
         Slice<FlowOut<Integer>, Sink<Integer>> log = Slice.of(value -> value.sink(LOG));
 
@@ -65,7 +71,10 @@ class SliceCompilationTest
     {
         var lines = Flow.from(LINES);
         var factor = Flow.from(FACTOR);
-        var counts = lines.stream(EACH).setMaxParallelism(3).pipe(STRIP).pipe(WORDS);
+        var counts = lines.stream(EACH).setMaxParallelism(3)
+            .pipe(STRIP)
+            .pipe(WORDS)
+        ;
         var plain = counts.accumulate(SUM);
         var scaled = counts.join(factor, SCALE).accumulate(SUM);
         var logged = plain.sink(LOG);
@@ -85,11 +94,13 @@ class SliceCompilationTest
         var flow = Compiler.compile(List.of(nodes));
         var order = flow.order().stream().flatMap(SliceCompilationTest::steps).toList();
         Assertions.assertEquals(flow.steps().keySet(), Set.copyOf(order));
+        /* Two steps of a kind on one line would be taken for each other */
+        Assertions.assertEquals(order.size(), order.stream().map(NodeId::label).distinct().count(), order::toString);
 
         return Stream.concat(Stream.of(flow.order().toString()), order.stream().map(id -> describe(flow, id)))
             .map(line -> IntStream.range(0, order.size())
                 .boxed()
-                .reduce(line, (l, i) -> l.replace(order.get(i).uid(), "" + i), (a, _) -> a)
+                .reduce(line, (l, i) -> l.replace(order.get(i).label(), "" + i), (a, _) -> a)
             )
             .toList()
         ;

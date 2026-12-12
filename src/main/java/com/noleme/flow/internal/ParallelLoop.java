@@ -51,14 +51,25 @@ public final class ParallelLoop
     private final Map<NodeId, Integer> windows;
     private final Map<NodeId, Set<NodeId>> followers;
     private final Supplier<Heap> heaps;
+    private final InstantSource clock;
 
     /**
      * @param heaps creates each run's heap
      */
     public ParallelLoop(CompiledFlow flow, Supplier<Heap> heaps)
     {
+        this(flow, heaps, InstantSource.system());
+    }
+
+    /**
+     * @param heaps creates each run's heap
+     * @param clock tells for how long a stream has been quiet
+     */
+    public ParallelLoop(CompiledFlow flow, Supplier<Heap> heaps, InstantSource clock)
+    {
         this.flow = Objects.requireNonNull(flow, "flow cannot be null");
         this.heaps = Objects.requireNonNull(heaps, "heaps cannot be null");
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.windows = flow.windows();
         this.followers = flow.followers();
         Unit.segments(flow.order()).forEach(segment -> this.members.put(segment.generator(), segment.steps()));
@@ -85,7 +96,7 @@ public final class ParallelLoop
     public void run(Input input, WriteableOutput output, Executor executor, OptionalInt maxConcurrency) throws RunException
     {
         try (var heap = this.heaps.get()) {
-            new Run(input, output, executor, heap, new Scheduler(this.flow, maxConcurrency, InstantSource.system()), maxConcurrency.orElse(Integer.MAX_VALUE)).run();
+            new Run(input, output, executor, heap, new Scheduler(this.flow, maxConcurrency, this.clock), maxConcurrency.orElse(Integer.MAX_VALUE)).run();
         }
         /* The store failed as it was created or closed: during the run, it is one of the run's failures */
         catch (StorageFailure e) {

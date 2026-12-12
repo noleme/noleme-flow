@@ -13,7 +13,7 @@ import java.util.Optional;
  */
 class KeptTest
 {
-    private static final NodeId GENERATOR = new NodeId("generator", Optional.empty());
+    private static final NodeId GENERATOR = new NodeId("generator", Optional.empty(), "generator");
 
     /* A value that never expires is replaced by the next one, and leaves nothing behind */
     @Test

@@ -36,6 +36,13 @@ public sealed interface Node extends Comparable<Node> permits AbstractNode, Flow
     Optional<SliceApplication> getOrigin();
 
     /**
+     * Returns the line of code that created the node, such as {@code Orders.java:42}, for error messages, logs and tools.
+     *
+     * @return the node's location, empty if the code was compiled without its line numbers
+     */
+    Optional<String> getLocation();
+
+    /**
      * Returns the list of downstream nodes, ie. nodes which require the current node's output in order to be executed.
      *
      * @return the list of downstream nodes, read-only

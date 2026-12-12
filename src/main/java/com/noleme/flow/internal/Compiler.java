@@ -217,7 +217,7 @@ public final class Compiler
 
     private static NodeId keyOf(NodeId join, String side)
     {
-        return new NodeId(join.uid() + "/" + side, join.name().map(name -> name + "/" + side));
+        return new NodeId(join.uid() + "/" + side, join.name().map(name -> name + "/" + side), join.label() + "/" + side);
     }
 
     /**
@@ -513,7 +513,7 @@ public final class Compiler
     {
         var related = new Relation(rootStream(source, relation, scopes, describe), rootStream(served, relation, scopes, describe), false);
         if (related.source().equals(related.served()))
-            throw new CompilationException(relation + ", which runs in the same stream: " + instead);
+            throw new CompilationException(relation + ", which runs in the same stream. Only different streams relate that way: for what comes of one item, " + instead);
         return related;
     }
 

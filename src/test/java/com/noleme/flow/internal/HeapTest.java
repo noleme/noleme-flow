@@ -8,8 +8,8 @@ import java.util.Optional;
 
 class HeapTest
 {
-    private static final NodeId STEP = new NodeId("step", Optional.of("step"));
-    private static final NodeId GENERATOR = new NodeId("generator", Optional.of("generator"));
+    private static final NodeId STEP = new NodeId("step", Optional.of("step"), "step");
+    private static final NodeId GENERATOR = new NodeId("generator", Optional.of("generator"), "generator");
 
     @Test
     void testValueGoesAwayAfterItsLastConsumer()
