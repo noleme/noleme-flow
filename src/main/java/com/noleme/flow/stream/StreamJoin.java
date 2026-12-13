@@ -10,12 +10,12 @@ import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
+import com.noleme.flow.internal.Marker;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.BiNode;
 import com.noleme.flow.node.Node;
 
 import java.util.Objects;
-import java.util.function.Function;
 
 /**
  * Joins the items of two streams that are in the same window, and starts a stream of its own: one item per match, in the
@@ -84,7 +84,7 @@ public final class StreamJoin<I1, I2, O> extends BiNode implements FlowOut<O>
     }
 
     @Override
-    public <NO> StreamGenerator<O, NO> stream(Function<O, Generator<NO>> generatorSupplier)
+    public <NO> StreamGenerator<O, NO> stream(Transformer<O, Generator<NO>> generatorSupplier)
     {
         var generator = new StreamGenerator<>(generatorSupplier);
         this.bind(generator);
@@ -102,7 +102,7 @@ public final class StreamJoin<I1, I2, O> extends BiNode implements FlowOut<O>
     @Override
     public Pipe<O, O> waitFor(Node... others)
     {
-        return waitingFor(this.pipe(value -> value), others);
+        return waitingFor(this.pipe(new Marker.Waiting<>()), others);
     }
 
     @Override

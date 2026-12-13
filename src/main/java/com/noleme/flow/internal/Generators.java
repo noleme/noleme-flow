@@ -204,24 +204,9 @@ final class Generators implements AutoCloseable
     {
         this.runEnded();
 
-        Queue<Throwable> failures = new ArrayDeque<>();
-        for (var closing = this.nextClosing(); closing.isPresent(); closing = this.nextClosing())
-        {
-            try {
-                closing.get().run();
-            }
-            catch (StepFailure | Error e) {
-                failures.add(e);
-            }
-        }
-        if (failures.isEmpty())
-            return;
-
-        var first = failures.poll();
-        failures.forEach(first::addSuppressed);
-        if (first instanceof Error error)
-            throw error;
-        throw (StepFailure) first;
+        var closings = List.copyOf(this.closings);
+        this.closings.clear();
+        Closing.runAll(closings);
     }
 
     /**
@@ -300,33 +285,6 @@ final class Generators implements AutoCloseable
     static Slot streamOf(Scope.Item item)
     {
         return new Slot(item.generator(), item.parent());
-    }
-
-    /**
-     * A generator to close.
-     */
-    record Closing(Slot stream, AutoCloseable generator)
-    {
-        /**
-         * Closes the generator on the calling thread. The thread's interrupt flag is set aside meanwhile: some clients
-         * refuse to close when it's set.
-         *
-         * @throws StepFailure if closing fails
-         */
-        void run() throws StepFailure
-        {
-            boolean interrupted = Thread.interrupted();
-            try {
-                this.generator.close();
-            }
-            catch (Exception e) {
-                throw new StepFailure(this.stream, e);
-            }
-            finally {
-                if (interrupted)
-                    Thread.currentThread().interrupt();
-            }
-        }
     }
 
     /**

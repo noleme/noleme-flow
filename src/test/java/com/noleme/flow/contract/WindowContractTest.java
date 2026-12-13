@@ -309,7 +309,8 @@ class WindowContractTest
 
         runtime.run(result);
 
-        Assertions.assertEquals(List.of("shipmentOptional[cancel]", "later shipmentOptional.empty"), seen);
+        /* Two items may go through a step in any order */
+        Assertions.assertEquals(List.of("later shipmentOptional.empty", "shipmentOptional[cancel]"), seen.stream().sorted().toList());
         Assertions.assertFalse(this.done.contains(at("cancel", 0)), this.done::toString);
     }
 
@@ -1161,7 +1162,7 @@ class WindowContractTest
 
     private FlowOut<Event> stream(Supplier<Generator<Event>> generator)
     {
-        return Flow.stream(generator);
+        return Flow.stream(generator::get);
     }
 
     /**

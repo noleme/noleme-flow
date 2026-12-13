@@ -11,6 +11,7 @@ import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
+import com.noleme.flow.internal.Marker;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.node.SimpleNode;
@@ -18,7 +19,6 @@ import com.noleme.flow.node.SimpleNode;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Objects;
-import java.util.function.Function;
 
 /**
  * Accumulates a stream window by window, and starts a stream of its own: one item per window that has items, in order.
@@ -61,7 +61,7 @@ public final class WindowAccumulator<I, O> extends SimpleNode<BiTransformer<Inst
     }
 
     @Override
-    public <NO> StreamGenerator<O, NO> stream(Function<O, Generator<NO>> generatorSupplier)
+    public <NO> StreamGenerator<O, NO> stream(Transformer<O, Generator<NO>> generatorSupplier)
     {
         var generator = new StreamGenerator<>(generatorSupplier);
         this.bind(generator);
@@ -79,7 +79,7 @@ public final class WindowAccumulator<I, O> extends SimpleNode<BiTransformer<Inst
     @Override
     public Pipe<O, O> waitFor(Node... others)
     {
-        return waitingFor(this.pipe(value -> value), others);
+        return waitingFor(this.pipe(new Marker.Waiting<>()), others);
     }
 
     @Override

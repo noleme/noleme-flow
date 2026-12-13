@@ -5,13 +5,13 @@ import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
+import com.noleme.flow.internal.Marker;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.node.SimpleNode;
 import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
 
-import java.util.function.Function;
 
 /**
  * Pipes are a point of passage in a DAG.
@@ -62,7 +62,7 @@ public final class Pipe<I, O> extends SimpleNode<Transformer<I, O>> implements F
     }
 
     @Override
-    public <N> StreamGenerator<O, N> stream(Function<O, Generator<N>> generatorSupplier)
+    public <N> StreamGenerator<O, N> stream(Transformer<O, Generator<N>> generatorSupplier)
     {
         var pipe = new StreamGenerator<>(generatorSupplier);
         this.bind(pipe);
@@ -80,7 +80,7 @@ public final class Pipe<I, O> extends SimpleNode<Transformer<I, O>> implements F
     @Override
     public Pipe<O, O> waitFor(Node... others)
     {
-        return waitingFor(this.pipe(value -> value), others);
+        return waitingFor(this.pipe(new Marker.Waiting<>()), others);
     }
 
     /**

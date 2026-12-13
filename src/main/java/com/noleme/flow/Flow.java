@@ -11,6 +11,7 @@ import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.impl.parallel.ParallelCompiler;
 import com.noleme.flow.impl.parallel.ParallelRuntime;
 import com.noleme.flow.impl.pipeline.PipelineCompiler;
+import com.noleme.flow.internal.Opening;
 import com.noleme.flow.interruption.InterruptionException;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.input.InputExtractor;
@@ -23,7 +24,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 /**
  * A helper class for initiating flows, it also provides a handful of shorthand methods for building and launching flow DAGs.
@@ -108,6 +108,19 @@ public final class Flow
     }
 
     /**
+     * As {@link #from(Extractor)}, for an extractor that opens a resource. The runtime closes it as the run ends: see
+     * {@link FlowOut#open}.
+     *
+     * @param extractor opens the resource, once per run
+     * @param <R> the type of the resource
+     * @return the resulting Source node
+     */
+    public static <R extends AutoCloseable> Source<R> open(Extractor<R> extractor)
+    {
+        return new Source<>(new Opening.From<>(extractor));
+    }
+
+    /**
      * Returns a {@link Source} node from a {@link Transformer} and a static input.
      * The transformer will be effectively used as an {@link Extractor}.
      * The source node can be used to initiate a flow.
@@ -169,9 +182,9 @@ public final class Flow
      * @param <O> the type of downstream stream flow
      * @return the resulting StreamGenerator node
      */
-    public static <O> StreamGenerator<Void, O> stream(Supplier<Generator<O>> generatorSupplier)
+    public static <O> StreamGenerator<Void, O> stream(Extractor<Generator<O>> generatorSupplier)
     {
-        return new StreamGenerator<>(i -> generatorSupplier.get());
+        return new StreamGenerator<>(i -> generatorSupplier.extract());
     }
 
     /**

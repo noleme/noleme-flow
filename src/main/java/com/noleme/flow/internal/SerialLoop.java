@@ -51,6 +51,8 @@ public final class SerialLoop
     /* For the first generator of each group of related streams, the group and all of its generators; null for the others */
     private final Unit.Group[] groups;
     private final int[][] generators;
+    /* The steps that open a resource */
+    private final boolean[] opens;
     /* For each step that ends a stream, that stream's generator, and -1 for the others */
     private final int[] stops;
     /* Which steps have their last value so far read */
@@ -130,6 +132,7 @@ public final class SerialLoop
         this.accumulators = new int[size];
         this.groups = new Unit.Group[size];
         this.generators = new int[size][];
+        this.opens = new boolean[size];
         this.stops = new int[size];
         this.latest = new boolean[size];
         this.windows = new int[size];
@@ -149,6 +152,7 @@ public final class SerialLoop
             NodeId id = this.ids[i];
             Step step = flow.steps().get(id);
             this.steps[i] = step;
+            this.opens[i] = Opening.isDoneBy(step);
             this.inputs[i] = step.inputs().toArray(NodeId[]::new);
             this.consumers[i] = flow.consumersOf(id);
             this.windows[i] = windows.getOrDefault(id, 0);
@@ -220,15 +224,16 @@ public final class SerialLoop
     }
 
     /**
-     * @throws StepFailure as soon as an actor fails, or a generator's closing or an item's callback; if closing a
-     *                     generator fails then, it is suppressed
+     * @throws StepFailure as soon as an actor fails, or an item's callback, or the closing of a generator or of what a
+     *                     step opened; if closing fails after another failure, it is suppressed
      * @throws StorageFailure as soon as the run's store or a codec fails; if a step failed first, and closing the store
      *                        fails then, it is suppressed
      */
     public void run(Input input, WriteableOutput output) throws StepFailure
     {
-        try (var heap = this.heaps.get(); var generators = new Generators(this.followers)) {
-            this.runUnits(0, this.steps.length, Scope.ROOT, new Run(input, output, heap, generators, this.steps.length, this.depth));
+        /* Closed in the reverse order: a generator may read what a step opened */
+        try (var heap = this.heaps.get(); var resources = new Resources(); var generators = new Generators(this.followers)) {
+            this.runUnits(0, this.steps.length, Scope.ROOT, new Run(input, output, heap, resources, generators, this.steps.length, this.depth));
 
             if (heap.holdsItemValues())
                 throw new IllegalStateException("Internal error: the run ended with values of stream items left");
@@ -606,6 +611,7 @@ public final class SerialLoop
                 i += this.segmentSizes[i];
         }
 
+        Closing.runAll(run.resources.closedWith(scope));
         run.generators.itemClosed(scope, accumulated);
         closeGenerators(run);
     }
@@ -620,6 +626,8 @@ public final class SerialLoop
             case Outcome.Completed(var slot, var value) -> {
                 if (this.steps[index] instanceof Step.Collect(_, var identifier, _))
                     run.output.set(identifier, value);
+                if (this.opens[index])
+                    run.resources.opened(slot, value);
                 this.keep(index, slot, value, run);
                 if (this.stops[index] >= 0)
                     this.stop(this.stops[index], run);
@@ -647,6 +655,8 @@ public final class SerialLoop
                 run.generators.letGo((Scope.Item) outdated.get().scope());
             closeGenerators(run);
         }
+        else if (this.opens[index])
+            run.heap.pushOpened(slot, value, consumers);
         else
             run.heap.push(slot, value, consumers);
         if (this.arrives[index])
@@ -729,6 +739,7 @@ public final class SerialLoop
         final Input input;
         final WriteableOutput output;
         final Heap heap;
+        final Resources resources;
         final Generators generators;
         /* By level, what interruptions blocked: in the root scope, then in the current item of each level, cleared after that item */
         final boolean[][] blocked;
@@ -751,11 +762,12 @@ public final class SerialLoop
         int resumed = -1;
         final Map<StreamGroup.Item, Paused> paused = new HashMap<>();
 
-        Run(Input input, WriteableOutput output, Heap heap, Generators generators, int steps, int depth)
+        Run(Input input, WriteableOutput output, Heap heap, Resources resources, Generators generators, int steps, int depth)
         {
             this.input = input;
             this.output = output;
             this.heap = heap;
+            this.resources = resources;
             this.generators = generators;
             this.blocked = new boolean[depth][steps];
             this.items = new long[steps];

@@ -8,6 +8,7 @@ import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.internal.Marker;
+import com.noleme.flow.internal.Opening;
 import com.noleme.flow.interruption.Interruption;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
@@ -21,7 +22,6 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -48,6 +48,26 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      * @return the resulting Pipe node
      */
     <NO> Pipe<O, NO> pipe(Transformer<O, NO> transformer);
+
+    /**
+     * Binds a transformer that opens a resource, such as a file, for the nodes that follow. The runtime closes it, however
+     * they end: at the end of the item, if this node runs in a stream, or else at the end of the run. What was opened last
+     * is closed first.
+     * <p>
+     * An item isn't over before what it opened is closed: what follows its accumulation, and its callback, come after. If
+     * closing fails, so does the run.
+     * <p>
+     * Nothing can read the resource after that: collecting it, accumulating it, or relating it to another stream is
+     * refused as the flow is compiled.
+     *
+     * @param transformer opens the resource, once per value of this node
+     * @param <R> the type of the resource
+     * @return the resulting Pipe node
+     */
+    default <R extends AutoCloseable> Pipe<O, R> open(Transformer<O, R> transformer)
+    {
+        return this.pipe(new Opening.Through<>(transformer));
+    }
 
     /**
      * Binds a loader, which runs once per value of this node.
@@ -204,11 +224,11 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      * Starts a stream from this node's value: the supplier creates one generator per value, and each item it generates
      * runs the steps bound downstream, one level deeper.
      *
-     * @param generatorSupplier a Generator creation function
+     * @param generatorSupplier creates the generator, and opens what it reads; it may throw
      * @param <NO> the type of the stream's items
      * @return the resulting StreamGenerator node
      */
-    <NO> StreamGenerator<O, NO> stream(Function<O, Generator<NO>> generatorSupplier);
+    <NO> StreamGenerator<O, NO> stream(Transformer<O, Generator<NO>> generatorSupplier);
 
     /**
      * Closes the innermost stream this node runs in: the accumulator receives the items that completed the branch

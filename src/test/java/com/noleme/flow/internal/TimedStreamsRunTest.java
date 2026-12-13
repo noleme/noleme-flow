@@ -596,7 +596,7 @@ class TimedStreamsRunTest
         ;
 
         if (isParallel)
-            new SchedulerReplayTest.Replay(SchedulerReplayTest.Case.checkedApart(OptionalInt.empty(), sink), new Random(0)::nextInt, () -> Integer.MAX_VALUE, "random", clock).run();
+            new SchedulerReplayTest.Replay(SchedulerReplayTest.Case.checkedApart(OptionalInt.empty(), sink), new Random(0)::nextInt, () -> Integer.MAX_VALUE, "random", clock, _ -> false).run();
         else
             new SerialLoop(Compiler.compile(List.of(sink)), Heap::new, Optional.empty(), clock).run(Input.empty(), new OutputMap());
 
@@ -618,7 +618,7 @@ class TimedStreamsRunTest
 
     private static Pipe<Event, Event> timed(Supplier<Generator<Event>> generator)
     {
-        return Flow.stream(generator).timed(Event::time, Watermarks.bounded(Duration.ZERO));
+        return Flow.stream(generator::get).timed(Event::time, Watermarks.bounded(Duration.ZERO));
     }
 
     private static void run(Node node, Random random, boolean isParallel) throws Exception
