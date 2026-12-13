@@ -87,6 +87,21 @@ public sealed interface Command
     }
 
     /**
+     * An item or a stream is over, and holds something to close. It only closes itself at the {@link Event.Closed} that
+     * answers.
+     *
+     * @param holder the item's slot, as {@link Slot#of} gives, or the slot of the stream's generator in the scope the
+     *               stream runs within
+     */
+    record Close(Slot holder) implements Command
+    {
+        public Close
+        {
+            Objects.requireNonNull(holder, "holder cannot be null");
+        }
+    }
+
+    /**
      * A stream won't generate again: its generator can go.
      */
     record StreamClosed(NodeId generator, Scope parent) implements Command

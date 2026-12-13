@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * The cases the scheduler design walks through, each fed with scripted events.
@@ -377,6 +378,27 @@ class SchedulerTest
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
 
+    /* What an item or a stream holds is closed before they are: the item keeps its place, and the accumulator waits */
+    @Test
+    void testWhatIsHeldClosesFirst() throws Exception
+    {
+        var script = new Script(OptionalInt.empty(), _ -> true, Flow.stream(() -> Next::<Integer>end).name("gen").setMaxParallelism(1).pipe(i -> i).name("pipe").accumulate().name("acc"));
+
+        script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM);
+        var item = script.activation("gen", 0);
+        Assertions.assertEquals(List.of(new Command.Close(item)), script.complete(script.poll(script.member("pipe", 0))));
+        Assertions.assertEquals(Set.of(), script.poll());
+        Assertions.assertEquals(Scheduler.Status.RUNNING, script.scheduler.status());
+
+        Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.scheduler.apply(new Event.Closed(item)));
+        Assertions.assertEquals(List.of(new Command.Close(script.root("gen"))), script.activated(script.poll(script.activation("gen", 1)), Event.Yield.END));
+        Assertions.assertEquals(Set.of(), script.poll());
+
+        Assertions.assertEquals(List.of(script.streamClosed("gen")), script.scheduler.apply(new Event.Closed(script.root("gen"))));
+        script.complete(script.poll(script.root("acc")));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+    }
+
     /* A step waits on an input nothing produces: the run reports a stall instead of waiting forever */
     @Test
     void testStallIsReported()
@@ -395,7 +417,7 @@ class SchedulerTest
             Map.of(),
             Map.of()
         );
-        var scheduler = new Scheduler(flow, OptionalInt.empty(), InstantSource.system());
+        var scheduler = new Scheduler(flow, OptionalInt.empty(), InstantSource.system(), _ -> false);
 
         scheduler.start();
 
@@ -600,8 +622,13 @@ class SchedulerTest
 
         Script(OptionalInt maxConcurrency, Node... nodes) throws Exception
         {
+            this(maxConcurrency, _ -> false, nodes);
+        }
+
+        Script(OptionalInt maxConcurrency, Predicate<Slot> holds, Node... nodes) throws Exception
+        {
             this.flow = Compiler.compile(List.of(nodes));
-            this.scheduler = new Scheduler(this.flow, maxConcurrency, InstantSource.system());
+            this.scheduler = new Scheduler(this.flow, maxConcurrency, InstantSource.system(), holds);
             this.scheduler.start();
         }
 

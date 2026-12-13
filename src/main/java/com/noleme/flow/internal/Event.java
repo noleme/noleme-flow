@@ -106,6 +106,17 @@ public sealed interface Event
     }
 
     /**
+     * What an item or a stream held is closed, as {@link Command.Close} asked.
+     */
+    record Closed(Slot slot) implements Event
+    {
+        public Closed
+        {
+            Objects.requireNonNull(slot, "slot cannot be null");
+        }
+    }
+
+    /**
      * What a generator activation yielded, without its value.
      */
     enum Yield

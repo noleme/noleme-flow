@@ -12,9 +12,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -148,6 +152,32 @@ class GeneratorContractTest
         Assertions.assertEquals(List.of("close rows", "close rows"), log.entries);
     }
 
+    /* What follows a stream may read what its generator wrote as it closed: it comes after, however long that takes */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAGeneratorClosesBeforeWhatFollowsItsStream(Runtimes runtime) throws Exception
+    {
+        var closed = new AtomicBoolean();
+        class Slow implements Generator<Integer>, AutoCloseable
+        {
+            @Override
+            public Next<Integer> next()
+            {
+                return Next.end();
+            }
+
+            @Override
+            public void close() throws InterruptedException
+            {
+                Thread.sleep(20);
+                closed.set(true);
+            }
+        }
+        var result = Flow.stream(Slow::new).accumulate(_ -> closed.get()).collect();
+
+        Assertions.assertTrue(runtime.run(result).get(result));
+    }
+
     /* The item that fails isn't done, nor is the one that was to be accumulated */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
@@ -164,6 +194,22 @@ class GeneratorContractTest
         var failure = Assertions.assertThrows(RunException.class, () -> runtime.run(rows.accumulate(List::copyOf).collect()));
         Assertions.assertSame(boom, failure.getCause());
         Assertions.assertEquals(List.of("close rows"), log.entries);
+    }
+
+    /* Opening what a generator reads can fail: a supplier may throw a checked exception, as any actor */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testASupplierThatThrowsFailsTheRun(Runtimes runtime)
+    {
+        var missing = Path.of("missing-file");
+        var alone = Flow.stream(() -> lines(missing)).accumulate();
+        var bound = Flow.from(() -> missing).stream(GeneratorContractTest::lines).accumulate();
+
+        for (var flow : List.of(alone, bound))
+        {
+            var thrown = Assertions.assertThrows(RunException.class, () -> runtime.run(flow));
+            Assertions.assertInstanceOf(NoSuchFileException.class, thrown.getCause());
+        }
     }
 
     /* Whether or not an earlier call told the runtime about the generator */
@@ -267,6 +313,12 @@ class GeneratorContractTest
         Assertions.assertSame(boom, failure.getCause());
         Assertions.assertEquals(List.of(closing), List.of(failure.getSuppressed()));
         Assertions.assertEquals(List.of("close rows"), log.entries);
+    }
+
+    private static Generator<String> lines(Path path) throws IOException
+    {
+        var lines = Files.readAllLines(path).iterator();
+        return () -> lines.hasNext() ? Next.item(lines.next()) : Next.end();
     }
 
     /**

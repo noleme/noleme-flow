@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.SequencedSet;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -27,7 +28,8 @@ import java.util.stream.Collectors;
  *     another stream is met by that stream's closing.</li>
  *     <li>A stream's activations run one at a time, in order. Each one that generates a value opens an item, whose slots
  *     are created at once. An item closes when all of its slots ended. A stream closes when its generator is done and
- *     none of its items is open: its accumulators run then, even when it generated nothing.</li>
+ *     none of its items is open: its accumulators run then, even when it generated nothing. An item or a stream that holds
+ *     something to close only closes after that.</li>
  *     <li>A stream may be stopped before its generator is done: by a step that ends it, or, if it only serves other
  *     streams, once none of those that are left can use it. Its generator isn't activated again. An activation in flight
  *     goes on, as does the item it may open.</li>
@@ -71,6 +73,7 @@ public final class Scheduler
     private final SequencedSet<StreamKey> touched = new LinkedHashSet<>();
     private final Set<OpenItem> resting = new LinkedHashSet<>();
     private Optional<Event.Aborted> failure = Optional.empty();
+    private final Predicate<Slot> holds;
     private boolean started;
     private long created;
     private long ended;
@@ -81,9 +84,11 @@ public final class Scheduler
     /**
      * @param maxConcurrency how many slots may be in flight at once; empty for no cap
      * @param clock tells for how long a stream has been quiet
+     * @param holds whether an item or a stream that is over holds something to close, both given as in {@link Command.Close}
      */
-    public Scheduler(CompiledFlow flow, OptionalInt maxConcurrency, InstantSource clock)
+    public Scheduler(CompiledFlow flow, OptionalInt maxConcurrency, InstantSource clock, Predicate<Slot> holds)
     {
+        this.holds = Objects.requireNonNull(holds, "holds cannot be null");
         this.flow = Objects.requireNonNull(flow, "flow cannot be null");
         this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         Objects.requireNonNull(maxConcurrency, "maxConcurrency cannot be null");
@@ -164,6 +169,7 @@ public final class Scheduler
                     this.told(slot, item.get(), Optional.of(time));
             }
             case Event.Activated(var slot, var next) -> this.activated(slot, next);
+            case Event.Closed(var holder) -> this.closed(holder);
         }
         return this.conclude();
     }
@@ -617,9 +623,41 @@ public final class Scheduler
     }
 
     /**
-     * Drops the item's state, the streams it started included: they closed already.
+     * Every slot of the item ended: it closes, once what it holds is closed.
      */
     private void closeItem(StreamKey key, StreamState stream, OpenItem open)
+    {
+        var holder = Slot.of(open.scope);
+        if (this.holds.test(holder))
+            this.close(holder);
+        else
+            this.itemClosed(key, stream, open);
+    }
+
+    /**
+     * It is in flight until what it holds is closed, as any slot that a worker runs.
+     */
+    private void close(Slot holder)
+    {
+        this.inFlight.add(holder);
+        this.commands.add(new Command.Close(holder));
+    }
+
+    private void closed(Slot holder)
+    {
+        var item = holder.item();
+        var key = item.isPresent() ? streamOf(item.get()) : new StreamKey(holder.step(), holder.scope());
+        var stream = this.streams.get(key);
+        if (item.isPresent())
+            this.itemClosed(key, stream, stream.openItems.get(item.get().index()));
+        else
+            this.streamClosed(key, stream);
+    }
+
+    /**
+     * Drops the item's state, the streams it started included: they closed already.
+     */
+    private void itemClosed(StreamKey key, StreamState stream, OpenItem open)
     {
         var item = open.scope;
         if (stream.openItems.remove(item.index()) == null)
@@ -699,7 +737,7 @@ public final class Scheduler
      */
     private boolean goOn(StreamKey key, StreamState stream)
     {
-        if (stream.closed)
+        if (stream.closed || stream.closing)
             return false;
 
         boolean moved = false;
@@ -822,6 +860,19 @@ public final class Scheduler
     {
         if (stream.closed)
             throw new IllegalStateException("stream " + key.generator() + " in " + key.parent() + " closes twice");
+
+        var holder = new Slot(key.generator(), key.parent());
+        if (this.holds.test(holder))
+        {
+            stream.closing = true;
+            this.close(holder);
+        }
+        else
+            this.streamClosed(key, stream);
+    }
+
+    private void streamClosed(StreamKey key, StreamState stream)
+    {
         stream.closed = true;
 
         this.commands.add(new Command.StreamClosed(key.generator(), key.parent()));
@@ -1051,6 +1102,8 @@ public final class Scheduler
         boolean exhausted;
         /* Some of its slots were abandoned: what accumulates it is too, unless that's in the root scope */
         boolean isAbandoned;
+        /* It is over, and what it holds is being closed */
+        boolean closing;
         boolean closed;
 
         StreamState(int maxParallelism)

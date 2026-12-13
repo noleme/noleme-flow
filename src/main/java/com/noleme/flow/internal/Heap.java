@@ -77,6 +77,15 @@ public final class Heap implements AutoCloseable
     }
 
     /**
+     * As {@link #push}, for what a step opened: it never goes to the store.
+     */
+    void pushOpened(Slot slot, Object resource, int consumers)
+    {
+        if (consumers > 0)
+            this.values.put(slot, new Entry.Live(resource, consumers, 0));
+    }
+
+    /**
      * Keeps a step's value for its consumers. A value nobody consumes isn't kept.
      *
      * @throws StorageFailure if the value goes to the store, and storing it fails

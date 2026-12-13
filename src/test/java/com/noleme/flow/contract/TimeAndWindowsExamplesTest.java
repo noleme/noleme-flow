@@ -197,7 +197,7 @@ class TimeAndWindowsExamplesTest
 
     private static Node salesPerHour(Supplier<Generator<Sale>> sales, Function<StreamGenerator<?, Sale>, FlowOut<Sale>> first, Loader<Total> insert)
     {
-        return first.apply(Flow.stream(sales))
+        return first.apply(Flow.stream(sales::get))
             .timed(Sale::at, A_MINUTE_LATE)
             .interruptIf(Sale::isTick)
             .accumulate(Window.tumbling(Duration.ofHours(1)), Total::of)

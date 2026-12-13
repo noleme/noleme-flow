@@ -54,7 +54,7 @@ class SliceCompilationTest
         );
         /* A stream opened and closed inside, a slice within the slice, two inputs and two outputs */
         Slice<Scaling, Totals> totals = Slice.of(in -> {
-            var counts = in.lines().stream(EACH).setMaxParallelism(3).pipe(words);
+            var counts = in.lines().stream(EACH::apply).setMaxParallelism(3).pipe(words);
             return new Totals(
                 counts.accumulate(SUM),
                 counts.join(in.factor(), SCALE).accumulate(SUM)
@@ -71,7 +71,7 @@ class SliceCompilationTest
     {
         var lines = Flow.from(LINES);
         var factor = Flow.from(FACTOR);
-        var counts = lines.stream(EACH).setMaxParallelism(3)
+        var counts = lines.stream(EACH::apply).setMaxParallelism(3)
             .pipe(STRIP)
             .pipe(WORDS)
         ;

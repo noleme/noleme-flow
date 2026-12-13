@@ -6,11 +6,11 @@ import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
+import com.noleme.flow.internal.Marker;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.node.SimpleNode;
 
-import java.util.function.Function;
 
 /**
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
@@ -49,7 +49,7 @@ public final class StreamAccumulator<I, O> extends SimpleNode<Accumulator<I, O>>
     }
 
     @Override
-    public <N> StreamGenerator<O, N> stream(Function<O, Generator<N>> generatorSupplier)
+    public <N> StreamGenerator<O, N> stream(Transformer<O, Generator<N>> generatorSupplier)
     {
         var pipe = new StreamGenerator<>(generatorSupplier);
         this.bind(pipe);
@@ -67,7 +67,7 @@ public final class StreamAccumulator<I, O> extends SimpleNode<Accumulator<I, O>>
     @Override
     public Pipe<O, O> waitFor(Node... others)
     {
-        return waitingFor(this.pipe(value -> value), others);
+        return waitingFor(this.pipe(new Marker.Waiting<>()), others);
     }
 
     /**

@@ -12,7 +12,6 @@ import com.noleme.flow.io.input.Key;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.Function;
 
 /**
  * One executable action of a compiled flow. Whether it runs once or once per stream item is a property of its scope, not of the step.
@@ -165,7 +164,7 @@ public sealed interface Step
      * @param input the step whose value the supplier receives, if any
      * @param maxParallelism how many of the stream's items may be in flight at once
      */
-    record Generate(NodeId id, Function<Object, Generator<?>> supplier, Optional<NodeId> input, int maxParallelism) implements Step {}
+    record Generate(NodeId id, Transformer<Object, Generator<?>> supplier, Optional<NodeId> input, int maxParallelism) implements Step {}
 
     /**
      * Receives every item of its stream that completed the branch leading to it.

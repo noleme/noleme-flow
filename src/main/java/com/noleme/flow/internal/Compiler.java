@@ -8,6 +8,7 @@ import com.noleme.flow.Window;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.compiler.CompilationException;
+import com.noleme.flow.interruption.Interruption;
 import com.noleme.flow.io.input.InputExtractor;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.BiNode;
@@ -48,6 +49,7 @@ public final class Compiler
      *
      * @throws CompilationException if the graph has a requirement cycle, or uses a node where its operation means
      *                              nothing: accumulating a node outside of any stream, collecting one inside a stream,
+     *                              keeping what a node opens for longer than its item or its run,
      *                              joining or waiting for a node that runs neither in the same item, nor in an item that
      *                              contains it, nor once per run, relating what aren't two streams started once per
      *                              run through {@code until(…)} or a window, or using a window on a
@@ -112,6 +114,8 @@ public final class Compiler
             if (steps.get(id) instanceof Step.Generate && scope.size() > 1)
                 enclosing.put(id, scope.get(scope.size() - 2));
         });
+
+        order.forEach(id -> requireClosable(steps.get(id), steps, describe));
 
         Map<NodeId, NodeId> times = times(steps, scopes, describe);
         Set<NodeId> timed = timed(steps, scopes);
@@ -515,6 +519,37 @@ public final class Compiler
         if (related.source().equals(related.served()))
             throw new CompilationException(relation + ", which runs in the same stream. Only different streams relate that way: for what comes of one item, " + instead);
         return related;
+    }
+
+    /**
+     * What a step opens is closed with its scope: nothing that outlives it can keep it.
+     */
+    private static void requireClosable(Step step, Map<NodeId, Step> steps, Function<NodeId, String> describe)
+    {
+        List<NodeId> kept = switch (step) {
+            case Step.Collect _, Step.Accumulate _, Step.AccumulateWindow _, Step.Match _ -> step.inputs();
+            case Step.CombineSoFar(_, _, _, var latest) -> List.of(latest);
+            case Step.CombineLatestWithin(_, _, _, var latest, _, _) -> List.of(latest.value());
+            case Step.ReadInput _, Step.Extract _, Step.Transform _, Step.ItemTime _, Step.ItemKey _, Step.Combine _, Step.Load _, Step.Generate _ -> List.of();
+        };
+        for (NodeId id : kept)
+        {
+            var origin = passedOnBy(id, steps);
+            if (Opening.isDoneBy(steps.get(origin)))
+                throw new CompilationException("Node " + describe.apply(step.id()) + " keeps what " + describe.apply(origin) + " opens, which is closed before it can be read: read it in a node of its own first");
+        }
+    }
+
+    /**
+     * @return the step that the value of a step comes from, which others may only have passed on
+     */
+    private static NodeId passedOnBy(NodeId id, Map<NodeId, Step> steps)
+    {
+        return switch (steps.get(id)) {
+            case Step.ItemTime(_, _, var input, _) -> passedOnBy(input, steps);
+            case Step.Transform(_, Object actor, var input) when actor instanceof Marker<?> || actor instanceof Interruption<?> -> passedOnBy(input, steps);
+            default -> id;
+        };
     }
 
     private static void requireTimes(List<NodeId> related, String relation, Set<NodeId> timed, Function<NodeId, String> describe)

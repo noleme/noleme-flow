@@ -9,6 +9,7 @@ import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
+import com.noleme.flow.internal.Marker;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.node.SimpleNode;
@@ -17,7 +18,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -28,7 +28,7 @@ import java.util.function.Predicate;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/12/03
  */
-public final class StreamGenerator<I, O> extends SimpleNode<Function<I, Generator<O>>> implements FlowIn<I>, FlowOut<O>
+public final class StreamGenerator<I, O> extends SimpleNode<Transformer<I, Generator<O>>> implements FlowIn<I>, FlowOut<O>
 {
     private int maxParallelism = 1;
     private final List<Node> signals = new ArrayList<>();
@@ -36,7 +36,7 @@ public final class StreamGenerator<I, O> extends SimpleNode<Function<I, Generato
     /**
      * @param generatorSupplier
      */
-    public StreamGenerator(Function<I, Generator<O>> generatorSupplier)
+    public StreamGenerator(Transformer<I, Generator<O>> generatorSupplier)
     {
         super(generatorSupplier);
     }
@@ -46,9 +46,9 @@ public final class StreamGenerator<I, O> extends SimpleNode<Function<I, Generato
      * @param input
      * @return
      */
-    public Generator<O> produceGenerator(I input)
+    public Generator<O> produceGenerator(I input) throws Exception
     {
-        return this.getActor().apply(input);
+        return this.getActor().transform(input);
     }
 
     @Override
@@ -68,7 +68,7 @@ public final class StreamGenerator<I, O> extends SimpleNode<Function<I, Generato
     }
 
     @Override
-    public <N> StreamGenerator<O, N> stream(Function<O, Generator<N>> generatorSupplier)
+    public <N> StreamGenerator<O, N> stream(Transformer<O, Generator<N>> generatorSupplier)
     {
         var generator = new StreamGenerator<>(generatorSupplier);
         this.bind(generator);
@@ -86,7 +86,7 @@ public final class StreamGenerator<I, O> extends SimpleNode<Function<I, Generato
     @Override
     public Pipe<O, O> waitFor(Node... others)
     {
-        return waitingFor(this.pipe(value -> value), others);
+        return waitingFor(this.pipe(new Marker.Waiting<>()), others);
     }
 
     @Override

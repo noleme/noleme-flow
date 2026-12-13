@@ -31,6 +31,11 @@ public sealed interface Marker<O> extends Transformer<O, O>
     }
 
     /**
+     * Waits for other nodes, which its node requires.
+     */
+    record Waiting<O>() implements Marker<O> {}
+
+    /**
      * Waits for a node of another stream, up to its own item's time plus {@code distance}.
      */
     record Held<O>(Duration distance) implements Marker<O> {}

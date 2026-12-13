@@ -71,7 +71,7 @@ public final class StepExecution
     private static Outcome generate(Step.Generate step, Slot slot, List<Object> inputs, Optional<Generator<?>> existing) throws Exception
     {
         /* A generator without an upstream gets a null input, as its supplier ignores it */
-        Generator<?> generator = existing.isPresent() ? existing.get() : step.supplier().apply(inputs.isEmpty() ? null : inputs.getFirst());
+        Generator<?> generator = existing.isPresent() ? existing.get() : step.supplier().transform(inputs.isEmpty() ? null : inputs.getFirst());
 
         try {
             var next = generator.next();
@@ -86,7 +86,7 @@ public final class StepExecution
         catch (Exception | Error e) {
             /* A failure doesn't carry the generator: nobody else knows about one created here */
             if (existing.isEmpty() && generator instanceof AutoCloseable closeable)
-                closeAfter(e, new Generators.Closing(slot, closeable));
+                closeAfter(e, new Closing(slot, closeable));
             throw e;
         }
     }
@@ -108,7 +108,7 @@ public final class StepExecution
         return (Instant) time;
     }
 
-    private static void closeAfter(Throwable failure, Generators.Closing closing)
+    private static void closeAfter(Throwable failure, Closing closing)
     {
         try {
             closing.run();

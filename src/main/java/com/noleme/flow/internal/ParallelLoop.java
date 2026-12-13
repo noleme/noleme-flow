@@ -7,6 +7,7 @@ import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.WriteableOutput;
 
 import java.time.InstantSource;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -18,17 +19,20 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Runs a compiled flow on worker threads, as a {@link Scheduler} decides. The calling thread is the loop: it owns the
- * scheduler, the heap, the generators and the output. It reads each dispatched slot's inputs from the heap, hands the slot to the
- * executor, then takes the workers' reports one at a time: it records their values, then applies their events. Workers
- * only execute steps, and touch no run state.
+ * scheduler, the heap, the generators, what steps opened and the output. It reads each dispatched slot's inputs from the
+ * heap, hands the slot to the executor, then takes the workers' reports one at a time: it records their values, then
+ * applies their events. Workers only execute steps and close things, and touch no run state.
  * <p>
  * Each run has its own scheduler, heap and reports, so one loop can run a flow several times at once, from several
  * threads.
@@ -36,8 +40,10 @@ import java.util.function.Supplier;
  * On a failure, or when the calling thread is interrupted, the loop dispatches nothing more, interrupts the workers
  * still running, and takes every report left before it throws: a run returns once none of its actors runs.
  * <p>
- * Closing a generator may block, so it runs on the executor too, and counts against the cap. The scheduler doesn't know
- * about it, as no step waits for it, and it is never interrupted. Every generator is closed before a run returns.
+ * Closing a generator, or what a step opened, may block, so it runs on the executor too, counts against the cap, and is
+ * never interrupted. The scheduler commands it, and the item or the stream is only over once it's done. A generator whose
+ * items have callbacks left to run is the exception: it closes after them, and no step waits for that. Everything is closed
+ * before a run returns.
  */
 public final class ParallelLoop
 {
@@ -50,6 +56,8 @@ public final class ParallelLoop
     /* For each step whose value windows read, how many do */
     private final Map<NodeId, Integer> windows;
     private final Map<NodeId, Set<NodeId>> followers;
+    /* The steps that open a resource */
+    private final Set<NodeId> opens;
     private final Supplier<Heap> heaps;
     private final InstantSource clock;
 
@@ -72,6 +80,7 @@ public final class ParallelLoop
         this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.windows = flow.windows();
         this.followers = flow.followers();
+        this.opens = flow.steps().values().stream().filter(Opening::isDoneBy).map(Step::id).collect(Collectors.toUnmodifiableSet());
         Unit.segments(flow.order()).forEach(segment -> this.members.put(segment.generator(), segment.steps()));
         for (Step step : flow.steps().values())
         {
@@ -96,7 +105,7 @@ public final class ParallelLoop
     public void run(Input input, WriteableOutput output, Executor executor, OptionalInt maxConcurrency) throws RunException
     {
         try (var heap = this.heaps.get()) {
-            new Run(input, output, executor, heap, new Scheduler(this.flow, maxConcurrency, this.clock), maxConcurrency.orElse(Integer.MAX_VALUE)).run();
+            new Run(input, output, executor, heap, maxConcurrency).run();
         }
         /* The store failed as it was created or closed: during the run, it is one of the run's failures */
         catch (StorageFailure e) {
@@ -114,34 +123,39 @@ public final class ParallelLoop
         private final Executor executor;
         private final Scheduler scheduler;
         private final Heap heap;
+        private final Resources resources = new Resources();
         private final Generators generators;
         private final int maxConcurrency;
         /* Each dispatch gets exactly one report: from its worker, or from the loop if it couldn't be submitted */
         private final BlockingQueue<Report> reports = new LinkedBlockingQueue<>();
         /* Dispatched slots whose report hasn't been taken */
         private final Map<Slot, Worker> inFlight = new HashMap<>();
-        /* How many generators are being closed */
+        /* What to close, and how much of it is being closed */
+        private final Queue<Held> toClose = new ArrayDeque<>();
         private int closing;
+        /* The items and streams that close once what they hold is closed, and those that don't have to wait for it */
+        private final Set<Slot> awaited = new HashSet<>();
+        private final Queue<Slot> released = new ArrayDeque<>();
         /* Whether the calling thread was interrupted: its flag is set again on the way out */
         private boolean interrupted;
         /* In the order they were taken */
         private final List<Failure> failures = new ArrayList<>();
 
-        Run(Input input, WriteableOutput output, Executor executor, Heap heap, Scheduler scheduler, int maxConcurrency)
+        Run(Input input, WriteableOutput output, Executor executor, Heap heap, OptionalInt maxConcurrency)
         {
             this.input = input;
             this.output = output;
             this.executor = executor;
             this.heap = heap;
-            this.scheduler = scheduler;
+            this.scheduler = new Scheduler(ParallelLoop.this.flow, maxConcurrency, ParallelLoop.this.clock, this::holds);
             this.generators = new Generators(ParallelLoop.this.followers);
-            this.maxConcurrency = maxConcurrency;
+            this.maxConcurrency = maxConcurrency.orElse(Integer.MAX_VALUE);
         }
 
         void run() throws RunException
         {
             try {
-                this.handle(this.scheduler.start());
+                this.follow(this.scheduler.start());
                 this.dispatch();
                 while (this.failures.isEmpty() && (!this.inFlight.isEmpty() || this.closing > 0))
                 {
@@ -164,14 +178,14 @@ public final class ParallelLoop
             }
 
             this.stop();
-            this.closeGenerators();
+            this.closeAll();
             if (this.interrupted)
                 Thread.currentThread().interrupt();
             this.conclude();
         }
 
         /**
-         * Hands the generators to close, then every slot the scheduler allows, to the executor, each slot with its inputs
+         * Hands what there is to close, then every slot the scheduler allows, to the executor, each slot with its inputs
          * read from the heap.
          */
         private void dispatch()
@@ -201,18 +215,17 @@ public final class ParallelLoop
 
         private void dispatchClosings()
         {
-            while (this.room() > 0)
+            for (var next = this.generators.nextClosing(); next.isPresent(); next = this.generators.nextClosing())
+                this.toClose.add(new Held(next.get().slot(), List.of(next.get())));
+            while (this.room() > 0 && !this.toClose.isEmpty())
             {
-                var next = this.generators.nextClosing();
-                if (next.isEmpty())
-                    return;
-
+                var held = this.toClose.poll();
                 this.closing++;
-                Runnable task = () -> this.reports.add(new Report.Closed(next.get().stream(), attempt(next.get())));
+                Runnable task = () -> this.reports.add(close(held));
                 try {
                     this.executor.execute(task);
                 }
-                /* Rejected: no worker will close it, and what the generator holds still has to be released */
+                /* Rejected: no worker will close it, and it still has to be */
                 catch (RuntimeException | Error _) {
                     task.run();
                 }
@@ -290,16 +303,19 @@ public final class ParallelLoop
             switch (report) {
                 case Report.Ran(var outcome) -> {
                     this.record(outcome);
-                    this.handle(this.scheduler.apply(Event.of(outcome, ParallelLoop.this.flow.steps().get(outcome.slot().step()))));
+                    this.follow(this.scheduler.apply(Event.of(outcome, ParallelLoop.this.flow.steps().get(outcome.slot().step()))));
                 }
-                case Report.Threw(var slot, var cause) -> this.handle(this.scheduler.apply(new Event.Aborted(slot, cause)));
+                case Report.Threw(var slot, var cause) -> this.follow(this.scheduler.apply(new Event.Aborted(slot, cause)));
                 case Report.Skipped(var slot) -> throw new IllegalStateException("the worker of " + slot + " skipped its step, but the run didn't stop");
-                case Report.Closed _ -> {}
+                case Report.Closed(var holder, _) -> {
+                    if (this.awaited.remove(holder))
+                        this.follow(this.scheduler.apply(new Event.Closed(holder)));
+                }
             }
         }
 
         /**
-         * What any report changes, even once the run stopped: what runs, the run's failures, and the generators to close.
+         * What any report changes, even once the run stopped: what runs, the run's failures, and what there is to close.
          */
         private void receive(Report report)
         {
@@ -307,9 +323,11 @@ public final class ParallelLoop
                 this.closing--;
             else
                 this.inFlight.remove(report.slot());
-            report.failure().ifPresent(cause -> this.failures.add(new Failure(StepFailure.message(report.slot(), cause), cause)));
+            this.failures.addAll(report.failures());
             if (report instanceof Report.Ran(Outcome.Generated(var slot, var generator, _)))
                 this.generators.created(Generators.streamOf((Scope.Item) slot.scope()), generator);
+            if (report instanceof Report.Ran(Outcome.Completed(var slot, var value)) && ParallelLoop.this.opens.contains(slot.step()))
+                this.resources.opened(slot, value);
         }
 
         private void record(Outcome outcome) throws StepFailure
@@ -343,8 +361,20 @@ public final class ParallelLoop
                 if (outdated.isPresent())
                     this.generators.letGo((Scope.Item) outdated.get().scope());
             }
+            else if (ParallelLoop.this.opens.contains(slot.step()))
+                this.heap.pushOpened(slot, value, consumers);
             else
                 this.heap.push(slot, value, consumers);
+        }
+
+        /**
+         * Does what the scheduler commands, then what follows from the items and streams that had nothing to wait for.
+         */
+        private void follow(List<Command> commands) throws StepFailure
+        {
+            this.handle(commands);
+            while (!this.released.isEmpty())
+                this.handle(this.scheduler.apply(new Event.Closed(this.released.poll())));
         }
 
         private void handle(List<Command> commands) throws StepFailure
@@ -359,6 +389,7 @@ public final class ParallelLoop
                             accumulated |= this.retain(new Slot(step, item));
                         this.generators.itemClosed(item, accumulated);
                     }
+                    case Command.Close(var holder) -> this.closeHeldBy(holder);
                     case Command.StreamClosed(var generator, var parent) -> this.generators.streamClosed(new Slot(generator, parent));
                     case Command.ItemDerived(var item, var sources) -> {
                         sources.forEach(this.heap::share);
@@ -380,6 +411,30 @@ public final class ParallelLoop
                     case Command.Dispatch dispatch -> throw new IllegalStateException("dispatches are polled, not commanded: " + dispatch);
                 }
             }
+        }
+
+        /**
+         * @param holder as {@link Command.Close} gives it
+         */
+        private boolean holds(Slot holder)
+        {
+            var item = holder.item();
+            return item.isPresent() ? this.resources.isOpenIn(item.get()) : this.generators.get(holder).filter(AutoCloseable.class::isInstance).isPresent();
+        }
+
+        private void closeHeldBy(Slot holder)
+        {
+            var item = holder.item();
+            if (item.isPresent())
+                this.toClose.add(new Held(holder, this.resources.closedWith(item.get())));
+            else
+                this.generators.streamClosed(holder);
+
+            /* A generator closes after the callbacks of its items: its stream doesn't wait for those left to run */
+            if (item.isEmpty() && this.generators.get(holder).isPresent())
+                this.released.add(holder);
+            else
+                this.awaited.add(holder);
         }
 
         private boolean retain(Slot slot)
@@ -416,11 +471,21 @@ public final class ParallelLoop
         }
 
         /**
-         * Closes every generator left, however the run ended, and waits for it.
+         * Closes every generator left, then what steps opened, however the run ended, and waits for it.
          */
-        private void closeGenerators()
+        private void closeAll()
         {
             this.generators.runEnded();
+            this.awaitClosings();
+
+            var left = this.resources.closedWithRun();
+            if (!left.isEmpty())
+                this.toClose.add(new Held(left.getFirst().slot(), left));
+            this.awaitClosings();
+        }
+
+        private void awaitClosings()
+        {
             this.dispatchClosings();
             while (this.closing > 0)
             {
@@ -543,20 +608,21 @@ public final class ParallelLoop
         }
     }
 
-    /**
-     * @return what closing the generator threw, if anything
-     */
-    private static Optional<Throwable> attempt(Generators.Closing closing)
+    private static Report.Closed close(Held held)
     {
         try {
-            closing.run();
-            return Optional.empty();
+            Closing.runAll(held.closings());
+            return new Report.Closed(held.holder(), List.of());
         }
-        catch (StepFailure e) {
-            return Optional.of(e.getCause());
-        }
-        catch (Throwable e) {
-            return Optional.of(e);
+        catch (StepFailure | Error e) {
+            var failures = Stream.concat(Stream.of(e), Arrays.stream(e.getSuppressed()))
+                .map(failure -> failure instanceof StepFailure
+                    ? new Failure(failure.getMessage(), failure.getCause())
+                    : new Failure(StepFailure.message(held.holder(), failure), failure)
+                )
+                .toList()
+            ;
+            return new Report.Closed(held.holder(), failures);
         }
     }
 
@@ -567,16 +633,13 @@ public final class ParallelLoop
     {
         Slot slot();
 
-        /**
-         * @return the failure the report carries, if any
-         */
-        default Optional<Throwable> failure()
+        default List<Failure> failures()
         {
             return switch (this) {
-                case Ran(Outcome.Failed(_, var error)) -> Optional.of(error);
-                case Ran _, Skipped _ -> Optional.empty();
-                case Threw(_, var cause) -> Optional.of(cause);
-                case Closed(_, var error) -> error;
+                case Ran(Outcome.Failed(var slot, var error)) -> List.of(new Failure(StepFailure.message(slot, error), error));
+                case Ran _, Skipped _ -> List.of();
+                case Threw(var slot, var cause) -> List.of(new Failure(StepFailure.message(slot, cause), cause));
+                case Closed(_, var failures) -> failures;
             };
         }
 
@@ -596,9 +659,12 @@ public final class ParallelLoop
         /* The run stopped before the worker began */
         record Skipped(Slot slot) implements Report {}
 
-        /* The generator of the stream was closed, and what that threw, if anything */
-        record Closed(Slot slot, Optional<Throwable> error) implements Report {}
+        /* What an item, a stream or the run held was closed, and what that threw */
+        record Closed(Slot slot, List<Failure> failures) implements Report {}
     }
+
+    /* What to close, one after the other, and the slot that stands for the item or the stream that holds it */
+    private record Held(Slot holder, List<Closing> closings) {}
 
     /* A failure of the run, and how the run reports it */
     private record Failure(String message, Throwable cause) {}
