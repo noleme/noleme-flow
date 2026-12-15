@@ -10,7 +10,7 @@ There are three things to know about, each covered in the following sections:
 ## Actors
 
 Actors are the functions you provide, they mirror the steps of an ETL process.
-Each of them is an interface with a single method (`Generator` being the exception, with two), so lambdas and method references are perfectly valid actors.
+Each of them is an interface with a single method, so lambdas and method references are perfectly valid actors.
 
 | actor                      | role                                                 | signature                                   |
 |----------------------------|------------------------------------------------------|---------------------------------------------|
@@ -18,7 +18,7 @@ Each of them is an interface with a single method (`Generator` being the excepti
 | `Transformer<I, O>`        | alters data, or infers new data from it              | `O transform(I input)`                      |
 | `BiTransformer<I1, I2, O>` | merges data coming from two flows                    | `O transform(I1 input1, I2 input2)`         |
 | `Loader<T>`                | dumps data out of the flow                           | `void load(T input)`                        |
-| `Generator<O>`             | gradually introduces data, one item at a time        | `boolean hasNext()` and `O generate()`      |
+| `Generator<O>`             | gradually introduces data, one item at a time        | `Next<O> next()`                            |
 | `Accumulator<I, O>`        | gathers all items from a stream into a single output | `O accumulate(Collection<I> input)`         |
 
 The last two are related to stream flows, they are covered in the [streams section](/doc/05-streams-parallelism.md).
@@ -81,15 +81,13 @@ classDef pipe stroke:#0f0;
 classDef sink stroke:#f00;
 ```
 
-Nodes come in two families, depending on whether they handle a single value or a stream of values:
-* standard nodes: `Source`, `Pipe`, `Join`, `Sink`
-* stream nodes: `StreamGenerator`, `StreamPipe`, `StreamJoin`, `StreamSink`, with `StreamAccumulator` standing in between, as it takes a stream and outputs a single value
-
-You will rarely need to name these types, `var` does a good job of keeping them out of the way.
+You will rarely need to name the types of nodes, `var` does a good job of keeping them out of the way.
 What is worth knowing is the contracts they share:
-* `CurrentOut` is any node which output can be used by another node
-* `FlowOut` is a `CurrentOut` with a single value, this is where you will find `stream` and `collect`
-* `StreamOut` is a `CurrentOut` with a stream of values, this is where you will find `accumulate`
+* `FlowOut` is any node which output can be used by another node, this is where you will find `pipe`, `join`, `sink` and all the others
+* `FlowIn` is any node which takes an input from another node
+
+A node doesn't know whether it handles a single value or the items of a stream, and its type doesn't tell either: this depends on what it is bound to.
+Some methods only make sense for one of the two, e.g. `collect` needs a single value and `accumulate` needs a stream: this is checked when the flow is compiled.
 
 The available methods are covered in the [DAG building section](/doc/02-dag-building.md).
 
@@ -102,11 +100,11 @@ They are covered in the [slices section](/doc/06-flow-slices.md).
 
 ## Compilation and Runtime
 
-A graph doesn't do anything on its own, it has to be compiled into a `FlowRuntime` by a `FlowCompiler`.
+A graph doesn't do anything on its own, it has to be compiled into a `FlowRuntime`.
 
 At the time of this writing, there are two available implementations:
-* the `PipelineCompiler` produces a serial `PipelineRuntime`, it runs one node after another on the calling thread
-* the `ParallelCompiler` produces a `ParallelRuntime`, it runs any node that can satisfy its input on a thread pool
+* `Flow.createPipeline` produces a serial `PipelineRuntime`, it runs one node after another on the calling thread
+* `Flow.createParallel` produces a `ParallelRuntime`, it runs any node that can satisfy its input, on virtual threads by default
 
 The graph has no knowledge of the runtime, so the same flow can be run by either of them:
 
@@ -117,8 +115,8 @@ var flow = Flow
     .sink(System.out::println)
 ;
 
-Flow.runAsPipeline(flow);
-Flow.runAsParallel(flow);
+Flow.createPipeline(flow).run();
+Flow.createParallel(Concurrency.of(4), flow).run();
 ```
 
 There is more to be said about running flows, which we'll cover in the [runtime management section](/doc/04-runtime-management.md).

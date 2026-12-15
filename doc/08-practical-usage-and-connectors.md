@@ -20,6 +20,9 @@ The `noleme-flow-connectors` repository is made up of several libraries, which c
 | `noleme-flow-connect-bitey-dataframe`| manipulating Bitey dataframes                                                                       |
 | `noleme-flow-connect-etl`            | a base class for packaging a flow along with its compiler                                           |
 
+> 🚨 At the time of this writing, the published connectors (`0.8.3`) rely on `noleme-flow` `0.18.x`, and don't work with `0.19`.
+> The examples below show what flows look like with the current API, they will require the next version of the connectors.
+
 They stand at various maturity levels and some are still experimental, the repository's [README](https://github.com/noleme/noleme-flow-connectors#ii-notes-on-structure-and-design) has more details on that.
 
 ## Example: from an HTTP API to a CSV File
@@ -35,12 +38,12 @@ First, we'll need the `http` and `tablesaw` libraries:
 <dependency>
     <groupId>com.noleme</groupId>
     <artifactId>noleme-flow-connect-http</artifactId>
-    <version>0.8.3</version>
+    <version>${noleme-flow-connectors.version}</version>
 </dependency>
 <dependency>
     <groupId>com.noleme</groupId>
     <artifactId>noleme-flow-connect-tablesaw</artifactId>
-    <version>0.8.3</version>
+    <version>${noleme-flow-connectors.version}</version>
 </dependency>
 ```
 
@@ -63,7 +66,7 @@ Now, we can run it with an actual request:
 ```java
 var input = Input.of(request, HttpRequest.newBuilder(URI.create("https://my-api.com/report.json")).build());
 
-Flow.runAsPipeline(input, flow);
+Flow.createPipeline(flow).run(input);
 ```
 
 ### Making It Reusable
@@ -71,18 +74,11 @@ Flow.runAsPipeline(input, flow);
 If several reports share the same processing, we can extract it as a [slice](/doc/06-flow-slices.md):
 
 ```java
-public class RevenueByCategory extends PipeSlice<InputStream, Table>
-{
-    @Override
-    public CurrentOut<Table> out(CurrentOut<InputStream> upstream)
-    {
-        return upstream
-            .pipe(new TablesawJSONParser())
-            .pipe(table -> table.summarize("revenue", sum).by("category"))
-            .pipe(table -> table.sortDescendingOn("Sum [revenue]"))
-        ;
-    }
-}
+static final Slice<FlowOut<InputStream>, FlowOut<Table>> REVENUE_BY_CATEGORY = Slice.of(upstream -> upstream
+    .pipe(new TablesawJSONParser())
+    .pipe(table -> table.summarize("revenue", sum).by("category"))
+    .pipe(table -> table.sortDescendingOn("Sum [revenue]"))
+);
 ```
 
 From there, it can be used with any source of `InputStream`, like a local file:
@@ -90,7 +86,7 @@ From there, it can be used with any source of `InputStream`, like a local file:
 ```java
 var flow = Flow
     .from(new FileStreamer(), "data/report.json")
-    .pipe(new RevenueByCategory())
+    .pipe(REVENUE_BY_CATEGORY)
     .sink(new TablesawCSVWrite("revenue-by-category.csv"))
 ;
 ```
@@ -110,12 +106,12 @@ var recipient = Flow
         new BasicHttpStreamer(),
         e -> logger.warn("Could not fetch report: {}", e.getMessage())
     ))
-    .pipe(new RevenueByCategory()).asStream()
+    .pipe(REVENUE_BY_CATEGORY)
     .accumulate(tables -> tables.stream().reduce(Table::append).orElseThrow())
     .collect()
 ;
 
-Table table = Flow.runAsParallel(recipient).get(recipient);
+Table table = Flow.createParallel(Concurrency.of(4), recipient).run().get(recipient);
 ```
 
 Up to 4 reports will be fetched and processed at the same time, and the ones that couldn't be fetched are left out of the result.

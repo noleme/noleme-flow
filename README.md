@@ -13,15 +13,17 @@ _Note (2025-12): Looking back on this project, I remain convinced that there are
 
 ## I. Installation
 
-The library requires Java 11+, in order to use it, add the following in your `pom.xml`:
+The library requires Java 25+, in order to use it, add the following in your `pom.xml`:
 
 ```xml
 <dependency>
     <groupId>com.noleme</groupId>
     <artifactId>noleme-flow</artifactId>
-    <version>0.18.3</version>
+    <version>0.19.0</version>
 </dependency>
 ```
+
+If you need to stay on an older JDK, the `0.18.x` versions work with Java 11 and above.
 
 ## II. Notes on Structure and Design
 
@@ -38,16 +40,15 @@ Additionally, there are two actions related to stream flows:
 * `Generator` for gradually introducing data into the flow, they can be iterating through a `Collection`, reading off an `InputStream` or generating data on-the-fly
 * `Accumulator` for doing the reverse operation, they accumulate all outputs from a stream flow and continue with a standard (ie. non-stream) flow
 
-Once a DAG has been defined, a `FlowCompiler` will be responsible for transforming the DAG representation into a runnable instance, a `FlowRuntime`. 
+Once a DAG has been defined, it can be compiled into a runnable instance, a `FlowRuntime`.
 
 At the time of this writing, there are two available implementations:
 
-* the serial `PipelineRuntime` which will run one node after another, making sure each one can satisfy its input
-* the parallel `ParallelRuntime` which will attempt to run any node that can satisfy its input in a parallel fashion
+* the serial `PipelineRuntime` which will run one node after another, making sure each one can satisfy its input ; it is created with `Flow.createPipeline`
+* the parallel `ParallelRuntime` which will attempt to run any node that can satisfy its input in a parallel fashion, on virtual threads by default ; it is created with `Flow.createParallel`
 
 Once a `FlowRuntime` has been produced, we can simply `run` it, as many times as needed.
 
-The `Flow` class provides shorthand methods for doing all of this in one go, which is what we'll be using in the examples below.
 More details on these concepts can be found in the [documentation](#iv-documentation).
 
 ## III. Usage
@@ -95,7 +96,7 @@ var flow = Flow
 ;
 
 /* We run it as a Pipeline */
-Flow.runAsPipeline(flow);
+Flow.createPipeline(flow).run();
 ```
 
 Which, upon running should print `4`.
@@ -120,7 +121,7 @@ var recipient = branchA
     .collect()
 ;
 
-var output = Flow.runAsPipeline(flow);
+var output = Flow.createPipeline(flow).run();
 
 System.out.println(output.get(recipient));
 ```
@@ -150,7 +151,7 @@ var flow = Flow
     .sink(System.out::println)
 ;
 
-Flow.runAsPipeline(flow);
+Flow.createPipeline(flow).run();
 ```
 
 Upon running this should print `856`.
@@ -166,6 +167,7 @@ A more thorough look at the library's features can be found in the following doc
   * [Introducing Data](doc/02-dag-building.md#introducing-data)
   * [Transforming and Dumping Data](doc/02-dag-building.md#transforming-and-dumping-data)
   * [Branching and Joining](doc/02-dag-building.md#branching-and-joining)
+  * [Opening Resources](doc/02-dag-building.md#opening-resources)
 * [Control-flow & Interruption](doc/03-control-flow-interruption.md)
   * [Interruption](doc/03-control-flow-interruption.md#interruption)
   * [Error Handling](doc/03-control-flow-interruption.md#error-handling)
@@ -173,12 +175,15 @@ A more thorough look at the library's features can be found in the following doc
   * [Running a Flow](doc/04-runtime-management.md#running-a-flow)
   * [Input](doc/04-runtime-management.md#input)
   * [Output](doc/04-runtime-management.md#output)
+  * [Storing Values Outside of Memory](doc/04-runtime-management.md#storing-values-outside-of-memory-experimental)
 * [Streams & Parallelism](doc/05-streams-parallelism.md)
   * [Streams](doc/05-streams-parallelism.md#streams)
+  * [Endless Streams](doc/05-streams-parallelism.md#endless-streams-experimental)
   * [Parallel Runtime](doc/05-streams-parallelism.md#parallel-runtime)
 * [Flow Slices](doc/06-flow-slices.md)
 * [Advanced Features](doc/07-advanced-features.md)
 * [Practical Usage & Connectors](doc/08-practical-usage-and-connectors.md)
+* [Time & Windows](doc/09-time-and-windows.md)
 
 The decisions behind the library's design are documented as [Architecture Decision Records](adr/README.md).
 
@@ -186,7 +191,7 @@ The decisions behind the library's design are documented as [Architecture Decisi
 
 This project will require you to have the following:
 
-* Java 11+
+* Java 25+
 * Git (versioning)
 * Maven (dependency resolving, publishing and packaging) 
 
