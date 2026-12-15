@@ -35,9 +35,14 @@ classDef stream stroke:yellow;
 ### Generators
 
 The `Generator` is responsible for producing the items of a stream.
-Its contract has two methods:
-* `hasNext` returns `true` as long as there are more items to provide
-* `generate` returns the next item
+It has a single method, `next`, which returns what comes next:
+
+| result             | meaning                                                                                       |
+|--------------------|-----------------------------------------------------------------------------------------------|
+| `Next.item(value)` | an item, which goes through the nodes of the stream                                           |
+| `Next.skip()`      | nothing this time but the stream goes on, e.g. for a header line, or if nothing arrived yet   |
+| `Next.stop()`      | nothing more in this run, although another one may have some, e.g. once a queue has been read |
+| `Next.end()`       | nothing more, in this run or any other                                                        |
 
 A simple implementation can look like this:
 
@@ -54,23 +59,22 @@ public class RangeGenerator implements Generator<Integer>
     }
 
     @Override
-    public boolean hasNext()
+    public Next<Integer> next()
     {
-        return this.current < this.end;
-    }
-
-    @Override
-    public Integer generate()
-    {
-        return this.current++;
+        return this.current < this.end ? Next.item(this.current++) : Next.end();
     }
 }
 ```
 
 A generator is expected to be stateful, this is why flows accept a function creating it rather than the generator itself.
-That function is called once per run, and `generate` is never called concurrently, so there is no need for making your implementation thread-safe.
+That function is called once per run, and calls to `next` never overlap, so there is no need for making your implementation thread-safe.
+They may come from different threads though, so it shouldn't rely on thread-local state.
 
-If there is no way of knowing whether there is a next item without attempting to read it, `generate` can throw an [interruption](/doc/03-control-flow-interruption.md#from-an-actor): the item will be ignored.
+There are a few more things to know when writing one:
+* after a skip, `next` is called again immediately ; a generator that has nothing to provide yet should wait for a moment before skipping, e.g. with the timeout of a poll, otherwise the runtime will spin
+* an exception makes the run fail, whether it is thrown by `next` or by the function creating the generator
+* an [interruption](/doc/03-control-flow-interruption.md#from-an-actor) is the same thing as `Next.stop()`, and the stream is empty if it comes from the function creating the generator
+* the value of an item can be `null`, but `next` itself can't return `null`
 
 The [`noleme-flow-connect-commons`](/doc/08-practical-usage-and-connectors.md) library has implementations for the most common situations (iterables, readers, etc.).
 
@@ -86,7 +90,7 @@ var flow = Flow
 ;
 ```
 
-...or it can be initiated from a standard flow, in which case the function receives the output of the upstream node:
+...or it can be initiated from an existing node, in which case the function receives the output of the upstream node:
 
 ```java
 var flow = Flow
@@ -123,7 +127,7 @@ var recipient = Flow
     .collect()
 ;
 
-Flow.runAsPipeline(recipient).get(recipient); // 12
+Flow.createPipeline(recipient).run().get(recipient); // 12
 ```
 
 Without an argument, `accumulate` simply returns the collection of items.
@@ -131,20 +135,196 @@ Without an argument, `accumulate` simply returns the collection of items.
 Accumulating is optional, a stream can also end with a `sink`.
 If you're working with a large or unbounded stream you will want to do just that: an accumulator requires all of its items to be held in memory until the stream ends.
 
-> 🚨 The order of accumulated items isn't guaranteed to match the order in which they were generated, regardless of the runtime.
-> If order matters, keep something to sort on in your items.
+Items are accumulated in the order in which they were generated, regardless of the runtime.
 
-### Limitations
+### Closing a Generator
 
-At the time of this writing:
-* a stream can't be initiated from within another stream, you will need to `accumulate` first
-* two streams can't be joined together, one of them has to be accumulated first
+If a generator is `AutoCloseable`, the runtime closes it once its stream is over, including when the run fails or is interrupted:
 
-> 🔮 Having streams cascade into other streams is something [we've been exploring](https://github.com/noleme/noleme-flow/pull/14), this could come in a future update.
+```java
+public class LineGenerator implements Generator<String>, AutoCloseable
+{
+    private final BufferedReader reader;
+
+    public LineGenerator(InputStream stream)
+    {
+        this.reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
+    }
+
+    @Override
+    public Next<String> next() throws IOException
+    {
+        String line = this.reader.readLine();
+        return line == null ? Next.end() : Next.item(line);
+    }
+
+    @Override
+    public void close() throws IOException
+    {
+        this.reader.close();
+    }
+}
+```
+
+A few things to keep in mind:
+* a generator owns what it closes, so the function creating it should be the one opening the resource: `Flow.stream(() -> new LineGenerator(Files.newInputStream(path)))` ; if it was opened outside of the function, the first run would close it for all the others
+* what follows an accumulator runs once the generator is closed, so it can e.g. read a file that the generator completes as it closes ; the exception is a generator whose items have [callbacks](#knowing-when-an-item-is-done), as it is closed after them
+* if closing fails, the run fails
+* closing is never interrupted and the run waits for it, so `close` has to return
+
+If the items of your stream have to open something themselves, have a look at [`open`](/doc/02-dag-building.md#open).
+
+### Knowing When an Item Is Done
+
+A generator reading from a queue typically needs to know when a message was handled, in order to acknowledge it.
+This can be done by giving a callback to the item, with `onDone`:
+
+```java
+public class QueueGenerator implements Generator<Message>, AutoCloseable
+{
+    private final QueueClient queue;
+    private final Queue<Message> done = new ConcurrentLinkedQueue<>();
+
+    public QueueGenerator(QueueClient queue)
+    {
+        this.queue = queue;
+    }
+
+    @Override
+    public Next<Message> next()
+    {
+        this.acknowledge();
+        Message message = this.queue.receive(Duration.ofMillis(200)); // null if nothing arrived in time
+        return message == null ? Next.skip() : Next.item(message).onDone(() -> this.done.add(message));
+    }
+
+    @Override
+    public void close()
+    {
+        try (this.queue) {
+            this.acknowledge();
+        }
+    }
+
+    private void acknowledge()
+    {
+        for (Message message = this.done.poll(); message != null; message = this.done.poll())
+            this.queue.acknowledge(message);
+    }
+}
+```
+
+The callback runs once, when the item and everything derived from it is done:
+
+| the item                                                            | it is done                                                                                                        |
+|---------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------|
+| ran all of its steps, or was interrupted on the way                 | once its last step ended, and what it [opened](/doc/02-dag-building.md#open) is closed                            |
+| went into an accumulator                                            | with the item of the enclosing stream, or at the end of the run if there is none                                  |
+| gave the last value of a stream, for [others to read](#sofar)       | once a later value replaced it                                                                                    |
+| is in a [window](/doc/09-time-and-windows.md), or kept for one      | once the result of the window is done, or once no window can need it any more                                     |
+| was still held, or running, when the run ended or failed            | never: the callback doesn't run                                                                                   |
+
+As a result, what isn't done is read again by the next run, provided that the source delivers it again.
+Some items will then be handled twice, so writing the same result again has to be harmless: it can either replace the one that is there, or be ignored if there is one.
+For the results of a window it has to be the latter, as [the first one is the complete one](/doc/09-time-and-windows.md#stopping-and-starting-again).
+
+There are a few things to keep in mind:
+* a callback has to be quick and thread-safe, as it runs on the runtime's own thread, possibly at the same time as `next` ; in the example above it only records the message, and the generator does the rest from `next` and `close`
+* `close` is called after the last callback, and an exception thrown by a callback makes the run fail
+* an item that always fails would make every run fail in turn, wrapping the actor with [`nonFatal`](/doc/03-control-flow-interruption.md#nonfatal) is a way out: the item is interrupted, hence done
+* accumulating an endless stream keeps all of its items from being done until the run ends, you will want to end it with a `sink` instead
+
+### Streams Within Streams
+
+A stream can be started from the items of another stream, in which case there is one such stream per item:
+
+```java
+var perDirectory = Flow
+    .from(() -> directories)
+    .stream(DirectoryGenerator::new)  // one item per directory
+    .stream(FileGenerator::new)       // one item per file, in each directory
+    .stream(LineGenerator::new)       // one item per line, in each file
+    .pipe(String::length)
+    .accumulate(Sums::of)             // once per file: the sum of its line lengths
+    .accumulate(Sums::of)             // once per directory: the sum of its files
+    .accumulate(List::copyOf)         // once per run: a list with one sum per directory
+    .collect()
+;
+```
+
+`accumulate` always closes the innermost stream, and its value goes on in the stream around it.
+
+A node can only be joined with a node that runs in the same item, in an item around it, or outside of any stream.
+In the example above, a line could be joined with the name of its file, but the items of two unrelated streams can't be joined: this makes the compilation throw a `CompilationException`.
+The same goes for [`waitFor`](/doc/02-dag-building.md#waitfor).
+
+## Endless Streams (Experimental)
+
+A stream reading from a queue or a topic has no end of its own: its generator never returns `Next.end()`.
+Two such streams can still be related: one can end another, or read its last value, and if their items have a time they can be joined with [windows](/doc/09-time-and-windows.md).
+
+### `until`
+
+`until` ends a stream once a node of another stream produces a value satisfying a predicate:
+
+```java
+var commands = Flow.stream(() -> new QueueGenerator(connect("commands")));
+
+var saved = Flow
+    .stream(() -> new QueueGenerator(connect("orders")))
+    .until(commands, command -> command.text().equals("stop"))
+    .pipe(Order::parse)
+    .sink(database::save)
+;
+
+Flow.createPipeline(saved).run(); // returns once "stop" arrives
+```
+
+The generator isn't called again after that, items that were already generated go through all of their steps, and accumulators run with what they received.
+
+> 🚨 `until` only ends the stream it is called on.
+> Any other endless stream with a sink or an accumulator needs an `until` of its own, or the run will go on for as long as that stream does.
+> If the two streams are related, a log tells which one is still running after a minute.
+
+`until` can be called several times, in which case the first match ends the stream.
+The signal can also be a node of the same stream: `numbers.until(numbers, i -> i == 4)` runs item 4 to its end, and stops there.
+
+### `soFar`
+
+A `join` with `Window.soFar` pairs each item with the last value that a node of another stream has produced so far.
+It is a good fit for settings that change now and then, when a slightly outdated value does no harm:
+
+```java
+var rates = Flow.stream(() -> new QueueGenerator(connect("rates"))).pipe(Rate::parse);
+
+var saved = Flow
+    .stream(() -> new QueueGenerator(connect("orders")))
+    .pipe(Order::parse)
+    .join(Window.soFar(rates), (order, rate) -> order.at(rate.orElse(Rate.DEFAULT)))
+    .sink(database::save)
+;
+```
+
+If you need the value that was the right one at the time of the item, or one value per key, see [the other ways of reading a single value](/doc/09-time-and-windows.md#a-single-value-latest-or-sofar).
+
+There are a few things to keep in mind:
+* the join never waits: it receives an `Optional`, which is empty as long as the other stream hasn't produced a value, or if the last one is `null`
+* which value is the last one depends on how both streams advance, so two runs over the same items may differ
+* an interrupted item leaves the previous value in place, and an item that ends late doesn't replace the value of a later one
+
+### How Related Streams Run
+
+* a stream that only serves others, like `commands` and `rates` above, needs no sink and doesn't have to be provided to `createPipeline` or `createParallel` ; it ends once every stream it serves has ended
+* related streams are started once per run: starting one from the items of another stream makes the compilation throw a `CompilationException`
+* with the `PipelineRuntime` they take turns, an item at a time, so a generator waiting for its next item delays the others and its timeout should be short
+* a run ends once the calls to its generators have returned, so a generator that waits for a minute may delay the end of the run by as much
+
+To stop a run from the outside, you can interrupt the thread that called `run`: it will throw a `RunException` once everything is closed.
+With the `PipelineRuntime`, this requires an actor or a generator that reacts to the interruption, which is typically the case of those that wait for something.
 
 ## Parallel Runtime
 
-The `ParallelRuntime` runs any node that can satisfy its input on a thread pool, without any change required on the flow:
+The `ParallelRuntime` runs any node that can satisfy its input at the same time as the others, without any change required on the flow:
 
 ```java
 /* These two sources don't depend on each other, so they will run at the same time */
@@ -156,23 +336,16 @@ var flow = users
     .sink(System.out::println)
 ;
 
-Flow.runAsParallel(4, flow); // with a pool of 4 threads
+Flow.createParallel(Concurrency.of(4), flow).run(); // at most 4 nodes at once
 ```
 
-If the number of threads isn't specified, the pool will have one per available processor.
+There is no default for the number of nodes that can run at once, you have to provide a `Concurrency`:
+* `Concurrency.of(n)` for at most `n` nodes
+* `Concurrency.Strategy.UNBOUNDED` for running every node that is ready, which suits actors that spend their time waiting
+* `Concurrency.Strategy.PROCESSORS` for one node per available processor, which suits actors that spend their time computing
+* `Concurrency.Strategy.HALF_PROCESSORS` for half of that, leaving some room for the rest of the application
 
-There is no shorthand accepting both a number of threads and an `Input`, in that case you can go through the compiler:
-
-```java
-var name = Input.key(String.class);
-var flow = Flow.from(name).sink(System.out::println);
-
-var runtime = new ParallelCompiler(4, true).compile(flow);
-
-runtime.run(Input.of(name, "Alice"));
-```
-
-See the [advanced features section](/doc/07-advanced-features.md#custom-thread-pool) for the meaning of the second argument, and for using your own `ExecutorService`.
+Nodes run on virtual threads, the [advanced features section](/doc/07-advanced-features.md#custom-executor) describes how to provide an `ExecutorService` of your own.
 
 ### Stream Parallelism
 
@@ -187,15 +360,17 @@ var flow = Flow
     .sink(System.out::println)
 ;
 
-Flow.runAsParallel(8, flow);
+Flow.createParallel(Concurrency.of(8), flow).run();
 ```
 
-The two settings work together: the thread pool determines how many actors can run at the same time across the whole graph, `setMaxParallelism` determines how many items a given stream can have in progress.
+The two settings work together: the `Concurrency` determines how many actors can run at the same time across the whole graph, `setMaxParallelism` determines how many items a given stream can have in progress.
+For a stream [within another one](#streams-within-streams), this applies to each instance of the stream.
 The latter has no effect on the `PipelineRuntime`.
 
 ### Things to Keep in Mind
 
 * actors can be called from several threads: nothing special is needed if they are stateless, otherwise they need to be thread-safe
-* items of a stream can end in a different order than the one they were generated in
-* an actor that blocks (e.g. waiting on an HTTP response) holds on to its thread, so I/O-heavy flows will typically need a larger pool than the default
+* actors must not modify the values they receive, as several nodes may be reading the same instance
+* items of a stream can end in a different order than the one they were generated in, although an accumulator will receive them in the right one
+* an actor that blocks (e.g. waiting on an HTTP response) counts as a running node, so I/O-heavy flows will typically need a larger `Concurrency` than the number of processors
 * parallelism has a cost, a flow made of very short actors is likely to run faster on the `PipelineRuntime`

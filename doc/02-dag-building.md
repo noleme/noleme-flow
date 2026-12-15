@@ -25,7 +25,7 @@ var d = Flow.from(Input.key(String.class));
 ```
 
 The last two are covered in the [runtime input section](/doc/04-runtime-management.md#input).
-`from` also accepts a `SourceSlice`, as described in the [slices section](/doc/06-flow-slices.md).
+`from` also accepts a slice that takes no input, as described in the [slices section](/doc/06-flow-slices.md).
 
 ### `stream`
 
@@ -35,7 +35,7 @@ A stream flow starts with `Flow.stream`, which takes a function supplying a `Gen
 var flow = Flow.stream(() -> new IterableGenerator<>(List.of(1, 2, 3)));
 ```
 
-A stream can also be initiated from an existing standard flow.
+A stream can also be initiated from an existing node.
 Streams have [their own documentation section](/doc/05-streams-parallelism.md).
 
 > 💡 `noleme-flow` doesn't provide any `Generator` implementation, `IterableGenerator` comes from the [`noleme-flow-connect-commons`](/doc/08-practical-usage-and-connectors.md) library.
@@ -80,13 +80,6 @@ var flow = Flow
 
 It should be noted that the `driftSink` is a branch of its own: there is no guarantee that it runs before the nodes that come next.
 
-### `into`
-
-`into` is the generic version of `pipe` and `sink`: given a `Transformer` it behaves like `pipe`, and given a `Loader` it behaves like `sink`.
-
-In practice you will want to stick to `pipe` and `sink`: a method reference, or a lambda made of a single method call (e.g. `s -> doStuff(s)`), could be either a `Transformer` or a `Loader`, and the compiler will refuse to pick one.
-The same goes for the static helpers `Flow.into`, `Flow.pipe`, `Flow.sink` and `Flow.join`, which do the same thing as their node counterparts.
-
 ## Branching and Joining
 
 Any node output can be used several times, each use creates a new branch:
@@ -114,42 +107,87 @@ var recipient = branchA
     .collect()
 ;
 
-var output = Flow.runAsPipeline(recipient);
+var output = Flow.createPipeline(recipient).run();
 
 System.out.println(output.get(recipient)); // prints 30
 ```
 
 A stream can be joined with a standard flow, see [the relevant section](/doc/05-streams-parallelism.md#joining-with-a-standard-flow).
+The items of two different streams can't be joined that way, but an item can be joined with the [last value](/doc/05-streams-parallelism.md#sofar) of another stream, or with the items [around its own time](/doc/09-time-and-windows.md).
 
-### `after`
+### `waitFor`
 
-`after` declares that a node has to wait for another one, without using its output.
+`waitFor` passes the value of a node through once other nodes are done, without using their output.
 This can be useful when a node depends on a side effect, e.g. a table that needs to exist before we write in it:
 
 ```java
-var init = Flow.from(() -> {
-    System.out.println("creating tables");
-    return true;
-});
-var flow = Flow.from(() -> "some data").pipe(String::toUpperCase);
+var init = Flow.from(() -> "orders").sink(database::createTable);
 
-flow.after(init); // the pipe will only run once init is done
+var flow = Flow
+    .from(() -> List.of("a", "b"))
+    .waitFor(init)
+    .sink(database::insertAll) // will only run once the table exists
+;
 ```
 
 There are a few things to keep in mind:
-* the constraint applies to the node you call `after` on, not to its whole branch: in the example above, the `Source` can still run before `init`
-* if the node we're waiting for ends up [interrupted](/doc/03-control-flow-interruption.md#interruption), it is considered done and the waiting node will run
-* it must not create a cycle: calling `after` with a direct downstream node fails immediately, longer cycles are detected at compilation, which throws a `CompilationException`
+* it creates a new node: in the example above, the `Source` can still run before `init`, only what comes after `waitFor` waits
+* it accepts any number of nodes, sinks included: `node.waitFor(a, b, c)`
+* if one of the nodes we're waiting for ends up [interrupted](/doc/03-control-flow-interruption.md#interruption), so does the `waitFor`, just like a `join` would
+* the item of a stream can wait for another step of the same item, or for a node outside of the stream ; to wait for a whole stream, wait for its accumulator
+* it must not create a cycle: a stream can't wait for its own accumulator, this makes the compilation throw a `CompilationException`
 
-> 🚨 `after` isn't reliable on stream nodes: a `StreamPipe` ignores it, and a `StreamGenerator` only takes it into account with the `ParallelRuntime`.
-> If a stream has to wait for something, a workaround is to start it from a standard node, and call `after` on that node.
+## Opening Resources
+
+### `open`
+
+`open` binds an actor that returns something to close, e.g. a file or a connection, which the nodes that follow can then read from.
+It works like `from` and `pipe`, except that the runtime takes care of closing what the actor returns:
+
+```java
+var count = Flow
+    .open(() -> Files.newInputStream(path))
+    .open(GZIPInputStream::new)
+    .pipe(InputStream::readAllBytes)
+    .pipe(bytes -> bytes.length) // both are still open here
+    .collect()
+;
+```
+
+This leaves each node with a single thing to do: the ones that read don't have to know where the data comes from, nor who closes it.
+
+When it is closed depends on where the node runs:
+* in a standard flow, once the run is over, whether it succeeded or not
+* in a [stream](/doc/05-streams-parallelism.md), as soon as the item is done with all of its steps
+
+As a result, a stream of a thousand files only has as many of them open as it has items in progress:
+
+```java
+var total = Flow
+    .stream(() -> new IterableGenerator<>(paths))
+    .open(Files::newBufferedReader)
+    .pipe(reader -> reader.lines().count())
+    .accumulate(counts -> counts.stream().mapToLong(Long::longValue).sum()) // every file is closed by now
+    .collect()
+;
+```
+
+A few things to keep in mind:
+* what was opened last is closed first
+* if closing fails the run fails, since a file that can't be closed may not be complete ; the others are closed regardless
+* closing is never interrupted and the run waits for it, so `close` has to return
+* a resource opened in a standard flow can be [joined](#join) with the items of a stream, e.g. for writing them all to the same file ; items may use it at the same time if the stream has a [`setMaxParallelism`](/doc/05-streams-parallelism.md#stream-parallelism)
+
+> 🚨 What a node opens can't leave the place it was opened in, as it would be closed by the time you read it.
+> Collecting it, accumulating it or relating it to another stream makes the compilation throw a `CompilationException`: read it first, and pass on what you have read.
+> The compiler only sees the opened value itself: if a `pipe` wraps it in something else, or returns something lazy such as `reader.lines()`, it is up to you to consume it in time.
 
 ## Collecting Data
 
 ### `collect`
 
 `collect` marks the output of a node as something we want to recover once the flow has run, it returns a `Recipient`.
-It is only available on standard flows, streams have to go through an [accumulator](/doc/05-streams-parallelism.md#accumulating) first.
+It only works on standard flows, streams have to go through an [accumulator](/doc/05-streams-parallelism.md#accumulating) first: collecting the items of a stream makes the compilation throw a `CompilationException`.
 
 ### `sample`
 
@@ -170,7 +208,7 @@ var flow = Flow
 ;
 ```
 
-It accepts `Transformer`, `BiTransformer` and `Loader` actors, and is a simple alternative to a stream when the whole collection already sits in memory.
+It accepts `Transformer` and `BiTransformer` actors, and is a simple alternative to a stream when the whole collection already sits in memory.
 
 ### `Flow.nonFatal`
 
@@ -185,7 +223,7 @@ var source = Flow.from(() -> 1);
 var branchA = source.pipe(i -> i + 1).sink(System.out::println);
 var branchB = source.pipe(i -> i + 2).sink(System.out::println);
 
-Flow.runAsPipeline(branchA); // runs both branches, they are part of the same graph
+Flow.createPipeline(branchA).run(); // runs both branches, they are part of the same graph
 ```
 
-If you have several graphs that aren't connected to each other, you can provide one node from each: `Flow.runAsPipeline(flowA, flowB)`.
+If you have several graphs that aren't connected to each other, you can provide one node from each: `Flow.createPipeline(flowA, flowB)`.

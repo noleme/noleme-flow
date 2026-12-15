@@ -24,7 +24,7 @@ source
 ;
 ```
 
-An interruption blocks every node downstream from it, including a `join` with another branch.
+An interruption blocks every node downstream from it, including a `join` with another branch, or a node that [waits](/doc/02-dag-building.md#waitfor) for it.
 Branches that don't depend on the interrupted node aren't affected:
 
 ```mermaid
@@ -57,10 +57,11 @@ var recipient = Flow
     .collect()
 ;
 
-Flow.runAsPipeline(recipient).get(recipient); // contains 1 and 3
+Flow.createPipeline(recipient).run().get(recipient); // contains 1 and 3
 ```
 
 An interruption within a stream never blocks an accumulator: it will gather the items that went through, or an empty collection if there are none.
+If the item is itself at the origin of [another stream](/doc/05-streams-parallelism.md#streams-within-streams), the items of the latter are blocked as well.
 
 ### From an Actor
 
@@ -87,7 +88,7 @@ If an actor throws any other exception, the run stops and `run` throws a `RunExc
 var flow = Flow.from(() -> Files.readString(Path.of("does/not/exist")));
 
 try {
-    Flow.runAsPipeline(flow);
+    Flow.createPipeline(flow).run();
 }
 catch (CompilationException e) {
     /* The graph itself is invalid, e.g. it contains a cycle */
@@ -97,8 +98,16 @@ catch (RunException e) {
 }
 ```
 
-Both are checked exceptions, and nodes that already ran are not rolled back.
-With the `ParallelRuntime`, other actors may be running when the failure occurs: the runtime waits for them to finish before throwing, so nothing is still running in the background once you get the exception.
+`RunException` is a checked exception, `CompilationException` is not.
+Nodes that already ran are not rolled back.
+
+With the `ParallelRuntime`, other actors may be running when the failure occurs: the runtime interrupts their threads and waits for them to end before throwing, so nothing is still running in the background once you get the exception.
+If some of them fail in turn, their exceptions are found in `getSuppressed()`.
+
+A few other things make a run fail in the same way:
+* a [generator](/doc/05-streams-parallelism.md#closing-a-generator) or an [opened resource](/doc/02-dag-building.md#open) that fails to close
+* a callback of an item that [is done](/doc/05-streams-parallelism.md#knowing-when-an-item-is-done)
+* the [store](/doc/04-runtime-management.md#storing-values-outside-of-memory-experimental) of a run, or one of its codecs
 
 ### `nonFatal`
 
@@ -131,4 +140,4 @@ var flow = Flow
 `nonFatal` accepts `Extractor`, `Transformer`, `BiTransformer` and `Loader` actors.
 An exception thrown by a `Generator` or an `Accumulator` always stops the run.
 
-> 💡 `nonFatal` is overloaded for each type of actor, so the compiler may need some help with lambdas and method references: declaring the argument type (as done above) is usually enough.
+> 💡 `nonFatal` is overloaded for each type of actor, so the compiler may need some help with lambdas and method references: declaring the argument type (as done above) is usually enough, and `Flow.<String, Integer>nonFatal(Integer::parseInt)` is another way.
