@@ -287,6 +287,7 @@ The generator isn't called again after that, items that were already generated g
 > If the two streams are related, a log tells which one is still running after a minute.
 
 `until` can be called several times, in which case the first match ends the stream.
+If its condition throws, the run fails.
 The signal can also be a node of the same stream: `numbers.until(numbers, i -> i == 4)` runs item 4 to its end, and stops there.
 
 ### `soFar`

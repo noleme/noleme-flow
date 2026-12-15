@@ -2,11 +2,13 @@ package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
+import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -24,6 +26,19 @@ class InterruptionContractTest
         Assertions.assertEquals(Optional.empty(), result(runtime, Flow.from(() -> 1).interrupt()));
         Assertions.assertEquals(Optional.empty(), result(runtime, Flow.from(() -> 1).interruptIf(i -> i == 1)));
         Assertions.assertEquals(Optional.of(1), result(runtime, Flow.from(() -> 1).interruptIf(i -> i == 2)));
+    }
+
+    /* A condition may read something, and fail as any actor does: that isn't an interruption */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAConditionThatFails(Runtimes runtime)
+    {
+        var flow = Flow.from(() -> 1).interruptIf(_ -> { throw new IOException("unreachable"); });
+
+        var error = Assertions.assertThrows(RunException.class, () -> runtime.run(flow));
+
+        Assertions.assertInstanceOf(IOException.class, error.getCause());
+        Assertions.assertEquals("unreachable", error.getCause().getMessage());
     }
 
     @ParameterizedTest(name = "{0}")

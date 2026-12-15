@@ -174,6 +174,7 @@ var total = Flow
 
 A few things to keep in mind:
 * what was opened last is closed first
+* an actor that has nothing to open can't return `null`, the run fails if it does, e.g. with a `getResourceAsStream` that finds nothing
 * if closing fails the run fails, since a file that can't be closed may not be complete ; the others are closed regardless
 * closing is never interrupted and the run waits for it, so `close` has to return
 * a resource opened in a standard flow can be [joined](#join) with the items of a stream, e.g. for writing them all to the same file ; items may use it at the same time if the stream has a [`setMaxParallelism`](/doc/05-streams-parallelism.md#stream-parallelism)

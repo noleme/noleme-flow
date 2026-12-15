@@ -22,7 +22,6 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Predicate;
 
 /**
  * A node whose value can go on downstream.
@@ -60,7 +59,7 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      * Nothing can read the resource after that: collecting it, accumulating it, or relating it to another stream is
      * refused as the flow is compiled.
      *
-     * @param transformer opens the resource, once per value of this node
+     * @param transformer opens the resource, once per value of this node; returning null fails the run
      * @param <R> the type of the resource
      * @return the resulting Pipe node
      */
@@ -324,12 +323,14 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     }
 
     /**
-     * Binds the current node into an {@link Interruption}: it interrupts its branch when the predicate is satisfied, and
-     * lets the rest of the flow go on.
+     * Binds the current node into an {@link Interruption}: it interrupts its branch when the condition is true, and lets
+     * the rest of the flow go on.
+     *
+     * @param condition tells whether a value goes no further; it may throw, as any actor
      */
-    default Pipe<O, O> interruptIf(Predicate<O> predicate)
+    default Pipe<O, O> interruptIf(Transformer<O, Boolean> condition)
     {
-        return this.pipe(new Interruption<>(predicate));
+        return this.pipe(new Interruption<>(condition));
     }
 
     /**
