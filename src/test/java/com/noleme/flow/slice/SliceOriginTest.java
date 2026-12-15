@@ -2,6 +2,7 @@ package com.noleme.flow.slice;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
+import com.noleme.flow.Sink;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.node.Node;
@@ -55,9 +56,32 @@ class SliceOriginTest
         {
             var message = Assertions.assertThrows(CompilationException.class, () -> Flow.createPipeline(probedTwice())).getMessage();
 
-            Assertions.assertTrue(message.contains("(in report#1/probe#2) collects"), message);
+            Assertions.assertTrue(message.contains("(in report#1/probe#2, SliceOriginTest.java:") && message.contains(") collects"), message);
             Assertions.assertTrue(message.contains("as \"in-stream\""), message);
         }
+    }
+
+    /* However it's applied: a record of nodes may have a method that applies a slice to itself */
+    @Test
+    void testAnApplicationTellsItsLine()
+    {
+        Slice<FlowOut<String>, FlowOut<Integer>> parse = Slice.of("parse", line -> line.pipe(Integer::parseInt));
+        Slice<Void, FlowOut<Integer>> one = Slice.of("one", () -> Flow.from(() -> 1));
+        Slice<Parsed, FlowOut<Integer>> number = Slice.of("number", in -> in.number().pipe(i -> i));
+        Slice<FlowOut<Integer>, Sink<Integer>> ignore = Slice.of("ignore", in -> in.sink(_ -> {}));
+        var line = Flow.from(() -> "1");
+
+        var piped = line.pipe(parse); var pipedAt = here();
+        var applied = parse.apply(line); var appliedAt = here();
+        var started = Flow.from(one); var startedAt = here();
+        var ended = piped.sink(ignore); var endedAt = here();
+        var ofRecord = new Parsed(line, piped).pipe(number); var ofRecordAt = here();
+
+        Assertions.assertEquals(Optional.of(pipedAt), lineOf(piped));
+        Assertions.assertEquals(Optional.of(appliedAt), lineOf(applied));
+        Assertions.assertEquals(Optional.of(startedAt), lineOf(started));
+        Assertions.assertEquals(Optional.of(endedAt), lineOf(ended));
+        Assertions.assertEquals(Optional.of(ofRecordAt), lineOf(ofRecord));
     }
 
     /* Nodes that no slice created only tell their name and their line, and an unnamed slice still has a number */
@@ -69,7 +93,7 @@ class SliceOriginTest
 
         var message = Assertions.assertThrows(CompilationException.class, () -> Flow.createPipeline(source.pipe(unnamed))).getMessage();
 
-        Assertions.assertTrue(message.contains("(in slice#1) accumulates source(" + source.getLocation().orElseThrow() + "), which doesn't run in a stream"), message);
+        Assertions.assertTrue(message.contains("(in slice#1, SliceOriginTest.java:") && message.contains(") accumulates source(" + source.getLocation().orElseThrow() + "), which doesn't run in a stream"), message);
     }
 
     private static Node probedTwice()
@@ -83,7 +107,26 @@ class SliceOriginTest
         return Flow.from(() -> List.of(1, 2)).pipe(report).sink(_ -> {});
     }
 
-    private record Parsed(FlowOut<String> stripped, FlowOut<Integer> number) {}
+    private static Optional<String> lineOf(Node node)
+    {
+        return node.getOrigin().orElseThrow().location();
+    }
+
+    /**
+     * @return the line that calls this
+     */
+    private static String here()
+    {
+        return StackWalker.getInstance().walk(frames -> frames.skip(1).findFirst()).map(frame -> frame.getFileName() + ":" + frame.getLineNumber()).orElseThrow();
+    }
+
+    private record Parsed(FlowOut<String> stripped, FlowOut<Integer> number)
+    {
+        <R> R pipe(Slice<Parsed, R> slice)
+        {
+            return slice.apply(this);
+        }
+    }
 
     private record Probed(FlowOut<Integer> value, String as) {}
 }

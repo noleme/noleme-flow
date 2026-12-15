@@ -110,9 +110,35 @@ class SliceContractTest
         Assertions.assertEquals("ink", runtime.run(unknown).get(unknown));
     }
 
+    /* As compilation errors do: the node, the slices it is in, and the line of the flow that applied the first of them */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testRunErrorsTellWhichSliceCreatedANode(Runtimes runtime)
+    {
+        Slice<FlowOut<String>, FlowOut<Integer>> parse = Slice.of("parse", line -> line.pipe(Integer::parseInt).name("number"));
+        Slice<FlowOut<String>, FlowOut<Integer>> report = Slice.of("report", line -> line.pipe(String::strip).pipe(parse));
+
+        var fine = Flow.from(() -> " 1 ").pipe(report);
+        var broken = Flow.from(() -> " one ").pipe(report); var applied = here();
+        var flow = fine.join(broken, Integer::sum).sink(_ -> {});
+        var message = Assertions.assertThrows(RunException.class, () -> runtime.run(flow)).getMessage();
+
+        Assertions.assertTrue(message.contains(" number(" + broken.getLocation().orElseThrow() + ") (in report#"), message);
+        Assertions.assertTrue(message.contains(", " + applied + ") has thrown an exception (java.lang.NumberFormatException)"), message);
+        Assertions.assertTrue(message.contains("/parse#"), message);
+    }
+
     private static Map<String, Integer> prices()
     {
         return Map.of("tea", 3, "jam", 5);
+    }
+
+    /**
+     * @return the line that calls this
+     */
+    private static String here()
+    {
+        return StackWalker.getInstance().walk(frames -> frames.skip(1).findFirst()).map(frame -> frame.getFileName() + ":" + frame.getLineNumber()).orElseThrow();
     }
 
     /** What QUOTE is applied to */

@@ -60,9 +60,10 @@ public final class Compiler
         List<Node> discovered = discover(nodes);
         Map<Node, NodeId> ids = new HashMap<>();
         Map<NodeId, Integer> rank = new HashMap<>();
+        var origins = new Origins(discovered);
         for (Node node : discovered)
         {
-            NodeId id = NodeId.of(node);
+            NodeId id = origins.of(node).map(NodeId.of(node)::in).orElse(NodeId.of(node));
             ids.put(node, id);
             rank.put(id, rank.size());
         }
@@ -104,8 +105,7 @@ public final class Compiler
                 consumers.merge(input, 1, Integer::sum);
         }
 
-        Function<NodeId, String> describe = id -> Origins.describe(id, discovered);
-        Map<NodeId, List<NodeId>> scopes = scopes(order, steps, describe);
+        Map<NodeId, List<NodeId>> scopes = scopes(order, steps);
         Map<NodeId, NodeId> generators = new HashMap<>();
         Map<NodeId, NodeId> enclosing = new HashMap<>();
         scopes.forEach((id, scope) -> {
@@ -115,9 +115,9 @@ public final class Compiler
                 enclosing.put(id, scope.get(scope.size() - 2));
         });
 
-        order.forEach(id -> requireClosable(steps.get(id), steps, describe));
+        order.forEach(id -> requireClosable(steps.get(id), steps));
 
-        Map<NodeId, NodeId> times = times(steps, scopes, describe);
+        Map<NodeId, NodeId> times = times(steps, scopes);
         Set<NodeId> timed = timed(steps, scopes);
         Map<NodeId, NodeId> stops = new HashMap<>();
         for (Node node : discovered)
@@ -125,13 +125,13 @@ public final class Compiler
             if (node instanceof StreamGenerator<?, ?> generator)
                 generator.getSignals().forEach(signal -> stops.put(ids.get(signal), ids.get(generator)));
         }
-        List<Relation> relations = relations(order, steps, requirements, stops, scopes, timed, describe);
+        List<Relation> relations = relations(order, steps, requirements, stops, scopes, timed);
 
         Map<NodeId, List<Requirement>> classified = new HashMap<>();
         for (NodeId id : order)
         {
             classified.put(id, requirements.get(id).stream()
-                .map(required -> classify(steps.get(id), required, scopes, timed, describe))
+                .map(required -> classify(steps.get(id), required, scopes, timed))
                 .toList()
             );
             for (Requirement requirement : classified.get(id))
@@ -142,7 +142,7 @@ public final class Compiler
         }
 
         Map<NodeId, List<NodeId>> sources = sources(order, steps, scopes);
-        Map<NodeId, List<NodeId>> users = users(relations, sources, order, steps, dependents, stops, scopes, rank, describe);
+        Map<NodeId, List<NodeId>> users = users(relations, sources, order, steps, dependents, stops, scopes, rank);
 
         var units = level(List.of(), steps.keySet(), steps, requirements, scopes, grouped(relations, sources, rank), rank);
         return new CompiledFlow(steps, units, classified, dependents, generators, enclosing, consumers, stops, users, times);
@@ -273,7 +273,7 @@ public final class Compiler
      *
      * @return the scopes, each step after its inputs
      */
-    private static Map<NodeId, List<NodeId>> scopes(List<NodeId> order, Map<NodeId, Step> steps, Function<NodeId, String> describe)
+    private static Map<NodeId, List<NodeId>> scopes(List<NodeId> order, Map<NodeId, Step> steps)
     {
         Map<NodeId, List<NodeId>> scopes = new LinkedHashMap<>();
         Deque<NodeId> pending = new ArrayDeque<>();
@@ -296,7 +296,7 @@ public final class Compiler
                     .toList()
                 ;
                 if (unresolved.isEmpty())
-                    scopes.put(pending.pop(), scopeOf(step, scopes, describe));
+                    scopes.put(pending.pop(), scopeOf(step, scopes));
                 else
                     unresolved.forEach(pending::push);
             }
@@ -304,7 +304,7 @@ public final class Compiler
         return scopes;
     }
 
-    private static List<NodeId> scopeOf(Step step, Map<NodeId, List<NodeId>> scopes, Function<NodeId, String> describe)
+    private static List<NodeId> scopeOf(Step step, Map<NodeId, List<NodeId>> scopes)
     {
         return switch (step) {
             case Step.ReadInput _, Step.Extract _ -> List.of();
@@ -318,7 +318,7 @@ public final class Compiler
             case Step.Load(_, _, var input) -> scopes.get(input);
             case Step.Collect(var id, var identifier, var input) -> {
                 if (!scopes.get(input).isEmpty())
-                    throw new CompilationException("Node " + describe.apply(id) + " collects " + describe.apply(input) + " as \"" + identifier + "\", but " + input + " runs once per item of a stream: accumulate it first");
+                    throw new CompilationException("Node " + id + " collects " + input + " as \"" + identifier + "\", but " + input + " runs once per item of a stream: accumulate it first");
                 yield List.of();
             }
             case Step.Combine(var id, _, var left, var right) -> {
@@ -328,13 +328,13 @@ public final class Compiler
                     yield rightScope;
                 if (startsWith(leftScope, rightScope))
                     yield leftScope;
-                throw new CompilationException("Node " + describe.apply(id) + " joins " + describe.apply(left) + " and " + describe.apply(right) + ", which run in different streams: neither encloses the other");
+                throw new CompilationException("Node " + id + " joins " + left + " and " + right + ", which run in different streams: neither encloses the other");
             }
             case Step.Generate(var id, _, var input, _) -> append(input.map(scopes::get).orElse(List.of()), id);
             case Step.Accumulate(var id, _, var input) -> {
                 List<NodeId> scope = scopes.get(input);
                 if (scope.isEmpty())
-                    throw new CompilationException("Node " + describe.apply(id) + " accumulates " + describe.apply(input) + ", which doesn't run in a stream");
+                    throw new CompilationException("Node " + id + " accumulates " + input + ", which doesn't run in a stream");
                 yield scope.subList(0, scope.size() - 1);
             }
         };
@@ -348,7 +348,7 @@ public final class Compiler
      * @throws CompilationException if the required step runs in a stream that doesn't enclose the waiting step, and one of
      *                              the two has no time
      */
-    private static Requirement classify(Step step, NodeId required, Map<NodeId, List<NodeId>> scopes, Set<NodeId> timed, Function<NodeId, String> describe)
+    private static Requirement classify(Step step, NodeId required, Map<NodeId, List<NodeId>> scopes, Set<NodeId> timed)
     {
         List<NodeId> runsIn = scopes.get(required);
         if (step instanceof Step.Match)
@@ -373,14 +373,14 @@ public final class Compiler
                 case Step.CombineLatestWithin combine when combine.latest().key().equals(required) -> combine.span().after();
                 default -> Duration.ZERO;
             });
-        throw new CompilationException("Node " + describe.apply(step.id()) + " waits for " + describe.apply(required) + ", which runs once per item of a stream that doesn't enclose it: wait for that stream's accumulator instead, or give both streams a time");
+        throw new CompilationException("Node " + step.id() + " waits for " + required + ", which runs once per item of a stream that doesn't enclose it: wait for that stream's accumulator instead, or give both streams a time");
     }
 
     /**
      * @return for each stream that is given a time, the step that tells it
      * @throws CompilationException if what is given a time isn't a stream started once per run, or has one already
      */
-    private static Map<NodeId, NodeId> times(Map<NodeId, Step> steps, Map<NodeId, List<NodeId>> scopes, Function<NodeId, String> describe)
+    private static Map<NodeId, NodeId> times(Map<NodeId, Step> steps, Map<NodeId, List<NodeId>> scopes)
     {
         Map<NodeId, NodeId> times = new HashMap<>();
         for (NodeId id : scopes.keySet())
@@ -388,13 +388,13 @@ public final class Compiler
             if (!(steps.get(id) instanceof Step.ItemTime(_, _, var input, _)))
                 continue;
 
-            String relation = "Node " + describe.apply(id) + " gives a time to " + describe.apply(input);
-            NodeId stream = rootStream(input, relation, scopes, describe);
+            String relation = "Node " + id + " gives a time to " + input;
+            NodeId stream = rootStream(input, relation, scopes);
             if (!(steps.get(stream) instanceof Step.Generate))
                 throw new CompilationException(relation + ", whose stream takes its times from the streams it is made from");
             NodeId other = times.putIfAbsent(stream, id);
             if (other != null)
-                throw new CompilationException(relation + ", whose stream already has one from " + describe.apply(other));
+                throw new CompilationException(relation + ", whose stream already has one from " + other);
         }
         return times;
     }
@@ -455,8 +455,7 @@ public final class Compiler
         Map<NodeId, List<NodeId>> requirements,
         Map<NodeId, NodeId> stops,
         Map<NodeId, List<NodeId>> scopes,
-        Set<NodeId> timed,
-        Function<NodeId, String> describe
+        Set<NodeId> timed
     )
     {
         List<Relation> relations = new ArrayList<>();
@@ -464,31 +463,31 @@ public final class Compiler
         {
             switch (steps.get(id)) {
                 case Step.CombineSoFar(_, _, var input, var latest) -> {
-                    String relation = "Node " + describe.apply(id) + " joins " + describe.apply(input) + " with the last value so far of " + describe.apply(latest);
-                    relations.add(related(latest, input, relation, "join it directly", scopes, describe));
+                    String relation = "Node " + id + " joins " + input + " with the last value so far of " + latest;
+                    relations.add(related(latest, input, relation, "join it directly", scopes));
                 }
                 case Step.CombineLatestWithin(_, _, var input, var latest, _, var waits) -> {
-                    String relation = "Node " + describe.apply(id) + " joins " + describe.apply(input.value()) + " with the " + (waits ? "latest value" : "last value so far") + " of " + describe.apply(latest.value());
-                    relations.add(related(latest.value(), input.value(), relation, "join it directly", scopes, describe));
-                    requireTimes(List.of(input.value(), latest.value()), relation, timed, describe);
+                    String relation = "Node " + id + " joins " + input.value() + " with the " + (waits ? "latest value" : "last value so far") + " of " + latest.value();
+                    relations.add(related(latest.value(), input.value(), relation, "join it directly", scopes));
+                    requireTimes(List.of(input.value(), latest.value()), relation, timed);
                 }
                 case Step.Match(_, _, var left, var right, _, _) -> {
-                    String relation = "Node " + describe.apply(id) + " joins " + describe.apply(left.value()) + " with a window of " + describe.apply(right.value());
+                    String relation = "Node " + id + " joins " + left.value() + " with a window of " + right.value();
                     /* The matches are made from both, which relates them */
-                    related(right.value(), left.value(), relation, "join it directly", scopes, describe);
-                    requireTimes(List.of(left.value(), right.value()), relation, timed, describe);
+                    related(right.value(), left.value(), relation, "join it directly", scopes);
+                    requireTimes(List.of(left.value(), right.value()), relation, timed);
                 }
                 case Step.AccumulateWindow(_, _, var input, _) -> {
-                    String relation = "Node " + describe.apply(id) + " accumulates " + describe.apply(input) + " by window";
-                    rootStream(input, relation, scopes, describe);
-                    requireTimes(List.of(input), relation, timed, describe);
+                    String relation = "Node " + id + " accumulates " + input + " by window";
+                    rootStream(input, relation, scopes);
+                    requireTimes(List.of(input), relation, timed);
                 }
                 case Step.Transform(_, Marker.Held<?> _, var input) -> {
                     NodeId other = requirements.get(id).getLast();
-                    String relation = "Node " + describe.apply(input) + " waits for a window of " + describe.apply(other);
+                    String relation = "Node " + input + " waits for a window of " + other;
                     /* Its requirement gives the relation, as for a wait without a window */
-                    related(other, input, relation, "wait for it directly", scopes, describe);
-                    requireTimes(List.of(input, other), relation, timed, describe);
+                    related(other, input, relation, "wait for it directly", scopes);
+                    requireTimes(List.of(input, other), relation, timed);
                 }
                 default -> {}
             }
@@ -496,8 +495,8 @@ public final class Compiler
             {
                 /* The step that matches the signal's values is the library's: the message names the signal */
                 NodeId signal = steps.get(id).inputs().getFirst();
-                String relation = "Stream " + describe.apply(stops.get(id)) + " ends on a value of " + describe.apply(signal);
-                relations.add(new Relation(rootStream(signal, relation, scopes, describe), rootStream(stops.get(id), relation, scopes, describe), true));
+                String relation = "Stream " + stops.get(id) + " ends on a value of " + signal;
+                relations.add(new Relation(rootStream(signal, relation, scopes), rootStream(stops.get(id), relation, scopes), true));
             }
         }
         return relations;
@@ -511,11 +510,10 @@ public final class Compiler
         NodeId served,
         String relation,
         String instead,
-        Map<NodeId, List<NodeId>> scopes,
-        Function<NodeId, String> describe
+        Map<NodeId, List<NodeId>> scopes
     )
     {
-        var related = new Relation(rootStream(source, relation, scopes, describe), rootStream(served, relation, scopes, describe), false);
+        var related = new Relation(rootStream(source, relation, scopes), rootStream(served, relation, scopes), false);
         if (related.source().equals(related.served()))
             throw new CompilationException(relation + ", which runs in the same stream. Only different streams relate that way: for what comes of one item, " + instead);
         return related;
@@ -524,7 +522,7 @@ public final class Compiler
     /**
      * What a step opens is closed with its scope: nothing that outlives it can keep it.
      */
-    private static void requireClosable(Step step, Map<NodeId, Step> steps, Function<NodeId, String> describe)
+    private static void requireClosable(Step step, Map<NodeId, Step> steps)
     {
         List<NodeId> kept = switch (step) {
             case Step.Collect _, Step.Accumulate _, Step.AccumulateWindow _, Step.Match _ -> step.inputs();
@@ -536,7 +534,7 @@ public final class Compiler
         {
             var origin = passedOnBy(id, steps);
             if (Opening.isDoneBy(steps.get(origin)))
-                throw new CompilationException("Node " + describe.apply(step.id()) + " keeps what " + describe.apply(origin) + " opens, which is closed before it can be read: read it in a node of its own first");
+                throw new CompilationException("Node " + step.id() + " keeps what " + origin + " opens, which is closed before it can be read: read it in a node of its own first");
         }
     }
 
@@ -552,22 +550,22 @@ public final class Compiler
         };
     }
 
-    private static void requireTimes(List<NodeId> related, String relation, Set<NodeId> timed, Function<NodeId, String> describe)
+    private static void requireTimes(List<NodeId> related, String relation, Set<NodeId> timed)
     {
         for (NodeId step : related)
         {
             if (!timed.contains(step))
-                throw new CompilationException(relation + ", but " + describe.apply(step) + " has no time: it has to come after a timed(…) in its stream");
+                throw new CompilationException(relation + ", but " + step + " has no time: it has to come after a timed(…) in its stream");
         }
     }
 
-    private static NodeId rootStream(NodeId step, String relation, Map<NodeId, List<NodeId>> scopes, Function<NodeId, String> describe)
+    private static NodeId rootStream(NodeId step, String relation, Map<NodeId, List<NodeId>> scopes)
     {
         List<NodeId> scope = scopes.get(step);
         if (scope.isEmpty())
-            throw new CompilationException(relation + ", but " + describe.apply(step) + " doesn't run in a stream");
+            throw new CompilationException(relation + ", but " + step + " doesn't run in a stream");
         if (scope.size() > 1)
-            throw new CompilationException(relation + ", but " + describe.apply(step) + " runs in a stream started from the items of another: only streams started once per run can be timed or related");
+            throw new CompilationException(relation + ", but " + step + " runs in a stream started from the items of another: only streams started once per run can be timed or related");
         return scope.getFirst();
     }
 
@@ -586,8 +584,7 @@ public final class Compiler
         Map<NodeId, List<NodeId>> dependents,
         Map<NodeId, NodeId> stops,
         Map<NodeId, List<NodeId>> scopes,
-        Map<NodeId, Integer> rank,
-        Function<NodeId, String> describe
+        Map<NodeId, Integer> rank
     )
     {
         Set<NodeId> read = new HashSet<>(stops.keySet());
@@ -637,7 +634,7 @@ public final class Compiler
         Set<NodeId> useless = new HashSet<>(users.keySet());
         while (useless.removeIf(stream -> !useless.containsAll(users.get(stream)))) {}
         if (!useless.isEmpty())
-            throw new CompilationException("None of the streams " + order.stream().filter(useless::contains).map(describe).toList() + " would be read: each only serves another of them, through until(…) or a window. Give one of them a step of its own, such as a sink");
+            throw new CompilationException("None of the streams " + order.stream().filter(useless::contains).toList() + " would be read: each only serves another of them, through until(…) or a window. Give one of them a step of its own, such as a sink");
 
         Map<NodeId, List<NodeId>> sorted = new HashMap<>();
         users.forEach((stream, all) -> sorted.put(stream, all.stream().sorted(Comparator.comparing(rank::get)).toList()));

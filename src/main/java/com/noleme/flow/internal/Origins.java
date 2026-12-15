@@ -6,48 +6,52 @@ import com.noleme.flow.slice.SliceApplication;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
- * Tells where a node comes from in the compiler's error messages, when a slice created it. The compiled flow doesn't
- * hold it.
+ * Tells which slices created the nodes of a graph, for errors and logs.
  */
 final class Origins
 {
-    private Origins() {}
+    /* Without the line, which only the outermost application of a path tells */
+    private final Map<SliceApplication, String> paths = new HashMap<>();
 
     /**
-     * Labels a node with its id, and the slice application that created it, if one did, as a path such as
-     * {@code report#1/parse#2}. The applications of each slice are numbered in the order their nodes are discovered, so
-     * two builds of the same graph give the same paths.
-     *
-     * @param id the node to label
      * @param discovered every node of the graph, in the compiler's discovery order
      */
-    static String describe(NodeId id, List<Node> discovered)
+    Origins(List<Node> discovered)
     {
         Map<String, Integer> counts = new HashMap<>();
-        Map<SliceApplication, String> paths = new HashMap<>();
         for (Node node : discovered)
-            node.getOrigin().ifPresent(origin -> path(origin, counts, paths));
-
-        return discovered.stream()
-            .filter(node -> node.getUid().equals(id.uid()))
-            .findFirst()
-            .flatMap(Node::getOrigin)
-            .map(origin -> id + " (in " + paths.get(origin) + ")")
-            .orElseGet(id::toString)
-        ;
+            node.getOrigin().ifPresent(origin -> this.number(origin, counts));
     }
 
-    private static String path(SliceApplication application, Map<String, Integer> counts, Map<SliceApplication, String> paths)
+    /**
+     * Tells which application of a slice created a node, if one did, as a path and the line of the flow it starts from, such
+     * as {@code report#1/parse#2, Reports.java:14}. The applications of each slice are numbered in the order their nodes
+     * are discovered, so two builds of the same graph give the same paths.
+     */
+    Optional<String> of(Node node)
     {
-        if (!paths.containsKey(application))
+        return node.getOrigin().map(origin ->
+            this.paths.get(origin) + outermost(origin).location().map(line -> ", " + line).orElse("")
+        );
+    }
+
+    private String number(SliceApplication application, Map<String, Integer> counts)
+    {
+        if (!this.paths.containsKey(application))
         {
             /* Enclosing applications first, so that report#1 is numbered before the parse#1 it applied */
-            String enclosing = application.enclosing().map(e -> path(e, counts, paths) + "/").orElse("");
+            String enclosing = application.enclosing().map(e -> this.number(e, counts) + "/").orElse("");
             String slice = application.slice().orElse("slice");
-            paths.put(application, enclosing + slice + "#" + counts.merge(slice, 1, Integer::sum));
+            this.paths.put(application, enclosing + slice + "#" + counts.merge(slice, 1, Integer::sum));
         }
-        return paths.get(application);
+        return this.paths.get(application);
+    }
+
+    private static SliceApplication outermost(SliceApplication application)
+    {
+        return application.enclosing().map(Origins::outermost).orElse(application);
     }
 }

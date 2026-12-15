@@ -163,8 +163,8 @@ It can also return what it opened, and leave the reading to the nodes that follo
 
 A slice can be given a name, as in `Slice.of("quote", in -> …)`, or `super("quote")` in the constructor of a class.
 
-When a flow can't be compiled, the error message tells which slice created the node at fault, as a path.
-For example, `Node Pipe(Quote.java:12) (in report#1/quote#2)` is about a node created by the second use of `quote` in the flow, which happened within the first use of `report`.
+Errors and logs tell which slice created the node they are about, as a path followed by the line of your flow that it starts from.
+For example, `Node Pipe(Quote.java:12) (in report#1/quote#2, Main.java:40)` is about a node created by the second use of `quote` in the flow, which happened within the first use of `report`, itself applied at line 40 of `Main.java`.
 The same information is available through `Node.getOrigin`.
 
 ## Sharing a Node Between Flows

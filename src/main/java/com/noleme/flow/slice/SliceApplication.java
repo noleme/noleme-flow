@@ -1,6 +1,7 @@
 package com.noleme.flow.slice;
 
 import com.noleme.flow.annotation.Experimental;
+import com.noleme.flow.internal.Location;
 
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -9,13 +10,14 @@ import java.util.function.Supplier;
  * One application of a slice, which the nodes it created have as their origin. Applying a slice twice gives two
  * applications, told apart by identity.
  * <p>
- * It belongs to the definition, for error messages and tools: no runtime reads it.
+ * It belongs to the definition, for error messages, logs and tools: no runtime reads it.
  */
 @Experimental
 public final class SliceApplication
 {
     private final Optional<String> slice;
     private final Optional<SliceApplication> enclosing;
+    private final Optional<String> location;
 
     private static final ScopedValue<SliceApplication> CURRENT = ScopedValue.newInstance();
 
@@ -23,6 +25,7 @@ public final class SliceApplication
     {
         this.slice = slice;
         this.enclosing = enclosing;
+        this.location = Location.ofSlice();
     }
 
     /**
@@ -39,6 +42,14 @@ public final class SliceApplication
     public Optional<SliceApplication> enclosing()
     {
         return this.enclosing;
+    }
+
+    /**
+     * @return the line of code that applied the slice, such as {@code Orders.java:42}, if it is known
+     */
+    public Optional<String> location()
+    {
+        return this.location;
     }
 
     /**
