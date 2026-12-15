@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.io.IOException;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
@@ -43,6 +44,23 @@ class RelatedStreamsContractTest
         ;
 
         Assertions.assertEquals(List.of(10, 20, 30), runtime.run(result).get(result));
+    }
+
+    /* A condition that fails fails the run, rather than leaving an endless stream without its end */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testASignalThatFails(Runtimes runtime)
+    {
+        var control = Flow.stream(() -> script(now("halt")));
+        var flow = Flow.stream(() -> endless(now(1)))
+            .until(control, _ -> { throw new IOException("unreadable"); })
+            .sink(_ -> {})
+        ;
+
+        var error = Assertions.assertThrows(RunException.class, () -> runtime.run(flow));
+
+        Assertions.assertInstanceOf(IOException.class, error.getCause());
+        Assertions.assertEquals("unreadable", error.getCause().getMessage());
     }
 
     /* The item that ends its own stream runs all of its steps */

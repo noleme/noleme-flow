@@ -435,7 +435,7 @@ class RandomTimedFlowsTest
                 case 3 -> {
                     int left = this.random.nextInt(4);
                     Predicate<Item> isLeftOut = item -> Math.floorMod(item.id.hashCode(), 4) == left;
-                    this.tell(name, step.node.interruptIf(isLeftOut), step.items.stream().filter(isLeftOut.negate()).toList(), step, step.name + " but a quarter");
+                    this.tell(name, step.node.interruptIf(isLeftOut::test), step.items.stream().filter(isLeftOut.negate()).toList(), step, step.name + " but a quarter");
                 }
                 case 4 -> {
                     var node = step.node.stream(item -> {

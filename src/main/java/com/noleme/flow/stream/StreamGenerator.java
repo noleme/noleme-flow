@@ -18,7 +18,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.function.Predicate;
 
 /**
  * Starts a stream: its supplier runs once per value of the node upstream, and the generator it creates yields this
@@ -139,15 +138,16 @@ public final class StreamGenerator<I, O> extends SimpleNode<Transformer<I, Gener
      * {@code CompilationException}.
      *
      * @param signal a node of another stream, or of this one
+     * @param condition tells whether a value of the signal ends this stream; it may throw, as any actor
      * @return this node
      */
     @Experimental
-    public <S> StreamGenerator<I, O> until(FlowOut<S> signal, Predicate<S> predicate)
+    public <S> StreamGenerator<I, O> until(FlowOut<S> signal, Transformer<S, Boolean> condition)
     {
         Objects.requireNonNull(signal, "signal cannot be null");
-        Objects.requireNonNull(predicate, "predicate cannot be null");
+        Objects.requireNonNull(condition, "condition cannot be null");
 
-        var match = signal.interruptIf(predicate.negate());
+        var match = signal.interruptIf(value -> !condition.transform(value));
         this.signals.add(match);
         this.relate(match);
         return this;

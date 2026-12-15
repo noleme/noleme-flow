@@ -3,7 +3,6 @@ package com.noleme.flow.interruption;
 import com.noleme.flow.actor.transformer.Transformer;
 
 import java.util.Objects;
-import java.util.function.Predicate;
 
 /**
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
@@ -11,15 +10,14 @@ import java.util.function.Predicate;
  */
 public class Interruption <I> implements Transformer<I, I>
 {
-    private final Predicate<I> predicate;
+    private final Transformer<I, Boolean> condition;
 
     /**
-     *
-     * @param predicate
+     * @param condition tells whether an input is interrupted; it may throw, which fails the step
      */
-    public Interruption(Predicate<I> predicate)
+    public Interruption(Transformer<I, Boolean> condition)
     {
-        this.predicate = Objects.requireNonNull(predicate, "An interruption predicate can't be null");
+        this.condition = Objects.requireNonNull(condition, "condition cannot be null");
     }
 
     /**
@@ -31,9 +29,9 @@ public class Interruption <I> implements Transformer<I, I>
     }
 
     @Override
-    public I transform(I input)
+    public I transform(I input) throws Exception
     {
-        if (this.predicate.test(input))
+        if (this.condition.transform(input))
             throw InterruptionException.interrupt();
         return input;
     }

@@ -111,7 +111,7 @@ public final class Flow
      * As {@link #from(Extractor)}, for an extractor that opens a resource. The runtime closes it as the run ends: see
      * {@link FlowOut#open}.
      *
-     * @param extractor opens the resource, once per run
+     * @param extractor opens the resource, once per run; returning null fails the run
      * @param <R> the type of the resource
      * @return the resulting Source node
      */

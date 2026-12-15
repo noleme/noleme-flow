@@ -20,7 +20,7 @@ public sealed interface Opening
         @Override
         public R extract() throws Exception
         {
-            return this.actor.extract();
+            return opened(this.actor.extract());
         }
     }
 
@@ -34,8 +34,16 @@ public sealed interface Opening
         @Override
         public R transform(I input) throws Exception
         {
-            return this.actor.transform(input);
+            return opened(this.actor.transform(input));
         }
+    }
+
+    /**
+     * Fails where there was nothing to open, rather than in the step that would read it.
+     */
+    private static <R> R opened(R resource)
+    {
+        return Objects.requireNonNull(resource, "what an open(…) returns cannot be null");
     }
 
     /**

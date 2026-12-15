@@ -43,6 +43,9 @@ classDef node stroke:#0f0;
 classDef disabled stroke-dasharray: 3 3;
 ```
 
+The condition is a step like any other, so it can read something in order to decide, e.g. `.interruptIf(path -> Files.size(path) == 0)`.
+If it throws, the run fails: a condition that can't tell isn't an interruption.
+
 If a `collect` ends up being blocked, the `Output` won't have any value for it: `has` returns `false`, and `get` returns `null`.
 
 ### In a Stream

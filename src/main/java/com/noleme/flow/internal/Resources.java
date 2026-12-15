@@ -13,12 +13,11 @@ final class Resources implements AutoCloseable
     private final List<Closing> open = new ArrayList<>();
 
     /**
-     * @param resource what the step opened, or null if there was nothing to open
+     * @param resource what the step opened
      */
     void opened(Slot slot, Object resource)
     {
-        if (resource != null)
-            this.open.add(new Closing(slot, (AutoCloseable) resource));
+        this.open.add(new Closing(slot, (AutoCloseable) resource));
     }
 
     boolean isOpenIn(Scope.Item item)

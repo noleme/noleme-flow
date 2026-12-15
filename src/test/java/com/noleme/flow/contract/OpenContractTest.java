@@ -32,6 +32,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
@@ -293,14 +294,24 @@ class OpenContractTest
         Assertions.assertEquals(0, this.desk.left());
     }
 
-    /* Nothing to open is a value like another */
+    /* The node that opened nothing is the one at fault, rather than the one that would read it. What was open is closed */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
-    void testNothingOpened(Runtimes runtime) throws Exception
+    void testNothingOpened(Runtimes runtime)
     {
-        var result = Flow.open(() -> (File) null).pipe(file -> file == null ? "none" : "one").collect();
+        var read = new AtomicInteger();
+        var from = Flow.open(() -> (File) null).name("source");
+        var through = Flow.open(() -> this.desk.open("a")).open(_ -> (File) null).name("entry");
 
-        Assertions.assertEquals("none", runtime.run(result).get(result));
+        for (FlowOut<File> opening : List.of(from, through))
+        {
+            var error = Assertions.assertThrows(RunException.class, () -> runtime.run(opening.sink(_ -> read.incrementAndGet())));
+
+            Assertions.assertTrue(error.getMessage().contains(opening.getName() + "("), error.getMessage());
+            Assertions.assertEquals("what an open(…) returns cannot be null", error.getCause().getMessage());
+        }
+        Assertions.assertEquals(0, read.get());
+        Assertions.assertEquals(0, this.desk.left());
     }
 
     /* It would be closed by the time it's read, wherever it went through before */
