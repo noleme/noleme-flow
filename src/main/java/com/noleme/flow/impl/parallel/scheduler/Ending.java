@@ -1,9 +1,9 @@
-package com.noleme.flow.impl.parallel;
+package com.noleme.flow.impl.parallel.scheduler;
 
 /**
  * How a slot ended. Every slot the parallel scheduler creates ends exactly once.
  */
-enum Ending
+public enum Ending
 {
     /** Its actor ran and returned. */
     COMPLETED,

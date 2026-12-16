@@ -1,4 +1,4 @@
-package com.noleme.flow.impl.parallel;
+package com.noleme.flow.impl.parallel.scheduler;
 
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
@@ -13,7 +13,7 @@ import java.util.Optional;
 /**
  * What the parallel scheduler asks of the loop that runs it.
  */
-sealed interface Command
+public sealed interface Command
 {
     /**
      * Run a slot, with its inputs read from the heap: from its item's parent scope for a generator activation.

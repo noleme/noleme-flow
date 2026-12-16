@@ -19,6 +19,8 @@ import com.noleme.flow.internal.model.Requirement;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
 import com.noleme.flow.internal.stream.StreamGroup;
+import com.noleme.flow.internal.stream.progress.Change;
+import com.noleme.flow.internal.stream.progress.RelatedItem;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.WriteableOutput;
 
@@ -396,18 +398,18 @@ final class SerialLoop
         for (var change = run.group.next(); change.isPresent(); change = run.group.next())
         {
             switch (change.get()) {
-                case StreamGroup.Change.Matched(var item, var left, var right) ->
+                case Change.Matched(var item, var left, var right) ->
                     this.derive(item, List.of(left, right), Arrays.asList(run.heap.held(left), run.heap.held(right)), run);
-                case StreamGroup.Change.WindowClosed(var item, var start, var values) ->
+                case Change.WindowClosed(var item, var start, var values) ->
                     this.derive(item, values, List.of(start, values.stream().map(run.heap::held).toList()), run);
-                case StreamGroup.Change.Resumed(var item, var step) -> this.resume(item, this.index.get(step), run);
-                case StreamGroup.Change.Abandoned(var item, var step) -> this.abandon(item, this.index.get(step), run);
-                case StreamGroup.Change.LetGo(var value) -> {
+                case Change.Resumed(var item, var step) -> this.resume(item, this.index.get(step), run);
+                case Change.Abandoned(var item, var step) -> this.abandon(item, this.index.get(step), run);
+                case Change.LetGo(var value) -> {
                     run.heap.letGo(value);
                     run.generators.letGo((Scope.Item) value.scope());
                     closeGenerators(run);
                 }
-                case StreamGroup.Change.Dropped(var value) -> run.heap.letGo(value);
+                case Change.Dropped(var value) -> run.heap.letGo(value);
             }
         }
     }
@@ -418,7 +420,7 @@ final class SerialLoop
      * @param sources the slots of the values it's made from
      * @param inputs what the actor that makes it takes
      */
-    private void derive(StreamGroup.Item item, List<Slot> sources, List<Object> inputs, Run run) throws StepFailure
+    private void derive(RelatedItem item, List<Slot> sources, List<Object> inputs, Run run) throws StepFailure
     {
         var scope = item.scope();
         int index = this.index.get(scope.generator());
@@ -434,7 +436,7 @@ final class SerialLoop
     /**
      * Runs the steps of an item that waited for others to be past it, and those that come after.
      */
-    private void resume(StreamGroup.Item item, int step, Run run) throws StepFailure
+    private void resume(RelatedItem item, int step, Run run) throws StepFailure
     {
         var paused = run.paused.remove(item);
         int generator = this.index.get(item.scope().generator());
@@ -458,7 +460,7 @@ final class SerialLoop
     /**
      * Gives up on the steps of an item that wait for what won't come. The item is replayed by another run: it isn't done.
      */
-    private void abandon(StreamGroup.Item item, int step, Run run) throws StepFailure
+    private void abandon(RelatedItem item, int step, Run run) throws StepFailure
     {
         var paused = run.paused.get(item);
         paused.waiting().remove(step);
@@ -770,14 +772,14 @@ final class SerialLoop
 
         /* The group of streams that runs, null outside of one, and the item that runs in it */
         StreamGroup group;
-        StreamGroup.Item item;
+        RelatedItem item;
         /* What that item doesn't run this time, and which of its steps wait for another stream, or won't run at all */
         final BitSet skipped = new BitSet();
         final Set<Integer> waiting = new TreeSet<>();
         final BitSet abandoned = new BitSet();
         /* The step whose wait is over, -1 if the item runs for the first time */
         int resumed = -1;
-        final Map<StreamGroup.Item, Paused> paused = new HashMap<>();
+        final Map<RelatedItem, Paused> paused = new HashMap<>();
 
         Run(Input input, WriteableOutput output, Heap heap, Resources resources, Generators generators, int steps, int depth)
         {

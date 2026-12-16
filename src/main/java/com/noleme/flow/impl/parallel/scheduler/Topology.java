@@ -1,0 +1,194 @@
+package com.noleme.flow.impl.parallel.scheduler;
+
+import com.noleme.flow.internal.execution.Scope;
+import com.noleme.flow.internal.execution.Slot;
+import com.noleme.flow.internal.model.CompiledFlow;
+import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.Requirement;
+import com.noleme.flow.internal.model.Step;
+import com.noleme.flow.internal.model.Unit;
+
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * What the compiled flow says of its steps and its streams, laid out for the scheduler. It never changes during a run.
+ */
+final class Topology
+{
+    private final CompiledFlow flow;
+    /* For each generator, what runs once per item of its stream; its steps, and the generators of the streams it starts */
+    private final Map<NodeId, List<Unit>> units = new HashMap<>();
+    private final Map<NodeId, List<NodeId>> members = new HashMap<>();
+    private final Map<NodeId, List<NodeId>> nested = new HashMap<>();
+    /* For each stream, those made from its items, directly or not */
+    private final Map<NodeId, Set<NodeId>> derived = new HashMap<>();
+    /* The steps that wait for another stream than their own to be past their item */
+    private final Set<NodeId> waits;
+
+    Topology(CompiledFlow flow)
+    {
+        this.flow = Objects.requireNonNull(flow, "flow cannot be null");
+        Unit.segments(flow.order()).forEach(this::add);
+        this.waits = flow.requirements().entrySet().stream()
+            .filter(step -> step.getValue().stream().anyMatch(requirement -> requirement instanceof Requirement.Passed))
+            .map(Map.Entry::getKey)
+            .collect(Collectors.toUnmodifiableSet())
+        ;
+    }
+
+    private void add(Unit.Segment segment)
+    {
+        this.units.put(segment.generator(), segment.units());
+        this.members.put(segment.generator(), segment.steps());
+        this.nested.put(segment.generator(), segment.units().stream()
+            .<NodeId>mapMulti((unit, generators) -> {
+                if (unit instanceof Unit.Segment(var generator, _))
+                    generators.accept(generator);
+            })
+            .toList()
+        );
+        /* A stream made from the items of others comes after them */
+        for (NodeId source : this.sources(segment.generator()))
+            this.derived.forEach((stream, made) -> {
+                if (stream.equals(source) || made.contains(source))
+                    made.add(segment.generator());
+            });
+        this.derived.put(segment.generator(), new LinkedHashSet<>());
+    }
+
+    /**
+     * @return the streams whose items make those of the generator's, none if it's read
+     */
+    private List<NodeId> sources(NodeId generator)
+    {
+        return switch (this.flow.steps().get(generator)) {
+            case Step.Match(_, _, var left, var right, _, _) -> List.of(this.flow.generatorOf(left.value()).orElseThrow(), this.flow.generatorOf(right.value()).orElseThrow());
+            case Step.AccumulateWindow(_, _, var input, _) -> List.of(this.flow.generatorOf(input).orElseThrow());
+            default -> List.of();
+        };
+    }
+
+    CompiledFlow flow()
+    {
+        return this.flow;
+    }
+
+    Step stepOf(Slot slot)
+    {
+        return this.flow.steps().get(slot.step());
+    }
+
+    /**
+     * @return what runs once per item of the generator's stream
+     */
+    List<Unit> unitsOf(NodeId generator)
+    {
+        return this.units.get(generator);
+    }
+
+    /**
+     * @return the steps that run once per item of the generator's stream, and not in a stream that the item starts
+     */
+    List<NodeId> stepsOf(NodeId generator)
+    {
+        return this.members.get(generator);
+    }
+
+    /**
+     * @return the generators of the streams that an item of the generator's stream starts
+     */
+    List<NodeId> startedBy(NodeId generator)
+    {
+        return this.nested.get(generator);
+    }
+
+    /**
+     * @return the streams made from the items of the generator's, directly or not
+     */
+    Set<NodeId> derivedFrom(NodeId generator)
+    {
+        return this.derived.get(generator);
+    }
+
+    int maxParallelism(NodeId generator)
+    {
+        return switch (this.flow.steps().get(generator)) {
+            case Step.Generate(_, _, _, var maxParallelism) -> maxParallelism;
+            case Step.Match(_, _, _, _, _, var maxParallelism) -> maxParallelism;
+            default -> 1;
+        };
+    }
+
+    /**
+     * @return whether the stream has a generator to activate: otherwise, it's made from the items of others
+     */
+    boolean isGenerated(NodeId generator)
+    {
+        return this.flow.steps().get(generator) instanceof Step.Generate;
+    }
+
+    /**
+     * @return whether some steps wait for other streams than their own
+     */
+    boolean hasWaits()
+    {
+        return !this.waits.isEmpty();
+    }
+
+    /**
+     * @return whether the slot waits for another stream than its own to be past its item
+     */
+    boolean waitsForStreams(Slot slot)
+    {
+        return this.waits.contains(slot.step());
+    }
+
+    /**
+     * The first slot of an item made from those of other streams isn't one: it runs in its item, as any other.
+     */
+    boolean isActivation(Slot slot)
+    {
+        return slot.scope() instanceof Scope.Item item && item.generator().equals(slot.step()) && this.isGenerated(slot.step());
+    }
+
+    /**
+     * A generator activation waits in the scope its stream runs within, any other slot in its own scope.
+     */
+    Scope waitsIn(Slot slot)
+    {
+        return this.isActivation(slot) ? ((Scope.Item) slot.scope()).parent() : slot.scope();
+    }
+
+    /**
+     * A generator's requirements are met once, before its first activation.
+     */
+    List<Requirement> requirements(Slot slot)
+    {
+        if (slot.scope() instanceof Scope.Item(_, _, var index) && this.isActivation(slot) && index > 0)
+            return List.of();
+        return this.flow.requirements().get(slot.step());
+    }
+
+    /**
+     * @return the instance of the generator's stream seen from {@code scope}: the one started in the scope among
+     *         {@code scope} and those enclosing it that the generator's stream runs within
+     */
+    StreamKey streamSeenFrom(Scope scope, NodeId generator)
+    {
+        return new StreamKey(generator, scope.ancestor(this.flow.enclosingOf(generator)));
+    }
+
+    /**
+     * @return the stream whose items an accumulator's slot reads
+     */
+    StreamKey accumulatedBy(Slot slot, Step.Accumulate accumulate)
+    {
+        return this.streamSeenFrom(slot.scope(), this.flow.generatorOf(accumulate.input()).orElseThrow());
+    }
+}

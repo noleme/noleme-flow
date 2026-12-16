@@ -1,7 +1,8 @@
-package com.noleme.flow.internal.stream;
+package com.noleme.flow.internal.stream.window;
 
 import com.noleme.flow.internal.model.EventTime;
 import com.noleme.flow.internal.model.Step;
+import com.noleme.flow.internal.stream.progress.RelatedItem;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -39,7 +40,7 @@ final class Kept
     /**
      * @return what is kept of the item
      */
-    Entry add(StreamGroup.Item item, Object key, Instant time)
+    Entry add(RelatedItem item, Object key, Instant time)
     {
         var entry = new Entry(item, key, time);
         this.byKey.computeIfAbsent(key, _ -> new TreeMap<>()).put(entry.rank(), entry);
@@ -54,7 +55,7 @@ final class Kept
      * Keeps an item that is preferred to those before it, which are kept for as long as an item too early to need this one
      * may come.
      */
-    void addLatest(StreamGroup.Item item, Object key, Instant time)
+    void addLatest(RelatedItem item, Object key, Instant time)
     {
         var entry = this.add(item, key, time);
         var sameKey = this.byKey.get(key);
@@ -71,7 +72,7 @@ final class Kept
         if (sameKey == null)
             return List.of();
         return sameKey.subMap(new Rank(this.firstNeededAt(time), 0), true, Rank.lastAt(this.lastNeededAt(time)), true).values().stream()
-            .sorted(Comparator.comparing(entry -> entry.item.scope().index()))
+            .sorted(Comparator.comparing(entry -> entry.item.index()))
             .toList()
         ;
     }
@@ -188,13 +189,13 @@ final class Kept
 
     static final class Entry
     {
-        final StreamGroup.Item item;
+        final RelatedItem item;
         final Object key;
         final Instant time;
         /* It related to an item of the other stream at least once */
         boolean matched;
 
-        private Entry(StreamGroup.Item item, Object key, Instant time)
+        private Entry(RelatedItem item, Object key, Instant time)
         {
             this.item = item;
             this.key = key;
@@ -203,7 +204,7 @@ final class Kept
 
         private Rank rank()
         {
-            return new Rank(this.time, this.item.scope().index());
+            return new Rank(this.time, this.item.index());
         }
     }
 }
