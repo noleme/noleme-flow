@@ -5,10 +5,10 @@ import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
-import com.noleme.flow.internal.Marker;
+import com.noleme.flow.internal.compiler.Marker;
 import com.noleme.flow.io.output.Recipient;
-import com.noleme.flow.node.Node;
 import com.noleme.flow.node.BiNode;
+import com.noleme.flow.node.Node;
 import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
 

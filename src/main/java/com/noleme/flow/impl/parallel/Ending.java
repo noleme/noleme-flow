@@ -1,0 +1,25 @@
+package com.noleme.flow.impl.parallel;
+
+/**
+ * How a slot ended. Every slot the parallel scheduler creates ends exactly once.
+ */
+enum Ending
+{
+    /** Its actor ran and returned. */
+    COMPLETED,
+    /** Its actor ran and asked to interrupt: the slots that take its value are blocked. */
+    INTERRUPTED,
+    /** It never ran, because a value it takes was interrupted or blocked. */
+    BLOCKED,
+    /** It never ran, because it waited for what another stream doesn't bring in this run, or takes a value that did. */
+    ABANDONED,
+    ;
+
+    /**
+     * @return whether the slot never ran
+     */
+    boolean isLost()
+    {
+        return this == BLOCKED || this == ABANDONED;
+    }
+}
