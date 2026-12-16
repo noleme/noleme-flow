@@ -1,0 +1,213 @@
+package com.noleme.flow.internal.model;
+
+import com.noleme.flow.state.FlowFingerprint;
+import com.noleme.flow.state.StepId;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+/**
+ * A flow compiled for execution, shared by every runtime.
+ *
+ * @param steps every step, by id
+ * @param order the steps in an order that respects every requirement, each stream segment as one unit, nested within
+ *              the segment of the stream that starts it
+ * @param requirements for each step, what it waits for: its inputs and the steps it waits for through
+ *                     {@code waitFor(…)}, each classified by the scope it reaches
+ * @param dependents for each step, the steps that wait for it
+ * @param generators for each step that runs once per stream item, the generator of the innermost stream it runs in; a
+ *                   generator maps to itself
+ * @param enclosing for each generator of a stream started once per item of another stream, that other stream's
+ *                  generator
+ * @param consumers for each step, how many steps take its value as an input, once each. A {@link Step.Match} isn't one:
+ *                  it takes a value as many times as it has matches
+ * @param stops for each step that ends a stream by completing, that stream's generator
+ * @param users for each stream without a life of its own, the streams that use it: those made from its items, those that wait
+ *              for it or read its latest value, and those it ends. It ends once they have no use for it. A stream with a sink,
+ *              an accumulation or any other step that nothing takes goes on to its own end, and isn't there
+ * @param times for the generator of each stream that is given a time, the {@link Step.ItemTime} step that tells it. A stream
+ *              made from the items of others takes its times from theirs, and isn't there
+ */
+public record CompiledFlow(
+    Map<NodeId, Step> steps,
+    List<Unit> order,
+    Map<NodeId, List<Requirement>> requirements,
+    Map<NodeId, List<NodeId>> dependents,
+    Map<NodeId, NodeId> generators,
+    Map<NodeId, NodeId> enclosing,
+    Map<NodeId, Integer> consumers,
+    Map<NodeId, NodeId> stops,
+    Map<NodeId, List<NodeId>> users,
+    Map<NodeId, NodeId> times
+)
+{
+    public CompiledFlow
+    {
+        steps = Map.copyOf(steps);
+        order = List.copyOf(order);
+        requirements = Map.copyOf(requirements);
+        dependents = Map.copyOf(dependents);
+        generators = Map.copyOf(generators);
+        enclosing = Map.copyOf(enclosing);
+        consumers = Map.copyOf(consumers);
+        stops = Map.copyOf(stops);
+        users = Map.copyOf(users);
+        times = Map.copyOf(times);
+    }
+
+    /**
+     * @return the generator whose stream the step runs in, if it runs once per item
+     */
+    public Optional<NodeId> generatorOf(NodeId step)
+    {
+        return Optional.ofNullable(this.generators.get(step));
+    }
+
+    /**
+     * @return the generator of the stream whose items start the generator's stream, if it isn't started once per run
+     */
+    public Optional<NodeId> enclosingOf(NodeId generator)
+    {
+        return Optional.ofNullable(this.enclosing.get(generator));
+    }
+
+    /**
+     * @return how many steps take the step's value as an input
+     */
+    public int consumersOf(NodeId step)
+    {
+        return this.consumers.getOrDefault(step, 0);
+    }
+
+    /**
+     * @return for each step whose value windows read, how many do: once each, at any time until they let go of it
+     */
+    public Map<NodeId, Integer> windows()
+    {
+        Map<NodeId, Integer> windows = new HashMap<>();
+        for (Step step : this.steps.values())
+        {
+            switch (step) {
+                case Step.Match(_, _, var left, var right, _, _) -> {
+                    windows.merge(left.value(), 1, Integer::sum);
+                    windows.merge(right.value(), 1, Integer::sum);
+                }
+                case Step.CombineLatestWithin(_, _, _, var latest, _, _) -> windows.merge(latest.value(), 1, Integer::sum);
+                default -> {}
+            }
+        }
+        return windows;
+    }
+
+    /**
+     * @return for each stream, those whose items have to be done before its own are, directly or not: those made from its
+     *         items, and those that the items that read its latest values in a window come from. Empty if none reads any
+     */
+    public Map<NodeId, Set<NodeId>> followers()
+    {
+        Map<NodeId, Set<NodeId>> direct = new HashMap<>();
+        boolean isAnyRead = false;
+        for (Step step : this.steps.values())
+        {
+            if (step instanceof Step.Match || step instanceof Step.AccumulateWindow)
+                step.inputs().forEach(input -> direct.computeIfAbsent(this.generators.get(input), _ -> new HashSet<>()).add(step.id()));
+            if (step instanceof Step.CombineLatestWithin(var id, _, _, var latest, _, _))
+            {
+                direct.computeIfAbsent(this.generators.get(latest.value()), _ -> new HashSet<>()).addAll(this.origins(this.generators.get(id)));
+                isAnyRead = true;
+            }
+        }
+        if (!isAnyRead)
+            return Map.of();
+
+        Map<NodeId, Set<NodeId>> all = new HashMap<>();
+        direct.forEach((stream, others) -> {
+            Deque<NodeId> left = new ArrayDeque<>(others);
+            Set<NodeId> seen = new HashSet<>();
+            while (!left.isEmpty())
+            {
+                NodeId other = left.poll();
+                if (seen.add(other))
+                    left.addAll(direct.getOrDefault(other, Set.of()));
+            }
+            all.put(stream, seen);
+        });
+        return all;
+    }
+
+    /**
+     * @return the generated streams that a stream's items come from: itself, if it's one
+     */
+    private Set<NodeId> origins(NodeId stream)
+    {
+        if (this.steps.get(stream) instanceof Step.Generate)
+            return Set.of(stream);
+        return this.steps.get(stream).inputs().stream()
+            .flatMap(input -> this.origins(this.generators.get(input)).stream())
+            .collect(Collectors.toSet())
+        ;
+    }
+
+    /**
+     * @return whether a stream is started once per item of another stream
+     */
+    public boolean nests()
+    {
+        return !this.enclosing.isEmpty();
+    }
+
+    /**
+     * @return each step's position in the order, which is the same each time the same graph is built and compiled from the same
+     *         nodes, unlike its id
+     */
+    public Map<NodeId, StepId> ranks()
+    {
+        Map<NodeId, StepId> ranks = new HashMap<>();
+        Unit.steps(this.order).forEach(step -> ranks.put(step, new StepId(ranks.size())));
+        return ranks;
+    }
+
+    /**
+     * @return a hash of what each step is, what it takes, what it waits for and what it relates to, by rank
+     */
+    public FlowFingerprint fingerprint()
+    {
+        var ranks = this.ranks();
+        var shape = Unit.steps(this.order)
+            .map(id -> {
+                var step = this.steps.get(id);
+                var inputs = step.inputs().stream().map(input -> ranks.get(input).rank()).toList();
+                var requirements = this.requirements.get(id).stream().map(requirement -> ranks.get(requirement.step()).rank()).sorted().toList();
+                var related = Stream.concat(
+                    switch (step) {
+                        case Step.CombineSoFar(_, _, _, var latest) -> Stream.of(latest);
+                        case Step.CombineLatestWithin(_, _, _, var latest, _, _) -> Stream.of(latest.key());
+                        default -> Stream.<NodeId>empty();
+                    },
+                    Stream.ofNullable(this.stops.get(id))
+                ).map(other -> ranks.get(other).rank()).toList();
+                return step.getClass().getSimpleName() + inputs + requirements + related;
+            })
+            .collect(Collectors.joining("\n"))
+        ;
+        try {
+            var hash = MessageDigest.getInstance("SHA-256").digest(shape.getBytes(StandardCharsets.UTF_8));
+            return new FlowFingerprint(HexFormat.of().formatHex(hash));
+        }
+        catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("every Java platform provides SHA-256", e);
+        }
+    }
+}

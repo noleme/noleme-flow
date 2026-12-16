@@ -3,7 +3,7 @@ package com.noleme.flow.impl.parallel;
 import com.noleme.flow.Flow;
 import com.noleme.flow.ParallelOptions;
 import com.noleme.flow.compiler.FlowCompiler;
-import com.noleme.flow.internal.Compiler;
+import com.noleme.flow.internal.compiler.Compiler;
 import com.noleme.flow.node.Node;
 
 import java.util.Collection;

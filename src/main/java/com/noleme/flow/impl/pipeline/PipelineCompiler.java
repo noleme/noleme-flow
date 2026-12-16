@@ -2,7 +2,7 @@ package com.noleme.flow.impl.pipeline;
 
 import com.noleme.flow.PipelineOptions;
 import com.noleme.flow.compiler.FlowCompiler;
-import com.noleme.flow.internal.Compiler;
+import com.noleme.flow.internal.compiler.Compiler;
 import com.noleme.flow.node.Node;
 
 import java.util.Collection;

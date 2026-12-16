@@ -1,6 +1,10 @@
 /**
  * Structures data-processing programs as a DAG of actors, compiled into a serial or a parallel runtime.
- * {@code com.noleme.flow.internal} holds the runtimes' shared core and is not exported.
+ * <p>
+ * {@code com.noleme.flow.internal} holds what the runtimes share, and is not exported: {@code compiler} turns a graph into
+ * the {@code model}, {@code execution} runs a single step of it, {@code heap} holds the values of a run, and {@code stream}
+ * the state of related streams. How a runtime goes through the model is in its own package, {@code impl.pipeline} or
+ * {@code impl.parallel}.
  */
 module com.noleme.flow
 {
