@@ -1,4 +1,4 @@
-package com.noleme.flow.impl.parallel;
+package com.noleme.flow.impl.parallel.scheduler;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.Pipe;

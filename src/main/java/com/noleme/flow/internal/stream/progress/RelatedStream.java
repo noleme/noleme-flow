@@ -1,0 +1,458 @@
+package com.noleme.flow.internal.stream.progress;
+
+import com.noleme.flow.Watermarks;
+import com.noleme.flow.internal.execution.Scope;
+import com.noleme.flow.internal.model.EventTime;
+import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.stream.StreamGroup;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.SequencedSet;
+import java.util.Set;
+import java.util.function.Predicate;
+
+/**
+ * How far a stream of a {@link StreamGroup} is, and whether it goes on.
+ */
+public final class RelatedStream
+{
+    private final NodeId generator;
+    /* Of a stream that is read, and has a time */
+    private final Optional<Watermarks> watermarks;
+    /* Only tells how long it has been quiet */
+    private final InstantSource clock;
+    private final StreamLog log;
+    /* The streams whose items make its own, empty for a stream that is read */
+    private final SequencedSet<RelatedStream> sources = new LinkedHashSet<>();
+    /* If it has no life of its own, those that use it: it ends once none that has one can */
+    private final List<RelatedStream> users = new ArrayList<>();
+    private final List<Gate> gates = new ArrayList<>();
+    private final List<Limit> limits = new ArrayList<>();
+    /* One of its steps ends another stream */
+    private boolean isSignal;
+
+    private long items;
+    /* How many have their time, or will never have one, in generation order */
+    private long told;
+    /* How many aren't closed, and how many of those have a step that waits for another stream */
+    private long running;
+    private long waiting;
+    /* The items that haven't passed every gate, from the first of them on */
+    private final Map<Long, RelatedItem> open = new HashMap<>();
+    private long firstOpen;
+    /* Up to its last item that has a time: once it's over, a gate that every item has passed says so */
+    private Instant watermark = EventTime.NONE_YET;
+    /* How far it can get in this run, if it's made from others that stopped, or that wait for some that did */
+    private Instant farthest = EventTime.COMPLETE;
+    /* Its generator is asked for an item: even if it's told to end meanwhile, it isn't over until that call is */
+    private boolean isRead;
+    /* No item is to come in this run */
+    private boolean hasEnded;
+    /* Nor in another: every window can close. Otherwise they stay open, and what isn't answered is left to that run */
+    private boolean hasNoMore;
+    /* Told to end where it is: what waits in it doesn't need the streams it waits for to go on */
+    private boolean isHalted;
+    /* If nothing with a time came of it the last time, since when, in wall-clock time */
+    private Optional<Instant> quietSince = Optional.empty();
+    /* How many items it had then: it isn't idle while one of them may still have a time */
+    private long beforeQuiet;
+    private boolean isIdle;
+
+    public RelatedStream(NodeId generator, Optional<Watermarks> watermarks, InstantSource clock)
+    {
+        this.generator = generator;
+        this.watermarks = watermarks;
+        this.clock = clock;
+        this.log = new StreamLog(generator, clock);
+    }
+
+    public void madeFrom(RelatedStream source)
+    {
+        this.sources.add(source);
+    }
+
+    public void usedBy(RelatedStream user)
+    {
+        this.users.add(user);
+    }
+
+    public void endsAnother()
+    {
+        this.isSignal = true;
+    }
+
+    public void add(Gate gate)
+    {
+        this.gates.add(gate);
+    }
+
+    /**
+     * What is read of it further than {@code distance} past {@code other} would only wait there. To call once each stream
+     * has its sources.
+     */
+    public void limit(RelatedStream other, Duration distance)
+    {
+        for (RelatedStream read : this.roots())
+        {
+            for (RelatedStream behind : other.roots())
+            {
+                if (read != behind)
+                    read.limits.add(new Limit(behind, distance));
+            }
+        }
+    }
+
+    /**
+     * @return the streams that are read for this one: itself, or those it comes from
+     */
+    private Set<RelatedStream> roots()
+    {
+        if (this.sources.isEmpty())
+            return Set.of(this);
+        var roots = new LinkedHashSet<RelatedStream>();
+        this.sources.forEach(source -> roots.addAll(source.roots()));
+        return roots;
+    }
+
+    /**
+     * Opens its next item, whose time isn't known.
+     */
+    public RelatedItem open()
+    {
+        var item = new RelatedItem(this, new Scope.Item(Scope.ROOT, this.generator, this.items++));
+        this.running++;
+        this.open.put(item.index(), item);
+        return item;
+    }
+
+    /**
+     * Opens its next item, made from those of others, which tell its time.
+     */
+    public RelatedItem openAt(Instant time)
+    {
+        var item = this.open();
+        item.follows(this.watermark);
+        this.told++;
+        this.setTime(item, time);
+        return item;
+    }
+
+    /**
+     * The time of an item is known, in generation order.
+     *
+     * @param time empty if the item will never have one
+     */
+    public void timed(RelatedItem item, Optional<Instant> time)
+    {
+        item.follows(this.watermark);
+        this.told++;
+        if (time.isEmpty())
+        {
+            this.quiet();
+            return;
+        }
+        this.quietSince = Optional.empty();
+        this.isIdle = false;
+        this.setTime(item, time.get());
+        this.watermark = EventTime.max(this.watermark, EventTime.minus(time.get(), this.watermarks.orElseThrow().lateness()));
+    }
+
+    private void setTime(RelatedItem item, Instant time)
+    {
+        item.setTime(time);
+        if (item.isLate())
+            this.log.late(item);
+    }
+
+    /**
+     * What came last of it has no time.
+     */
+    public void quiet()
+    {
+        var now = this.clock.instant();
+        if (this.quietSince.isEmpty())
+        {
+            this.quietSince = Optional.of(now);
+            this.beforeQuiet = this.items;
+        }
+        var quiet = Duration.between(this.quietSince.get(), now);
+        boolean wasIdle = this.isIdle;
+        this.isIdle = this.told >= this.beforeQuiet && this.watermarks.flatMap(Watermarks::idleAfter).filter(limit -> quiet.compareTo(limit) >= 0).isPresent();
+        if (this.isIdle && !wasIdle)
+            this.log.idle(quiet, now);
+    }
+
+    /**
+     * Its generator is asked for an item, or is back.
+     */
+    public void setRead(boolean isRead)
+    {
+        this.isRead = isRead;
+    }
+
+    /**
+     * No item is to come in this run.
+     *
+     * @param isComplete whether that also holds for the next one
+     */
+    public void end(boolean isComplete)
+    {
+        this.hasEnded = true;
+        this.hasNoMore = isComplete;
+    }
+
+    /**
+     * Ends it where it is.
+     */
+    public void halt()
+    {
+        this.hasEnded = true;
+        this.isHalted = true;
+    }
+
+    /**
+     * Goes as far as the streams that its items are made from.
+     *
+     * @return whether that is further than it was
+     */
+    public boolean reach(Instant watermark)
+    {
+        if (!watermark.isAfter(this.watermark))
+            return false;
+        this.watermark = watermark;
+        return true;
+    }
+
+    /**
+     * @param isIdle whether those that its items are made from are
+     * @param farthest how far they can get in this run
+     */
+    public void follow(boolean isIdle, Instant farthest)
+    {
+        this.isIdle = isIdle;
+        this.farthest = farthest;
+    }
+
+    /**
+     * An item went as far as it can for the time being.
+     *
+     * @param isPending which steps may still run
+     */
+    public void passed(RelatedItem item, Predicate<NodeId> isPending)
+    {
+        /* Nothing that waits comes before the step that tells the time: it was interrupted, or blocked */
+        if (!item.isTold() && this.watermarks.isPresent())
+            this.timed(item, Optional.empty());
+        for (Gate gate : this.gates)
+        {
+            if (!isPending.test(gate.step()))
+                gate.pass(item.index());
+        }
+        this.forgetPassed();
+    }
+
+    /**
+     * An item goes no further, because of what another stream doesn't bring.
+     *
+     * @param isAbandoned which steps won't run, although they would have
+     */
+    public void abandoned(RelatedItem item, Predicate<NodeId> isAbandoned)
+    {
+        for (Gate gate : this.gates)
+        {
+            if (isAbandoned.test(gate.step()))
+                gate.miss(item.index());
+        }
+    }
+
+    /**
+     * None of an item's steps is left to run.
+     */
+    public void itemClosed()
+    {
+        this.running--;
+        this.forgetPassed();
+    }
+
+    void itemWaits()
+    {
+        this.waiting++;
+    }
+
+    void itemWaited()
+    {
+        this.waiting--;
+    }
+
+    public void forgetPassed()
+    {
+        while (this.firstOpen < this.items)
+        {
+            for (Gate gate : this.gates)
+            {
+                if (!gate.isPassed(this.firstOpen))
+                    return;
+            }
+            this.open.remove(this.firstOpen++);
+        }
+    }
+
+    public boolean isOver()
+    {
+        return this.hasEnded && !this.isRead;
+    }
+
+    public boolean isComplete()
+    {
+        return this.isOver() && this.hasNoMore;
+    }
+
+    public boolean isHalted()
+    {
+        return this.isHalted;
+    }
+
+    /**
+     * @return whether it was told to end where it is, or is made from one that was
+     */
+    private boolean isGivenUp()
+    {
+        return this.isHalted || !this.sources.isEmpty() && this.sources.getFirst().isGivenUp();
+    }
+
+    /**
+     * @return whether anything may still happen in it, for which it may use others
+     */
+    private boolean isActive()
+    {
+        return this.isRead || this.running > this.waiting || !this.isGivenUp() && (!this.isOver() || this.waiting > 0);
+    }
+
+    /**
+     * @return whether it goes on to its own end, whoever uses it
+     */
+    public boolean hasItsOwnEnd()
+    {
+        return this.users.isEmpty();
+    }
+
+    /**
+     * @param seen the streams that were asked already: one has been found of no use so far, as streams that only use each
+     *             other don't need anything
+     * @return whether it goes on to its own end, or one that does can still use it, directly or through others
+     */
+    public boolean isNeeded(Set<RelatedStream> seen)
+    {
+        return this.hasItsOwnEnd() || this.users.stream().anyMatch(user -> seen.add(user) && user.isActive() && user.isNeeded(seen));
+    }
+
+    /**
+     * @return whether reading it further would only fill windows
+     */
+    public boolean isHeldBack()
+    {
+        var limit = this.limit();
+        if (limit.isEmpty())
+        {
+            this.log.notHeldBack();
+            return false;
+        }
+
+        /* It isn't asked, so nobody knows whether it's quiet */
+        if (!this.isIdle)
+            this.quietSince = Optional.empty();
+        this.log.heldBack(this.watermark, limit.get().other());
+        return true;
+    }
+
+    private Optional<Limit> limit()
+    {
+        for (Limit limit : this.limits)
+        {
+            if (limit.isReached(this.watermark))
+                return Optional.of(limit);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * @return whether it's its turn, whatever the others: it may end one of them
+     */
+    public boolean isAlwaysNext()
+    {
+        return this.isSignal;
+    }
+
+    /**
+     * @return whether it could be read, and isn't as far as {@code other}. If it had nothing the last time, or has no time, it
+     *         doesn't count
+     */
+    public boolean isBehind(RelatedStream other)
+    {
+        return !this.isOver() && this.watermarks.isPresent() && this.quietSince.isEmpty() && this.watermark.isBefore(other.watermark) && this.limit().isEmpty();
+    }
+
+    public NodeId generator()
+    {
+        return this.generator;
+    }
+
+    public Optional<Watermarks> watermarks()
+    {
+        return this.watermarks;
+    }
+
+    public StreamLog log()
+    {
+        return this.log;
+    }
+
+    Instant watermark()
+    {
+        return this.watermark;
+    }
+
+    /**
+     * @return how far it was before an item that hasn't passed every gate
+     */
+    Instant watermarkBefore(long item)
+    {
+        return this.open.get(item).before();
+    }
+
+    Instant farthest()
+    {
+        return this.farthest;
+    }
+
+    public boolean isIdle()
+    {
+        return this.isIdle;
+    }
+
+    long items()
+    {
+        return this.items;
+    }
+
+    /**
+     * @return how many items have their time, or will never have one, in generation order
+     */
+    long told()
+    {
+        return this.told;
+    }
+
+    public long running()
+    {
+        return this.running;
+    }
+}

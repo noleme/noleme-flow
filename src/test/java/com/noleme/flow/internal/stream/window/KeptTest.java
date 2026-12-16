@@ -1,9 +1,10 @@
-package com.noleme.flow.internal.stream;
+package com.noleme.flow.internal.stream.window;
 
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.model.EventTime;
 import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
+import com.noleme.flow.internal.stream.progress.RelatedItem;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -38,9 +39,9 @@ class KeptTest
         Assertions.assertTrue(kept.isEmpty());
     }
 
-    private static StreamGroup.Item item(long index)
+    private static RelatedItem item(long index)
     {
-        return new StreamGroup.Item(null, new Scope.Item(Scope.ROOT, GENERATOR, index));
+        return new RelatedItem(null, new Scope.Item(Scope.ROOT, GENERATOR, index));
     }
 
     private static Instant second(long seconds)

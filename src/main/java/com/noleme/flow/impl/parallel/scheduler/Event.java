@@ -1,4 +1,4 @@
-package com.noleme.flow.impl.parallel;
+package com.noleme.flow.impl.parallel.scheduler;
 
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.internal.execution.Outcome;
@@ -12,7 +12,7 @@ import java.util.Objects;
  * What the parallel scheduler learns about a slot it dispatched. An event carries no value, apart from the key or the time
  * of an item, so the scheduler can run apart from the workers and from what they produce.
  */
-sealed interface Event
+public sealed interface Event
 {
     Slot slot();
 

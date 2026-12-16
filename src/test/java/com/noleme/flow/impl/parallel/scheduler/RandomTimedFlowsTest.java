@@ -1,4 +1,4 @@
-package com.noleme.flow.impl.parallel;
+package com.noleme.flow.impl.parallel.scheduler;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
@@ -6,6 +6,7 @@ import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.impl.parallel.LoopRun;
 import com.noleme.flow.impl.pipeline.SerialRun;
 import com.noleme.flow.internal.compiler.Compiler;
 import com.noleme.flow.internal.execution.StepFailure;
@@ -14,7 +15,6 @@ import com.noleme.flow.internal.model.CompiledFlow;
 import com.noleme.flow.internal.model.EventTime;
 import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
-import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.OutputMap;
 import com.noleme.flow.node.Node;
 import org.junit.jupiter.api.Assertions;
@@ -42,7 +42,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -277,11 +276,7 @@ class RandomTimedFlowsTest
                     var replayed = new SchedulerReplayTest.Case("flow", flow, maxConcurrency, List.of(), SchedulerReplayTest.Oracle.MODEL, new OutputMap(), Optional.empty());
                     new SchedulerReplayTest.Replay(replayed, random::nextInt, () -> Integer.MAX_VALUE, "in a random order").run();
                 }
-                case PARALLEL -> {
-                    try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-                        new ParallelLoop(flow, Heap::new).run(Input.empty(), new OutputMap(), executor, maxConcurrency);
-                    }
-                }
+                case PARALLEL -> LoopRun.of(flow, maxConcurrency);
             }
             return null;
         });
