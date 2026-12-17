@@ -1,0 +1,135 @@
+package com.noleme.flow.internal.compiler;
+
+import com.noleme.flow.Join;
+import com.noleme.flow.Pipe;
+import com.noleme.flow.Sink;
+import com.noleme.flow.Source;
+import com.noleme.flow.Window;
+import com.noleme.flow.actor.transformer.BiTransformer;
+import com.noleme.flow.actor.transformer.Transformer;
+import com.noleme.flow.internal.definition.Marker;
+import com.noleme.flow.internal.model.EventTime;
+import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.Step;
+import com.noleme.flow.io.input.InputExtractor;
+import com.noleme.flow.io.output.Recipient;
+import com.noleme.flow.node.BiNode;
+import com.noleme.flow.node.Node;
+import com.noleme.flow.stream.StreamAccumulator;
+import com.noleme.flow.stream.StreamGenerator;
+import com.noleme.flow.stream.StreamJoin;
+import com.noleme.flow.stream.WindowAccumulator;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Function;
+
+/**
+ * Turns a node into the step that runs its actor, and into those that tell the keys of its window.
+ */
+final class Steps
+{
+    private Steps() {}
+
+    /**
+     * @param ids gives the id of each node of the graph
+     */
+    static Step of(Node node, NodeId id, Function<Node, NodeId> ids)
+    {
+        return switch (node) {
+            case Recipient<?> recipient -> new Step.Collect(id, recipient.getIdentifier(), ids.apply(recipient.getSimpleUpstream()));
+            case Source<?> source when source.getActor() instanceof InputExtractor<?> input -> new Step.ReadInput(id, input.getKey());
+            case Source<?> source -> new Step.Extract(id, source.getActor());
+            case Pipe<?, ?> pipe when pipe.getActor() instanceof Marker.Timed<?>(var time, var watermarks) -> new Step.ItemTime(id, erase(time), ids.apply(pipe.getSimpleUpstream()), watermarks);
+            case Pipe<?, ?> pipe -> new Step.Transform(id, erase(pipe.getActor()), ids.apply(pipe.getSimpleUpstream()));
+            case StreamJoin<?, ?, ?> join -> new Step.Match(id, erase(join.getActor()), left(join, id, ids), right(join, id, ids), span(join.getWindow()), join.getMaxParallelism());
+            case Join<?, ?, ?> join when join.getLast().isPresent() -> combineLast(join, join.getLast().get(), id, ids);
+            case Join<?, ?, ?> join -> new Step.Combine(id, erase(join.getActor()), ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
+            case Sink<?> sink -> new Step.Load(id, erase(sink.getActor()), ids.apply(sink.getSimpleUpstream()));
+            case StreamGenerator<?, ?> generator -> generate(id, erase(generator), ids);
+            case StreamAccumulator<?, ?> accumulator -> new Step.Accumulate(id, erase(accumulator.getActor()), ids.apply(accumulator.getSimpleUpstream()));
+            case WindowAccumulator<?, ?> accumulator -> new Step.AccumulateWindow(id, erase(accumulator.getActor()), ids.apply(accumulator.getSimpleUpstream()), accumulator.getWindow().size());
+        };
+    }
+
+    /**
+     * Waiting for the last value of all takes a window too, which starts at the beginning of time.
+     */
+    private static Step combineLast(Join<?, ?, ?> join, Window.LastValue last, NodeId id, Function<Node, NodeId> ids)
+    {
+        BiTransformer<Object, Object, Object> actor = erase(join.getActor());
+        return switch (last) {
+            case Window.Last<?>(_, var waits) when !waits -> new Step.CombineSoFar(id, actor, ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
+            case Window.Last<?> _ -> new Step.CombineLatestWithin(id, actor, left(join, id, ids), right(join, id, ids), new Step.Span(EventTime.FOREVER, Duration.ZERO), true);
+            case Window.KeyedLast<?, ?>(var window, var waits) -> new Step.CombineLatestWithin(id, actor, left(join, id, ids), right(join, id, ids), span(window), waits);
+        };
+    }
+
+    private static Step.Side left(BiNode join, NodeId id, Function<Node, NodeId> ids)
+    {
+        return new Step.Side(ids.apply(join.getUpstream1()), keyOf(id, "key"));
+    }
+
+    private static Step.Side right(BiNode join, NodeId id, Function<Node, NodeId> ids)
+    {
+        return new Step.Side(ids.apply(join.getUpstream2()), keyOf(id, "other key"));
+    }
+
+    private static Step.Span span(Window.Keyed<?, ?> window)
+    {
+        return new Step.Span(window.window().before(), window.window().after());
+    }
+
+    private static NodeId keyOf(NodeId join, String side)
+    {
+        return new NodeId(join.uid() + "/" + side, join.name().map(name -> name + "/" + side), join.label() + "/" + side);
+    }
+
+    private static Step.Generate generate(NodeId id, StreamGenerator<Object, ?> generator, Function<Node, NodeId> ids)
+    {
+        Optional<NodeId> input = Optional.ofNullable(generator.getSimpleUpstream()).map(ids);
+        return new Step.Generate(id, generator::produceGenerator, input, generator.getMaxParallelism());
+    }
+
+    /**
+     * @return the steps that tell the keys of a node's window, if it has one: they have no node of their own
+     */
+    static List<Step.ItemKey> keysOf(Node node, Step step)
+    {
+        return switch (node) {
+            case StreamJoin<?, ?, ?> join -> keysOf(step, join.getWindow().key(), join.getWindow().otherKey());
+            case Join<?, ?, ?> join when join.getLast().orElse(null) instanceof Window.KeyedLast<?, ?>(var window, _) -> keysOf(step, window.key(), window.otherKey());
+            /* Without keys, every item has the same */
+            case Join<?, ?, ?> _ -> keysOf(step, _ -> true, _ -> true);
+            default -> List.of();
+        };
+    }
+
+    private static List<Step.ItemKey> keysOf(Step step, Transformer<?, ?> key, Transformer<?, ?> otherKey)
+    {
+        return switch (step) {
+            case Step.Match(_, _, var left, var right, _, _) -> List.of(new Step.ItemKey(left.key(), erase(key), left.value()), new Step.ItemKey(right.key(), erase(otherKey), right.value()));
+            case Step.CombineLatestWithin(_, _, var input, var latest, _, _) -> List.of(new Step.ItemKey(input.key(), erase(key), input.value()), new Step.ItemKey(latest.key(), erase(otherKey), latest.value()));
+            default -> List.of();
+        };
+    }
+
+    /**
+     * @return the keys the step waits for: those of both sides for a join with a window, unless it takes what is there
+     */
+    static List<NodeId> requiredKeysOf(Step step)
+    {
+        return switch (step) {
+            case Step.Match(_, _, var left, var right, _, _) -> List.of(left.key(), right.key());
+            case Step.CombineLatestWithin(_, _, var input, var latest, _, var waits) -> waits ? List.of(input.key(), latest.key()) : List.of(input.key());
+            default -> List.of();
+        };
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T erase(Object value)
+    {
+        return (T) value;
+    }
+}

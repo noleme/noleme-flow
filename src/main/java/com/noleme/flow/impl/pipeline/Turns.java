@@ -1,0 +1,283 @@
+package com.noleme.flow.impl.pipeline;
+
+import com.noleme.flow.internal.execution.Scope;
+import com.noleme.flow.internal.execution.Slot;
+import com.noleme.flow.internal.execution.StepFailure;
+import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.Step;
+import com.noleme.flow.internal.stream.StreamGroup;
+import com.noleme.flow.internal.stream.progress.Change;
+import com.noleme.flow.internal.stream.progress.RelatedItem;
+
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.BitSet;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Predicate;
+
+/**
+ * The turns that the streams of a group take during a run. Each one activates a generator, and runs the item it generated as
+ * far as it goes, along with what follows from it: the matches it completes, the windows that close, and the items that
+ * waited for it. An item that waits for another stream is paused, and takes no turn.
+ */
+final class Turns
+{
+    private final Layout layout;
+    private final Walk walk;
+    private final StreamGroup group;
+    private final int[] generators;
+    private final Optional<Predicate<NodeId>> chosen;
+    /* The item that runs */
+    private RelatedItem item;
+    /* What that item doesn't run this time, and which of its steps wait for another stream, or won't run at all */
+    private final BitSet skipped = new BitSet();
+    private final Set<Integer> waiting = new TreeSet<>();
+    private final BitSet abandoned = new BitSet();
+    /* The step whose wait is over, -1 if the item runs for the first time */
+    private int resumed = -1;
+    private final Map<RelatedItem, Paused> paused = new HashMap<>();
+
+    /**
+     * @param chosen if present, whether a stream takes the turn it's offered; otherwise, the one that is behind the others does
+     */
+    Turns(Layout layout, Walk walk, StreamGroup group, int[] generators, Optional<Predicate<NodeId>> chosen)
+    {
+        this.layout = layout;
+        this.walk = walk;
+        this.group = group;
+        this.generators = generators;
+        this.chosen = chosen;
+    }
+
+    /**
+     * An item that waits for other streams.
+     *
+     * @param waiting the steps that do
+     * @param abandoned the steps that won't run
+     * @param blocked which steps an interruption blocked
+     */
+    private record Paused(Set<Integer> waiting, BitSet abandoned, boolean[] blocked) {}
+
+    StreamGroup group()
+    {
+        return this.group;
+    }
+
+    /**
+     * Runs the streams until each is over. As for a single one, a stream whose generator is blocked doesn't start.
+     */
+    void run() throws StepFailure
+    {
+        for (int generator : this.generators)
+        {
+            if (this.walk.interruptions().isBlocked(generator))
+                this.group.stopped(this.layout.ids[generator]);
+        }
+        this.settle();
+        boolean isAnyOpen = true;
+        while (isAnyOpen)
+            isAnyOpen = this.offerTurns();
+        this.group.finish();
+    }
+
+    /**
+     * Offers a turn to each stream that is read, and lets go of those that are over.
+     *
+     * @return whether any stream that is read wasn't over
+     */
+    private boolean offerTurns() throws StepFailure
+    {
+        boolean isAnyOpen = false;
+        boolean isAnyOffered = false;
+        for (int generator : this.generators)
+        {
+            var id = this.layout.ids[generator];
+            if (this.group.isOver(id))
+                this.walk.closeStream(generator, Scope.ROOT);
+            /* A stream made from the items of others gets its own from the turns of those */
+            else if (this.layout.steps[generator] instanceof Step.Generate)
+            {
+                isAnyOpen = true;
+                if (this.group.isHeldBack(id))
+                    continue;
+                isAnyOffered = true;
+                if (this.chosen.map(turns -> turns.test(id)).orElseGet(() -> this.group.isBehind(id)))
+                {
+                    this.walk.activate(generator, Scope.ROOT);
+                    this.settle();
+                }
+            }
+        }
+        if (isAnyOpen && !isAnyOffered)
+            throw new IllegalStateException("Internal error: each stream is held back by another among " + Arrays.stream(this.generators).mapToObj(generator -> this.layout.ids[generator]).toList());
+        return isAnyOpen;
+    }
+
+    /**
+     * Does everything that follows from the last turn.
+     */
+    private void settle() throws StepFailure
+    {
+        var heap = this.walk.heap();
+        for (var change = this.group.next(); change.isPresent(); change = this.group.next())
+        {
+            switch (change.get()) {
+                case Change.Matched(var item, var left, var right) -> this.derive(item, List.of(left, right), Arrays.asList(heap.held(left), heap.held(right)));
+                case Change.WindowClosed(var item, var start, var values) -> this.derive(item, values, List.of(start, values.stream().map(heap::held).toList()));
+                case Change.Resumed(var item, var step) -> this.resume(item, this.layout.indexOf(step));
+                case Change.Abandoned(var item, var step) -> this.abandon(item, this.layout.indexOf(step));
+                case Change.LetGo(var value) -> {
+                    heap.letGo(value);
+                    this.walk.generators().letGo((Scope.Item) value.scope());
+                    this.walk.closeGenerators();
+                }
+                case Change.Dropped(var value) -> heap.letGo(value);
+            }
+        }
+    }
+
+    /**
+     * Runs an item made from those of other streams.
+     *
+     * @param sources the slots of the values it's made from
+     * @param inputs what the actor that makes it takes
+     */
+    private void derive(RelatedItem item, List<Slot> sources, List<Object> inputs) throws StepFailure
+    {
+        this.item = item;
+        this.walk.generators().derived(item.scope(), sources.stream().map(source -> (Scope.Item) source.scope()).toList());
+        this.walk.derive(this.generatorOf(item), item.scope(), inputs);
+    }
+
+    /**
+     * Runs the steps of an item that waited for others to be past it, and those that come after.
+     */
+    private void resume(RelatedItem item, int step) throws StepFailure
+    {
+        var paused = this.paused.remove(item);
+        int generator = this.generatorOf(item);
+
+        this.item = item;
+        this.resumed = step;
+        this.waiting.addAll(paused.waiting());
+        this.waiting.remove(step);
+        this.abandoned.or(paused.abandoned());
+        this.walk.interruptions().restore(generator, paused.blocked());
+        /* Everything else already ran, or still waits */
+        this.skipped.set(generator + 1, this.layout.endOf(generator));
+        this.skipped.andNot(this.layout.after[step]);
+        this.waiting.forEach(waiting -> this.skipped.or(this.layout.after[waiting]));
+        this.skipped.or(this.abandoned);
+        this.walk.runItem(generator, item.scope());
+        this.resumed = -1;
+    }
+
+    /**
+     * Gives up on the steps of an item that wait for what won't come. The item is replayed by another run: it isn't done.
+     */
+    private void abandon(RelatedItem item, int step) throws StepFailure
+    {
+        var paused = this.paused.get(item);
+        paused.waiting().remove(step);
+        paused.abandoned().or(this.layout.after[step]);
+        this.walk.generators().keep(item.scope());
+        this.group.abandoned(item, id -> this.layout.after[step].get(this.layout.indexOf(id)));
+        if (paused.waiting().isEmpty())
+        {
+            this.paused.remove(item);
+            this.item = item;
+            this.walk.closeItem(this.generatorOf(item), item.scope());
+            this.group.closed(item);
+        }
+    }
+
+    private int generatorOf(RelatedItem item)
+    {
+        return this.layout.indexOf(item.scope().generator());
+    }
+
+    /**
+     * The item that a generator yielded is the one that runs.
+     */
+    void generated(NodeId generator)
+    {
+        this.item = this.group.generated(generator);
+    }
+
+    /**
+     * @return whether the item that runs already ran that step, or can't yet
+     */
+    boolean isSkipped(int step)
+    {
+        return this.skipped.get(step);
+    }
+
+    /**
+     * The item that runs is at a step that waits for another stream.
+     *
+     * @return whether it has to, which holds what comes after the step too
+     */
+    boolean mustWait(int step)
+    {
+        if (step == this.resumed || !this.group.mustWait(this.item, this.layout.ids[step]))
+            return false;
+        this.skipped.or(this.layout.after[step]);
+        this.waiting.add(step);
+        return true;
+    }
+
+    /**
+     * @return the last value that a {@link Step.CombineLatestWithin} reads for the item that runs
+     */
+    Optional<Object> latest(int step)
+    {
+        var latest = this.group.latest(this.item, this.layout.ids[step]);
+        latest.ifPresent(value -> this.walk.generators().read(this.item.scope(), (Scope.Item) value.scope()));
+        return latest.map(this.walk.heap()::held);
+    }
+
+    void timed(Instant time)
+    {
+        this.group.timed(this.item, Optional.of(time));
+    }
+
+    /**
+     * The item that runs reaches the windows that a step brings it to: those that keep it hold the value they relate, which
+     * is the one a key was told from, or the step's own.
+     */
+    void arrived(int step, Slot slot, Object value)
+    {
+        var related = this.layout.steps[step] instanceof Step.ItemKey(_, _, var input) ? new Slot(input, slot.scope()) : slot;
+        int windows = this.group.arrived(this.item, slot.step(), value);
+        for (int i = 0; i < windows; i++)
+        {
+            this.walk.heap().hold(related);
+            this.walk.generators().keep((Scope.Item) slot.scope());
+        }
+    }
+
+    /**
+     * The item that runs went as far as it goes for now: it's over, unless some of its steps wait.
+     */
+    void itemRan(int generator) throws StepFailure
+    {
+        var pending = (BitSet) this.abandoned.clone();
+        this.waiting.forEach(waiting -> pending.or(this.layout.after[waiting]));
+        this.group.passed(this.item, id -> pending.get(this.layout.indexOf(id)));
+        if (this.waiting.isEmpty())
+        {
+            this.walk.closeItem(generator, this.item.scope());
+            this.group.closed(this.item);
+        }
+        else
+            this.paused.put(this.item, new Paused(new TreeSet<>(this.waiting), (BitSet) this.abandoned.clone(), this.walk.interruptions().take(generator)));
+        this.skipped.clear();
+        this.abandoned.clear();
+        this.waiting.clear();
+    }
+}

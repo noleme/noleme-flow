@@ -11,7 +11,7 @@ import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.impl.parallel.ParallelCompiler;
 import com.noleme.flow.impl.parallel.ParallelRuntime;
 import com.noleme.flow.impl.pipeline.PipelineCompiler;
-import com.noleme.flow.internal.compiler.Opening;
+import com.noleme.flow.internal.definition.Opening;
 import com.noleme.flow.interruption.InterruptionException;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.input.InputExtractor;

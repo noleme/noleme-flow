@@ -1,4 +1,4 @@
-package com.noleme.flow.internal.compiler;
+package com.noleme.flow.internal.definition;
 
 import com.noleme.flow.actor.extractor.Extractor;
 import com.noleme.flow.actor.transformer.Transformer;
