@@ -1,4 +1,4 @@
-package com.noleme.flow.internal.compiler;
+package com.noleme.flow.internal.definition;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.node.Node;

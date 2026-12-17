@@ -1,6 +1,6 @@
 package com.noleme.flow.node;
 
-import com.noleme.flow.internal.compiler.Location;
+import com.noleme.flow.internal.definition.Location;
 import com.noleme.flow.slice.SliceApplication;
 
 import java.util.*;

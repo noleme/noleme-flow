@@ -1,0 +1,174 @@
+package com.noleme.flow.impl.parallel;
+
+import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.impl.parallel.scheduler.Command;
+import com.noleme.flow.internal.execution.Generators;
+import com.noleme.flow.internal.execution.Outcome;
+import com.noleme.flow.internal.execution.Scope;
+import com.noleme.flow.internal.execution.Slot;
+import com.noleme.flow.internal.execution.StepFailure;
+import com.noleme.flow.internal.heap.Heap;
+import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.Step;
+import com.noleme.flow.io.output.WriteableOutput;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * The values of a run: what its steps read, and what is kept of what they return. Owned by the loop's thread.
+ */
+final class RunValues
+{
+    private final ValueUses uses;
+    private final Heap heap;
+    private final Generators generators;
+    private final WriteableOutput output;
+
+    RunValues(ValueUses uses, Heap heap, Generators generators, WriteableOutput output)
+    {
+        this.uses = uses;
+        this.heap = heap;
+        this.generators = generators;
+        this.output = output;
+    }
+
+    /**
+     * @return what a generator activation takes: only the one that creates the generator reads its input, once, in the scope
+     *         its stream runs within
+     */
+    List<Object> activation(Step step, Scope.Item item, boolean isCreated)
+    {
+        return isCreated ? List.of() : this.consume(step, item.parent());
+    }
+
+    /**
+     * @return what the step takes
+     */
+    List<Object> inputs(Step step, Scope scope, Command.Reads reads)
+    {
+        return switch (reads) {
+            case Command.Reads.Items(var count) -> {
+                NodeId input = step.inputs().getFirst();
+                yield List.of(this.heap.consumeAll(input, this.uses.flow().generatorOf(input).orElseThrow(), scope, count));
+            }
+            case Command.Reads.Pair(var left, var right) -> Arrays.asList(this.readOnce(left), this.readOnce(right));
+            case Command.Reads.Window(var start, var values) -> List.of(start, values.stream().map(this::readOnce).toList());
+            case Command.Reads.Latest(var value) -> {
+                value.ifPresent(latest -> this.generators.read((Scope.Item) scope, (Scope.Item) latest.scope()));
+                var inputs = this.consume(step, scope);
+                inputs.add(value.map(this.heap::held));
+                yield inputs;
+            }
+            case Command.Reads.Nothing _ -> {
+                var inputs = this.consume(step, scope);
+                if (step instanceof Step.CombineSoFar(_, _, _, var read))
+                    inputs.add(this.heap.latest(read));
+                yield inputs;
+            }
+        };
+    }
+
+    /**
+     * Reads a value that the reader has held, and lets go of it.
+     */
+    private Object readOnce(Slot slot)
+    {
+        Object value = this.heap.held(slot);
+        this.heap.letGo(slot);
+        return value;
+    }
+
+    private List<Object> consume(Step step, Scope scope)
+    {
+        List<Object> inputs = new ArrayList<>();
+        for (NodeId input : step.inputs())
+            inputs.add(this.heap.consume(input, scope));
+        return inputs;
+    }
+
+    /**
+     * Keeps what a step returned, for those that read it.
+     */
+    void record(Outcome outcome) throws StepFailure
+    {
+        switch (outcome) {
+            case Outcome.Completed(var slot, var value) -> {
+                if (this.uses.flow().steps().get(slot.step()) instanceof Step.Collect(_, var identifier, _))
+                    this.output.set(identifier, value);
+                this.keep(slot, value);
+            }
+            case Outcome.Generated(var slot, _, var next) -> {
+                if (next instanceof Next.Item<?>(var value, var onDone))
+                {
+                    onDone.ifPresent(callback -> this.generators.generated((Scope.Item) slot.scope(), callback));
+                    this.keep(slot, value);
+                }
+            }
+            case Outcome.Timed(var slot, var value, _) -> this.keep(slot, value);
+            case Outcome.Interrupted _, Outcome.Failed _ -> {}
+        }
+    }
+
+    private void keep(Slot slot, Object value) throws StepFailure
+    {
+        int consumers = this.uses.consumersOf(slot.step());
+        if (this.uses.isLatestRead(slot.step()))
+        {
+            this.generators.keep((Scope.Item) slot.scope());
+            Optional<Slot> outdated = this.heap.pushLatest(slot, value, consumers);
+            if (outdated.isPresent())
+                this.generators.letGo((Scope.Item) outdated.get().scope());
+        }
+        else if (this.uses.isOpened(slot.step()))
+            this.heap.pushOpened(slot, value, consumers);
+        else
+            this.heap.push(slot, value, consumers);
+    }
+
+    /**
+     * An item is made from the values of others, which it holds until it reads them.
+     */
+    void derived(Scope.Item item, List<Slot> sources)
+    {
+        sources.forEach(this.heap::share);
+        this.generators.derived(item, sources.stream().map(source -> (Scope.Item) source.scope()).toList());
+    }
+
+    void held(Slot value, int windows)
+    {
+        for (int i = 0; i < windows; i++)
+        {
+            this.heap.hold(value);
+            this.generators.keep((Scope.Item) value.scope());
+        }
+    }
+
+    /**
+     * @param isDone whether the window has no more use for the value. Otherwise, its item is never done
+     */
+    void released(Slot value, boolean isDone) throws StepFailure
+    {
+        this.heap.letGo(value);
+        if (isDone)
+            this.generators.letGo((Scope.Item) value.scope());
+    }
+
+    /**
+     * Lets go of what is left in an item: inputs of blocked steps. Only what its accumulators read is kept.
+     */
+    void itemClosed(Scope.Item item) throws StepFailure
+    {
+        boolean accumulated = this.retain(new Slot(item.generator(), item));
+        for (NodeId step : this.uses.stepsOf(item.generator()))
+            accumulated |= this.retain(new Slot(step, item));
+        this.generators.itemClosed(item, accumulated);
+    }
+
+    private boolean retain(Slot slot)
+    {
+        return this.heap.retain(slot, this.uses.accumulatorsOf(slot.step()));
+    }
+}

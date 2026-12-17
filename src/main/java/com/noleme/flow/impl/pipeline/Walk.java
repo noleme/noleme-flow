@@ -1,0 +1,363 @@
+package com.noleme.flow.impl.pipeline;
+
+import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.internal.execution.Closing;
+import com.noleme.flow.internal.execution.Generators;
+import com.noleme.flow.internal.execution.Outcome;
+import com.noleme.flow.internal.execution.Resources;
+import com.noleme.flow.internal.execution.Scope;
+import com.noleme.flow.internal.execution.Slot;
+import com.noleme.flow.internal.execution.StepExecution;
+import com.noleme.flow.internal.execution.StepFailure;
+import com.noleme.flow.internal.heap.Heap;
+import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.Step;
+import com.noleme.flow.internal.model.Unit;
+import com.noleme.flow.internal.stream.StreamGroup;
+import com.noleme.flow.io.input.Input;
+import com.noleme.flow.io.output.WriteableOutput;
+
+import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Predicate;
+
+/**
+ * One run of a flow: a walk over its {@link Layout}, which holds the state of the run. Its arrays are indexed like the
+ * layout's.
+ */
+final class Walk
+{
+    private final Layout layout;
+    private final Input input;
+    private final WriteableOutput output;
+    private final Heap heap;
+    private final Resources resources;
+    private final Generators generators;
+    private final Optional<Predicate<NodeId>> chosenTurns;
+    private final InstantSource clock;
+    private final Interruptions interruptions;
+    /*
+     * For each generator, how many items its latest stream generated, whether it won't generate more, and its instance: the
+     * run's Generators only know those to close, since most have nothing to
+     */
+    private final long[] items;
+    private final boolean[] ended;
+    private final Generator<?>[] instances;
+    /* The related streams that run, null outside of a group */
+    private Turns turns;
+
+    Walk(Layout layout, Input input, WriteableOutput output, Heap heap, Resources resources, Generators generators, Optional<Predicate<NodeId>> chosenTurns, InstantSource clock)
+    {
+        this.layout = layout;
+        this.input = input;
+        this.output = output;
+        this.heap = heap;
+        this.resources = resources;
+        this.generators = generators;
+        this.chosenTurns = chosenTurns;
+        this.clock = clock;
+        this.interruptions = new Interruptions(layout);
+        this.items = new long[layout.steps.length];
+        this.ended = new boolean[layout.steps.length];
+        this.instances = new Generator<?>[layout.steps.length];
+    }
+
+    void run() throws StepFailure
+    {
+        this.runUnits(0, this.layout.steps.length, Scope.ROOT);
+    }
+
+    /**
+     * Runs the steps of one scope, in order: the root scope, or one item. A segment runs its whole stream in place, and
+     * a group all of its streams.
+     *
+     * @param from the first index of the scope's units
+     * @param to the index after its last one
+     */
+    private void runUnits(int from, int to, Scope scope) throws StepFailure
+    {
+        for (int i = from; i < to; i++)
+        {
+            /* The steps that an item can't run yet, or already ran */
+            if (this.turns != null && this.turns.isSkipped(i))
+                i += this.layout.segmentSizes[i];
+            else if (this.layout.groups[i] != null)
+            {
+                int[] generators = this.layout.generators[i];
+                this.runGroup(this.layout.groups[i], generators);
+                /* The streams' steps, which ran once per item: the segments of a group follow each other */
+                i = this.layout.endOf(generators[generators.length - 1]) - 1;
+            }
+            else if (this.layout.steps[i] instanceof Step.Generate)
+            {
+                this.runStream(i, scope);
+                i += this.layout.segmentSizes[i];
+            }
+            else
+                this.runStep(i, scope, from, to);
+        }
+    }
+
+    private void runStep(int index, Scope scope, int from, int to) throws StepFailure
+    {
+        if (this.interruptions.isBlocked(index) || this.layout.after[index] != null && this.turns.mustWait(index))
+            return;
+
+        var slot = new Slot(this.layout.ids[index], scope);
+        this.apply(index, StepExecution.execute(this.layout.steps[index], slot, this.inputs(index, scope), this.input, Optional.empty()), from, to);
+    }
+
+    private List<Object> inputs(int index, Scope scope)
+    {
+        var step = this.layout.steps[index];
+        var required = this.layout.inputs[index];
+        List<Object> inputs = new ArrayList<>(required.length);
+        if (step instanceof Step.Accumulate)
+        {
+            int generator = this.layout.streams[index];
+            inputs.add(this.heap.consumeAll(required[0], this.layout.ids[generator], scope, this.items[generator]));
+            return inputs;
+        }
+
+        for (NodeId input : required)
+            inputs.add(this.heap.consume(input, scope));
+        if (step instanceof Step.CombineSoFar(_, _, _, var read))
+            inputs.add(this.heap.latest(read));
+        else if (step instanceof Step.CombineLatestWithin)
+            inputs.add(this.turns.latest(index));
+        return inputs;
+    }
+
+    /**
+     * Runs a stream to its end. One whose generator is blocked doesn't start, and its generator isn't created. Its
+     * accumulators then receive no items.
+     *
+     * @param parent the scope the stream runs within
+     */
+    private void runStream(int generator, Scope parent) throws StepFailure
+    {
+        this.items[generator] = 0;
+        this.ended[generator] = this.interruptions.isBlocked(generator);
+        while (!this.ended[generator])
+        {
+            if (this.chosenTurns.isEmpty() || this.chosenTurns.get().test(this.layout.ids[generator]))
+                this.activate(generator, parent);
+        }
+        this.closeStream(generator, parent);
+    }
+
+    private void runGroup(Unit.Group group, int[] generators) throws StepFailure
+    {
+        this.turns = new Turns(this.layout, this, new StreamGroup(this.layout.flow, group, this.clock), generators, this.chosenTurns);
+        this.turns.run();
+        this.turns = null;
+    }
+
+    /**
+     * Calls a stream's generator once, and runs the item it generated, if any.
+     */
+    void activate(int index, Scope parent) throws StepFailure
+    {
+        var id = this.layout.ids[index];
+        Optional<Generator<?>> generator = Optional.ofNullable(this.instances[index]);
+        List<Object> inputs = generator.isEmpty() ? this.inputs(index, parent) : List.of();
+
+        var scope = new Scope.Item(parent, id, this.items[index]);
+        var slot = new Slot(id, scope);
+        switch (StepExecution.execute(this.layout.steps[index], slot, inputs, this.input, generator)) {
+            case Outcome.Failed(_, var error) -> throw new StepFailure(slot, error);
+            /* The supplier itself interrupted: the stream doesn't start */
+            case Outcome.Interrupted _ -> this.stopped(index);
+            case Outcome.Completed _, Outcome.Timed _ -> throw new IllegalStateException("A generator step completed without generating: " + id);
+            case Outcome.Generated(_, var created, var next) -> {
+                if (generator.isEmpty())
+                    this.created(index, scope, created);
+                switch (next) {
+                    case Next.Item<?>(var value, var onDone) -> {
+                        this.items[index]++;
+                        onDone.ifPresent(callback -> this.generators.generated(scope, callback));
+                        if (this.isRelated(index))
+                            this.turns.generated(id);
+                        this.keep(index, slot, value);
+                        this.runItem(index, scope);
+                    }
+                    /* The next activation tries the same item again */
+                    case Next.Skip<?> _ -> {
+                        if (this.isRelated(index))
+                            this.turns.group().skipped(id);
+                    }
+                    case Next.Stop<?> _ -> this.stopped(index);
+                    case Next.End<?> _ -> {
+                        this.ended[index] = true;
+                        if (this.isRelated(index))
+                            this.turns.group().ended(id);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * @return whether the generator's stream is one of those that take turns, and not one that their items start
+     */
+    private boolean isRelated(int generator)
+    {
+        return this.turns != null && this.layout.levels[generator] == 0;
+    }
+
+    private void created(int index, Scope.Item scope, Generator<?> generator)
+    {
+        this.instances[index] = generator;
+        if (generator instanceof AutoCloseable)
+            this.generators.created(Generators.streamOf(scope), generator);
+    }
+
+    /**
+     * A generator stopped, or its supplier interrupted: its stream won't generate again, although it may have more items.
+     */
+    private void stopped(int generator)
+    {
+        this.ended[generator] = true;
+        if (this.isRelated(generator))
+            this.turns.group().stopped(this.layout.ids[generator]);
+    }
+
+    /**
+     * Ends a stream of the root scope where it is, because an item says so.
+     */
+    private void stop(int generator)
+    {
+        this.ended[generator] = true;
+        if (this.turns != null)
+            this.turns.group().stop(this.layout.ids[generator]);
+    }
+
+    /**
+     * Runs an item made from those of other streams.
+     *
+     * @param inputs what the actor that makes it takes
+     */
+    void derive(int index, Scope.Item scope, List<Object> inputs) throws StepFailure
+    {
+        this.items[index] = scope.index() + 1;
+        var outcome = StepExecution.execute(this.layout.steps[index], new Slot(scope.generator(), scope), inputs, this.input, Optional.empty());
+        this.apply(index, outcome, index + 1, this.layout.endOf(index));
+        this.runItem(index, scope);
+    }
+
+    /**
+     * Runs an item as far as it goes: to its end, unless some of its steps wait for another stream.
+     *
+     * @param generator the index of the segment's generator, whose steps are the indices right after it
+     */
+    void runItem(int generator, Scope.Item scope) throws StepFailure
+    {
+        this.runUnits(generator + 1, this.layout.endOf(generator), scope);
+        if (this.isRelated(generator))
+            this.turns.itemRan(generator);
+        else
+            this.closeItem(generator, scope);
+    }
+
+    /**
+     * Lets go of an item whose steps all ran, or won't.
+     */
+    void closeItem(int generator, Scope.Item scope) throws StepFailure
+    {
+        this.interruptions.clear(generator);
+
+        /* Values left in the item are inputs of blocked steps: only those its accumulators read are kept */
+        boolean accumulated = this.heap.retain(new Slot(this.layout.ids[generator], scope), this.layout.accumulators[generator]);
+        /* A nested stream's values live in its own items, which retained them as they closed */
+        for (int i = generator + 1; i < this.layout.endOf(generator); i = this.layout.endOf(i))
+            accumulated |= this.heap.retain(new Slot(this.layout.ids[i], scope), this.layout.accumulators[i]);
+
+        Closing.runAll(this.resources.closedWith(scope));
+        this.generators.itemClosed(scope, accumulated);
+        this.closeGenerators();
+    }
+
+    /**
+     * Lets go of the generator of a stream that is over, if it was created and wasn't already.
+     */
+    void closeStream(int generator, Scope parent) throws StepFailure
+    {
+        if (this.instances[generator] instanceof AutoCloseable)
+        {
+            this.generators.streamClosed(new Slot(this.layout.ids[generator], parent));
+            this.closeGenerators();
+        }
+        this.instances[generator] = null;
+    }
+
+    void closeGenerators() throws StepFailure
+    {
+        for (var closing = this.generators.nextClosing(); closing.isPresent(); closing = this.generators.nextClosing())
+            closing.get().run();
+    }
+
+    /**
+     * @param from the first index an interruption may block, the rest of the run being out of its scope
+     * @param to the index after the last one an interruption may block
+     */
+    private void apply(int index, Outcome outcome, int from, int to) throws StepFailure
+    {
+        switch (outcome) {
+            case Outcome.Completed(var slot, var value) -> {
+                if (this.layout.steps[index] instanceof Step.Collect(_, var identifier, _))
+                    this.output.set(identifier, value);
+                if (this.layout.opens[index])
+                    this.resources.opened(slot, value);
+                this.keep(index, slot, value);
+                if (this.layout.stops[index] >= 0)
+                    this.stop(this.layout.stops[index]);
+            }
+            case Outcome.Timed(var slot, var value, var time) -> {
+                /* Only related streams have a use for it */
+                if (this.turns != null)
+                    this.turns.timed(time);
+                this.keep(index, slot, value);
+            }
+            case Outcome.Interrupted _ -> this.interruptions.block(index, from, to);
+            case Outcome.Failed(var slot, var error) -> throw new StepFailure(slot, error);
+            case Outcome.Generated(var slot, _, _) -> throw new IllegalStateException("Only a generator step generates: " + slot.step());
+        }
+    }
+
+    private void keep(int index, Slot slot, Object value) throws StepFailure
+    {
+        int consumers = this.layout.consumers[index] + this.layout.windows[index];
+        if (this.layout.latest[index])
+        {
+            this.generators.keep((Scope.Item) slot.scope());
+            var outdated = this.heap.pushLatest(slot, value, consumers);
+            if (outdated.isPresent())
+                this.generators.letGo((Scope.Item) outdated.get().scope());
+            this.closeGenerators();
+        }
+        else if (this.layout.opens[index])
+            this.heap.pushOpened(slot, value, consumers);
+        else
+            this.heap.push(slot, value, consumers);
+        if (this.layout.arrives[index])
+            this.turns.arrived(index, slot, value);
+    }
+
+    Heap heap()
+    {
+        return this.heap;
+    }
+
+    Generators generators()
+    {
+        return this.generators;
+    }
+
+    Interruptions interruptions()
+    {
+        return this.interruptions;
+    }
+}

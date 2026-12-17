@@ -1,7 +1,7 @@
 package com.noleme.flow.slice;
 
 import com.noleme.flow.annotation.Experimental;
-import com.noleme.flow.internal.compiler.Location;
+import com.noleme.flow.internal.definition.Location;
 
 import java.util.Optional;
 import java.util.function.Supplier;
