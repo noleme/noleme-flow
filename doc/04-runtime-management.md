@@ -206,6 +206,9 @@ var pipeline = Flow.createPipeline(new PipelineOptions().withStore(codecs), leng
 var parallel = Flow.createParallel(ParallelOptions.of(Concurrency.of(4)).withStore(codecs), lengths);
 ```
 
+> 🚨 After an `OutOfMemoryError`, the threads of the JVM itself may have died, in which case a parallel run may never return.
+> With `-XX:+ExitOnOutOfMemoryError`, the process ends instead, and can be started again.
+
 ### Codecs
 
 `Codecs` say which values leave memory, and how each one turns into bytes and back.

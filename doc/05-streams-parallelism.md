@@ -72,6 +72,7 @@ They may come from different threads though, so it shouldn't rely on thread-loca
 
 There are a few more things to know when writing one:
 * after a skip, `next` is called again immediately ; a generator that has nothing to provide yet should wait for a moment before skipping, e.g. with the timeout of a poll, otherwise the runtime will spin
+* in a pipeline, streams that relate to one another share a single thread, so the others wait along with it ; they then run for as long before it is called again, so the shorter the timeout, the sooner its next item is noticed
 * an exception makes the run fail, whether it is thrown by `next` or by the function creating the generator
 * an [interruption](/doc/03-control-flow-interruption.md#from-an-actor) is the same thing as `Next.stop()`, and the stream is empty if it comes from the function creating the generator
 * the value of an item can be `null`, but `next` itself can't return `null`
