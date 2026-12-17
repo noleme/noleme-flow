@@ -16,6 +16,7 @@ import com.noleme.flow.state.Storage;
 import com.noleme.flow.state.store.MapStore;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.time.InstantSource;
 import java.util.ArrayList;
@@ -169,6 +170,51 @@ class SerialLoopTest
         Assertions.assertFalse(heap.holdsItemValues());
     }
 
+    /* Its generator waits each time, as for a queue that is empty: the others would wait with it at each of their items */
+    @Test
+    void testAQuietStreamDoesntSlowTheOthersDown() throws Exception
+    {
+        var quiet = Flow.stream(() -> this.quiet("quiet", Integer.MAX_VALUE));
+        var sink = Flow.stream(() -> this.numbers("stream", 200)).until(quiet, _ -> true).sink(_ -> {});
+
+        this.run(sink);
+
+        Assertions.assertEquals(201, Collections.frequency(this.calls, "stream"));
+        Assertions.assertTrue(Collections.frequency(this.calls, "quiet") < 50, () -> "asked " + Collections.frequency(this.calls, "quiet") + " times");
+    }
+
+    /* Otherwise this would never end */
+    @Test
+    @Timeout(20)
+    void testAQuietStreamIsStillHeardWhileOthersHaveItems() throws Exception
+    {
+        var signal = Flow.stream(() -> this.quiet("signal", 3));
+        var sink = Flow.stream(() -> this.numbers("stream", Integer.MAX_VALUE)).until(signal, _ -> true).sink(_ -> {});
+
+        this.run(sink);
+
+        Assertions.assertEquals(4, Collections.frequency(this.calls, "signal"));
+    }
+
+    /* None can rely on the items of another to be asked again */
+    @Test
+    @Timeout(20)
+    void testStreamsThatAreAllQuietAreAskedAgain() throws Exception
+    {
+        var signal = Flow.stream(() -> this.quiet("signal", 5));
+        var sink = Flow.stream(() -> this.quiet("stream", Integer.MAX_VALUE)).until(signal, _ -> true).sink(_ -> {});
+
+        this.run(sink);
+
+        Assertions.assertEquals(6, Collections.frequency(this.calls, "signal"));
+        Assertions.assertEquals(5, Collections.frequency(this.calls, "stream"), 1);
+    }
+
+    private void run(Node node) throws Exception
+    {
+        new SerialLoop(Compiler.compile(List.of(node)), Heap::new).run(Input.empty(), new OutputMap());
+    }
+
     private void run(Node node, Predicate<NodeId> turns) throws Exception
     {
         new SerialLoop(Compiler.compile(List.of(node)), Heap::new, Optional.of(turns), InstantSource.system()).run(Input.empty(), new OutputMap());
@@ -183,6 +229,21 @@ class SerialLoopTest
         return () -> {
             this.calls.add(name);
             return next[0] < last ? Next.item(++next[0]) : Next.end();
+        };
+    }
+
+    /**
+     * Waits for nothing {@code skips} times, then generates items without end, and records each call under {@code name}.
+     */
+    private Generator<Integer> quiet(String name, int skips)
+    {
+        int[] asked = { 0 };
+        return () -> {
+            this.calls.add(name);
+            if (asked[0]++ >= skips)
+                return Next.item(asked[0]);
+            Thread.sleep(10);
+            return Next.skip();
         };
     }
 }

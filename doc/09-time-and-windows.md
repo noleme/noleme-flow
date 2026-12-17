@@ -184,6 +184,7 @@ There are a few things to consider when choosing it:
 The runtime keeps an item for as long as a window may need it, and discards it afterwards.
 In a join that gives every match, the stream that is ahead isn't read any further than what the other one can match, which means that catching up on a day's worth of items doesn't load a day's worth of items.
 With `latest` and `soFar`, the stream they look into isn't held back, so it is best if that's the smaller of the two.
+The parallel runtime reads it as fast as it can, which means that after some downtime, it may end up entirely in memory.
 What they keep is one value per key, along with those that the other stream hasn't reached yet.
 
 As a result, the distance of a window is what determines its cost: with a year, a year of items is kept, and none of these is [done](/doc/05-streams-parallelism.md#knowing-when-an-item-is-done) until then.

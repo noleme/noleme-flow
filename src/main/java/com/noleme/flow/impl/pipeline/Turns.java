@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 /**
@@ -41,6 +42,15 @@ final class Turns
     /* The step whose wait is over, -1 if the item runs for the first time */
     private int resumed = -1;
     private final Map<RelatedItem, Paused> paused = new HashMap<>();
+    /* Whether the last turn gave an item */
+    private boolean hadItem;
+    /* For how long the turns that gave an item ran, in nanoseconds, and for each generator, what that has to reach before its
+       next turn */
+    private long ran = 0;
+    private long lastTurnEnd = System.nanoTime();
+    private final long[] rests;
+    /* A skip that took less didn't wait: the order of turns only depends on the clock for generators that do */
+    private static final long A_WAIT = TimeUnit.MILLISECONDS.toNanos(1);
 
     /**
      * @param chosen if present, whether a stream takes the turn it's offered; otherwise, the one that is behind the others does
@@ -52,6 +62,7 @@ final class Turns
         this.group = group;
         this.generators = generators;
         this.chosen = chosen;
+        this.rests = new long[layout.ids.length];
     }
 
     /**
@@ -94,6 +105,7 @@ final class Turns
     {
         boolean isAnyOpen = false;
         boolean isAnyOffered = false;
+        boolean hadAnyItem = false;
         for (int generator : this.generators)
         {
             var id = this.layout.ids[generator];
@@ -106,16 +118,39 @@ final class Turns
                 if (this.group.isHeldBack(id))
                     continue;
                 isAnyOffered = true;
-                if (this.chosen.map(turns -> turns.test(id)).orElseGet(() -> this.group.isBehind(id)))
+                if (this.chosen.map(turns -> turns.test(id)).orElseGet(() -> this.rests[generator] <= this.ran && this.group.isBehind(id)))
                 {
-                    this.walk.activate(generator, Scope.ROOT);
-                    this.settle();
+                    this.takeTurn(generator);
+                    hadAnyItem |= this.hadItem;
                 }
             }
         }
         if (isAnyOpen && !isAnyOffered)
             throw new IllegalStateException("Internal error: each stream is held back by another among " + Arrays.stream(this.generators).mapToObj(generator -> this.layout.ids[generator]).toList());
+        /* Those that rest are the only ones that may have something */
+        if (!hadAnyItem)
+            Arrays.fill(this.rests, 0);
         return isAnyOpen;
+    }
+
+    /**
+     * Asks a stream for an item. One that waited for nothing made the others wait too: they run for as long before it's asked
+     * again.
+     */
+    private void takeTurn(int generator) throws StepFailure
+    {
+        this.hadItem = false;
+        this.walk.activate(generator, Scope.ROOT);
+        this.settle();
+
+        /* Next to nothing happens between two turns: reading the clock once for each is enough */
+        long now = System.nanoTime();
+        long elapsed = now - this.lastTurnEnd;
+        this.lastTurnEnd = now;
+        if (this.hadItem)
+            this.ran += elapsed;
+        else if (elapsed >= A_WAIT)
+            this.rests[generator] = this.ran + elapsed;
     }
 
     /**
@@ -207,6 +242,7 @@ final class Turns
     void generated(NodeId generator)
     {
         this.item = this.group.generated(generator);
+        this.hadItem = true;
     }
 
     /**
