@@ -62,9 +62,17 @@ Integer value = (Integer) output.get("my_result");
 
 Sampling allows you to inspect the data flowing through a node without necessarily making it a final output of the flow. This is often used for debugging or monitoring.
 
+`sample(name)` collects the node's value under `name`, like `collect(name)` does, but returns the node itself, so the flow can go on from it. It is available on `Source`, `Pipe`, `Join` and `StreamAccumulator`.
+
 ```java
-// Note: sampling features are often implementation-specific or experimental.
-// Check the specific FlowRuntime for sampling capabilities.
+var flow = Flow.from(() -> 1)
+    .sample("raw")              // collected as "raw", the flow goes on
+    .pipe(i -> i * 10)
+    .collect("result");
+
+var output = Flow.runAsPipeline(flow);
+output.get("raw");    // 1
+output.get("result"); // 10
 ```
 
 ### The `Output` Object
