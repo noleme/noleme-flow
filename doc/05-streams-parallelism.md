@@ -326,7 +326,12 @@ With the `PipelineRuntime`, this requires an actor or a generator that reacts to
 
 ## Parallel Runtime
 
-The `ParallelRuntime` runs any node that can satisfy its input at the same time as the others, without any change required on the flow:
+The `ParallelRuntime` runs any node that can satisfy its input at the same time as the others, without any change required on the flow.
+
+It isn't always the faster one, as each item has to go back and forth between threads:
+* start with the `PipelineRuntime`, which goes through hundreds of thousands of items per second, or millions if their steps are short
+* switch to the `ParallelRuntime` if the steps wait, e.g. for a database or an API, or if each item takes a few hundred microseconds of computing or more
+* it handles up to 60,000 to 100,000 items per second, whatever the parallelism: beyond that, an item should hold more work, e.g. a batch of lines instead of a single one
 
 ```java
 /* These two sources don't depend on each other, so they will run at the same time */
@@ -369,10 +374,39 @@ The two settings work together: the `Concurrency` determines how many actors can
 For a stream [within another one](#streams-within-streams), this applies to each instance of the stream.
 The latter has no effect on the `PipelineRuntime`.
 
+### Keeping Items in Order
+
+With several items in progress, nothing says which one ends first.
+When the order matters for some of them, e.g. the events of a same customer, `setMaxParallelism` accepts a second argument which tells the key of an item:
+
+```java
+var flow = Flow
+    .stream(() -> new QueueGenerator(connect("orders")))
+    .setMaxParallelism(8, Message::customer) // up to 8 customers at the same time, each of them in order
+    .pipe(Order::parse)
+    .sink(database::save)
+;
+```
+
+Items with the same key go through the stream one at a time, in the order they were generated, while the ones with other keys run beside them.
+An item that waits for its turn doesn't take the place of another, so a customer with a lot of orders doesn't slow the others down.
+There is a limit to this: once 16 items per unit of parallelism are waiting, the generator isn't called until some of them have gone through.
+
+There are a few things to know about keys:
+* an item whose key is `null` doesn't have one, and never waits for its turn
+* a key can't be an array, as it would only be equal to itself
+* for a stream within another one, each instance of the stream has its own keys
+
+If the stream [has a time](/doc/09-time-and-windows.md), its items tell it without waiting for their turn, and so do the steps before `timed`.
+Its `timed` should typically come first, and anything that depends on the order after it.
+The items produced by a `join` with a window keep the key of their left side, in the order the matches are found.
+An item that waits for another stream lets the next ones with the same key go on in the meantime, up to the step where it waits: they go through it in order.
+
+> 💡 This only orders the items of a single run: after a restart, a generator typically provides again those that weren't [done](#knowing-when-an-item-is-done).
+
 ### Things to Keep in Mind
 
 * actors can be called from several threads: nothing special is needed if they are stateless, otherwise they need to be thread-safe
 * actors must not modify the values they receive, as several nodes may be reading the same instance
-* items of a stream can end in a different order than the one they were generated in, although an accumulator will receive them in the right one
+* items of a stream can end in a different order than the one they were generated in, unless [they have the same key](#keeping-items-in-order), although an accumulator will receive them in the right one
 * an actor that blocks (e.g. waiting on an HTTP response) counts as a running node, so I/O-heavy flows will typically need a larger `Concurrency` than the number of processors
-* parallelism has a cost, a flow made of very short actors is likely to run faster on the `PipelineRuntime`

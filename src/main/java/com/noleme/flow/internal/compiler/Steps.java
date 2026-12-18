@@ -89,7 +89,7 @@ final class Steps
     private static Step.Generate generate(NodeId id, StreamGenerator<Object, ?> generator, Function<Node, NodeId> ids)
     {
         Optional<NodeId> input = Optional.ofNullable(generator.getSimpleUpstream()).map(ids);
-        return new Step.Generate(id, generator::produceGenerator, input, generator.getMaxParallelism());
+        return new Step.Generate(id, generator::produceGenerator, input, generator.getMaxParallelism(), generator.getLane().map(Steps::<Transformer<Object, Object>>erase));
     }
 
     /**

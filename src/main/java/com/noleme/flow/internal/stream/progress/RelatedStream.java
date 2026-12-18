@@ -433,6 +433,17 @@ public final class RelatedStream
         return this.farthest;
     }
 
+    /**
+     * @return the time that it has got to, whether anything comes of it or not: that of the clock went on as much since it's quiet
+     */
+    public Instant elapsed()
+    {
+        var elapsed = this.quietSince.map(since -> EventTime.plus(this.watermark, Duration.between(since, this.clock.instant()))).orElse(this.watermark);
+        for (RelatedStream source : this.sources)
+            elapsed = EventTime.max(elapsed, source.elapsed());
+        return elapsed;
+    }
+
     public boolean isIdle()
     {
         return this.isIdle;

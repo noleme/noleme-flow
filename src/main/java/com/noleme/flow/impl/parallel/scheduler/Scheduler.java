@@ -36,7 +36,9 @@ import java.util.function.Predicate;
  *     ahead to be read, what an item waits for, and which items come from those of other streams. An item that only waits
  *     for another stream doesn't count against its own stream's {@code maxParallelism}, until its steps go on.</li>
  *     <li>Ready slots are pulled through {@link #poll(int)}, oldest first, with at most {@code maxConcurrency} in flight.
- *     A stream has at most {@code maxParallelism} items open, its outstanding activation counting as one.</li>
+ *     A stream has at most {@code maxParallelism} items at work, its outstanding activation counting as one.</li>
+ *     <li>Items of a stream with the same lane run one at a time, in generation order. One that waits for its turn is open,
+ *     and doesn't count as being at work.</li>
  *     <li>After a failure, nothing more is dispatched, and events only bring slots back from flight.</li>
  * </ul>
  * Every slot it creates ends exactly once, every item and every stream closes exactly once, and once nothing is in
@@ -122,7 +124,7 @@ public final class Scheduler
                 item -> this.streams.tell(slot, item, Optional.of(time)),
                 () -> this.complete(slot, null)
             );
-            case Event.Activated(var slot, var next) -> this.activated(slot, next);
+            case Event.Activated(var slot, var next, var lane) -> this.activated(slot, next, lane);
             case Event.Closed(var holder) -> this.lifecycle.closed(holder);
         }
         return this.conclude();
@@ -213,7 +215,7 @@ public final class Scheduler
      * An activation ended: an item takes the stream's next index and opens, a skip leaves the index to the next
      * activation, which is then the same slot again, and an end exhausts the stream.
      */
-    private void activated(Slot slot, Event.Yield next)
+    private void activated(Slot slot, Event.Yield next, Optional<Object> lane)
     {
         if (!(slot.scope() instanceof Scope.Item scope && this.topology.isActivation(slot)))
             throw new IllegalStateException("only a generator activation generates, not " + slot);
@@ -235,7 +237,11 @@ public final class Scheduler
         }
         this.slots.end(slot, Ending.COMPLETED);
         if (next == Event.Yield.ITEM)
-            this.lifecycle.openItem(stream, scope, group.map(related -> related.generated(generator)));
+        {
+            var item = group.map(related -> related.generated(generator));
+            item.ifPresent(related -> related.setLane(lane));
+            this.lifecycle.openItem(stream, scope, item, lane);
+        }
     }
 
     /**

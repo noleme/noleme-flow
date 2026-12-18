@@ -78,7 +78,7 @@ public final class StepExecution
             var next = generator.next();
             if (next == null)
                 throw new IllegalStateException("The generator of " + step.id() + " returned null from next(): it returns Next.end() to end its stream");
-            return new Outcome.Generated(slot, generator, next);
+            return new Outcome.Generated(slot, generator, next, lane(step, next));
         }
         /* The items already generated go on */
         catch (InterruptionException _) {
@@ -92,8 +92,22 @@ public final class StepExecution
         }
     }
 
+    private static Optional<Object> lane(Step.Generate step, Next<?> next) throws Exception
+    {
+        if (step.lane().isEmpty() || !(next instanceof Next.Item<?>(var value, _)))
+            return Optional.empty();
+        try {
+            return Optional.ofNullable(comparable(step.lane().get().transform(value)));
+        }
+        /* As a generator, it would end the stream */
+        catch (InterruptionException e) {
+            throw new IllegalStateException("The key that orders the items of " + step.id() + " can't interrupt: an item without one has null", e);
+        }
+    }
+
     /**
-     * An array only equals itself: with the bytes of a record as a key, a window would find nothing, and say nothing.
+     * An array only equals itself: with the bytes of a record as a key, a window would find nothing, and items would run in any order,
+     * without a word.
      */
     private static Object comparable(Object key)
     {

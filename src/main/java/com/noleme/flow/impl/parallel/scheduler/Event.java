@@ -1,5 +1,6 @@
 package com.noleme.flow.impl.parallel.scheduler;
 
+import java.util.Optional;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Slot;
@@ -28,12 +29,12 @@ public sealed interface Event
             case Outcome.Timed(var slot, _, var time) -> new Timed(slot, time);
             case Outcome.Interrupted(var slot) -> new Ended(slot, Ending.INTERRUPTED);
             case Outcome.Failed(var slot, var error) -> new Aborted(slot, error);
-            case Outcome.Generated(var slot, _, var next) -> new Activated(slot, switch (next) {
+            case Outcome.Generated(var slot, _, var next, var lane) -> new Activated(slot, switch (next) {
                 case Next.Item<?> _ -> Yield.ITEM;
                 case Next.Skip<?> _ -> Yield.SKIP;
                 case Next.Stop<?> _ -> Yield.STOP;
                 case Next.End<?> _ -> Yield.END;
-            });
+            }, lane);
         };
     }
 
@@ -83,9 +84,15 @@ public sealed interface Event
      * A generator activation ran.
      *
      * @param next what the generator yielded
+     * @param lane if it's an item, its lane, if it has one
      */
-    record Activated(Slot slot, Yield next) implements Event
+    record Activated(Slot slot, Yield next, Optional<Object> lane) implements Event
     {
+        public Activated(Slot slot, Yield next)
+        {
+            this(slot, next, Optional.empty());
+        }
+
         public Activated
         {
             Objects.requireNonNull(slot, "slot cannot be null");

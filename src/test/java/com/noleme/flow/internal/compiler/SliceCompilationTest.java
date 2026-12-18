@@ -114,7 +114,7 @@ class SliceCompilationTest
     {
         var step = switch (flow.steps().get(id)) {
             /* The supplier is a new object in each compilation */
-            case Step.Generate(_, _, var input, var maxParallelism) -> "Generate[" + input + ", " + maxParallelism + "]";
+            case Step.Generate(_, _, var input, var maxParallelism, _) -> "Generate[" + input + ", " + maxParallelism + "]";
             case Step other -> other.toString();
         };
         return String.join(" | ",

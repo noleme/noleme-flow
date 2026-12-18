@@ -10,9 +10,11 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.SequencedSet;
 
 /**
  * The state of a stream: its open items, those to come, and whether more may.
@@ -22,9 +24,10 @@ final class OpenStream
     private final StreamKey key;
     private final int maxParallelism;
     private final Map<Long, OpenItem> openItems = new LinkedHashMap<>();
-    /* How many of those count against the cap, and those that wait to do so again */
+    private final Lanes lanes = new Lanes();
+    /* How many of those count against the cap, and those whose turn it is, that wait to do so */
     private int places;
-    private final Deque<OpenItem> returning = new ArrayDeque<>();
+    private final SequencedSet<OpenItem> returning = new LinkedHashSet<>();
     /* The items that come next, if they're made from those of other streams */
     private final Deque<Queued> queued = new ArrayDeque<>();
     /* By index, the times of items whose predecessors don't all have theirs, and the first index without one */
@@ -43,6 +46,10 @@ final class OpenStream
     /* It is over, and what it holds is being closed */
     private boolean isClosing;
     private boolean isClosed;
+
+    /* shortcut: how many items may wait for their turn, per place. An option, once a flow needs another trade-off between a
+       busy key that slows the others down, and memory */
+    static final int WAITING_PER_PLACE = 16;
 
     OpenStream(StreamKey key, int maxParallelism)
     {
@@ -116,11 +123,22 @@ final class OpenStream
         return this.places + (this.isActivated ? 1 : 0) < this.maxParallelism;
     }
 
+    /**
+     * @return whether it can have one more item: its lanes are full otherwise, or its places are
+     */
+    boolean canOpen()
+    {
+        return this.hasPlace() && this.lanes.waiting() < this.maxParallelism * WAITING_PER_PLACE;
+    }
+
     OpenItem open(OpenItem item)
     {
         if (this.openItems.putIfAbsent(item.scope().index(), item) != null)
             throw new IllegalStateException("item " + item.scope() + " opened twice");
-        this.places++;
+        if (this.lanes.enter(item))
+            this.places++;
+        else
+            item.leavePlace();
         return item;
     }
 
@@ -131,15 +149,14 @@ final class OpenStream
     {
         var next = this.queued.remove();
         this.items = next.item().scope().index() + 1;
-        return this.open(new OpenItem(next.item().scope(), Optional.of(next.item()), Optional.of(next.reads()), unfinished));
+        return this.open(new OpenItem(next.item().scope(), next.item().lane(), Optional.of(next.item()), Optional.of(next.reads()), unfinished));
     }
 
     void close(OpenItem item)
     {
         if (this.openItems.remove(item.scope().index()) == null)
             throw new IllegalStateException("item " + item.scope() + " closes, but isn't open");
-        if (item.isPlaced())
-            this.places--;
+        this.leavePlace(item);
     }
 
     /**
@@ -169,20 +186,27 @@ final class OpenStream
     }
 
     /**
-     * An item that only waits for other streams gives its place back.
+     * An item that is over, or only waits for other streams, gives its place back, and its turn.
      */
     void leavePlace(OpenItem item)
     {
-        item.leavePlace();
-        this.places--;
+        if (item.isPlaced())
+        {
+            item.leavePlace();
+            this.places--;
+        }
+        else
+            this.returning.remove(item);
+        this.lanes.leave(item).ifPresent(this.returning::add);
     }
 
     /**
-     * An item that has no place has something to run again.
+     * An item that has no place has something to run: it waits for one, once it's its turn.
      */
     void returns(OpenItem item)
     {
-        this.returning.add(item);
+        if (this.lanes.enter(item))
+            this.returning.add(item);
     }
 
     boolean hasReturning()
@@ -191,14 +215,14 @@ final class OpenStream
     }
 
     /**
-     * Gives a place to the first of the items that have something to run again.
+     * Gives a place to the first of the items that wait for one.
      *
      * @return what it runs
      */
     List<Slot> placeReturning()
     {
         this.places++;
-        return this.returning.remove().takePlace();
+        return this.returning.removeFirst().takePlace();
     }
 
     void tell(Told time)

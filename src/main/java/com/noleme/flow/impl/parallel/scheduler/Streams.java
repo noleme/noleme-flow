@@ -99,6 +99,24 @@ final class Streams
     }
 
     /**
+     * @return the outermost of the items a slot runs in that has no place, if there is one: the slot can't run
+     */
+    Optional<OpenItem> unplaced(Slot slot)
+    {
+        if (!this.topology.mayHoldItems())
+            return Optional.empty();
+
+        Optional<OpenItem> unplaced = Optional.empty();
+        for (var scope = this.topology.waitsIn(slot); scope instanceof Scope.Item item; scope = item.parent())
+        {
+            var open = this.get(item);
+            if (!open.isPlaced())
+                unplaced = Optional.of(open);
+        }
+        return unplaced;
+    }
+
+    /**
      * The item may only wait for other streams from here on.
      */
     void mayRest(OpenItem item)
@@ -107,13 +125,13 @@ final class Streams
     }
 
     /**
-     * Takes the place of each item that only waits for other streams.
+     * Takes the place, and the turn, of each item that only waits for other streams.
      */
     void rest()
     {
         for (OpenItem item : this.resting)
         {
-            if (item.isResting() && item.isPlaced())
+            if (item.isResting())
                 this.get(StreamKey.of(item.scope())).leavePlace(item);
         }
         this.resting.clear();

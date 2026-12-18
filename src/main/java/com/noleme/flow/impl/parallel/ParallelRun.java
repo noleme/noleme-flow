@@ -197,7 +197,7 @@ final class ParallelRun
         else
             this.inFlight.remove(report.slot());
         this.failures.addAll(report.failures());
-        if (report instanceof Report.Ran(Outcome.Generated(var slot, var generator, _)))
+        if (report instanceof Report.Ran(Outcome.Generated(var slot, var generator, _, _)))
             this.generators.created(Generators.streamOf((Scope.Item) slot.scope()), generator);
         if (report instanceof Report.Ran(Outcome.Completed(var slot, var value)) && this.uses.isOpened(slot.step()))
             this.resources.opened(slot, value);

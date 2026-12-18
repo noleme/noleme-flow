@@ -14,6 +14,8 @@ import java.util.Optional;
 final class OpenItem
 {
     private final Scope.Item scope;
+    /* The items of its stream with the same one run one at a time */
+    private final Optional<Object> lane;
     /* The item in its group, if its stream is related to others */
     private final Optional<RelatedItem> related;
     /* What its first slot reads, until it's dispatched, if the item is made from those of other streams */
@@ -23,13 +25,14 @@ final class OpenItem
     /* If some steps wait for other streams, how many of its slots do, and how many are released, nested ones included */
     private int waiting;
     private int running;
-    /* Whether it counts against its stream's cap, and what it runs once it does again */
+    /* Whether it counts against its stream's cap, and what it runs once it does (again) */
     private boolean isPlaced = true;
     private final List<Slot> returning = new ArrayList<>();
 
-    OpenItem(Scope.Item scope, Optional<RelatedItem> related, Optional<Command.Reads> madeFrom, int unfinished)
+    OpenItem(Scope.Item scope, Optional<Object> lane, Optional<RelatedItem> related, Optional<Command.Reads> madeFrom, int unfinished)
     {
         this.scope = scope;
+        this.lane = lane;
         this.related = related;
         this.madeFrom = madeFrom;
         this.unfinished = unfinished;
@@ -38,6 +41,11 @@ final class OpenItem
     Scope.Item scope()
     {
         return this.scope;
+    }
+
+    Optional<Object> lane()
+    {
+        return this.lane;
     }
 
     Optional<RelatedItem> related()

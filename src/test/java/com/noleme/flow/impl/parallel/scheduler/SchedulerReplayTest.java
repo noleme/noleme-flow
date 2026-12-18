@@ -227,6 +227,103 @@ class SchedulerReplayTest
         Assertions.assertTrue(runs > 30_000, "only " + runs + " orders were run");
     }
 
+    /* Items with the same key run one at a time, in order, whatever else happens in their stream */
+    @Test
+    void testLanesInEveryOrder() throws Exception
+    {
+        long runs = 0;
+        for (Case flow : List.of(
+            Case.of("lanes", OptionalInt.empty(), lanes(4, 2, 2)),
+            Case.of("lanes-capped", OptionalInt.of(2), lanes(4, 2, 3)),
+            Case.of("single-lane", OptionalInt.empty(), lanes(4, 1, 2)),
+            Case.of("nested-lanes", OptionalInt.of(3), nestedLanes(2, 3)),
+            Case.of("lanes-window-join", OptionalInt.of(2), lanesJoin(3, 2)),
+            Case.modelled("lanes-latest", OptionalInt.of(2), lanesLatest(3, 2))
+        ))
+        {
+            var orders = new Exhaustive();
+            long before = runs;
+            do {
+                new Replay(flow, orders, () -> Integer.MAX_VALUE, "order " + orders.choices).run();
+                runs++;
+            }
+            while (orders.next() && runs - before < 60_000);
+            Assertions.assertTrue(runs - before > 1, flow.name() + " has a single order");
+        }
+        Assertions.assertTrue(runs > 10_000, "only " + runs + " orders were run");
+    }
+
+    @Test
+    void testLanesInSeededOrders() throws Exception
+    {
+        for (OptionalInt maxConcurrency : List.of(OptionalInt.empty(), OptionalInt.of(1), OptionalInt.of(3)))
+        {
+            /* Enough items in a lane for the stream to stop being read */
+            var all = Case.modelled("all", maxConcurrency, lanes(60, 3, 2), lanes(40, 1, 2), nestedLanes(4, 5), lanesJoin(8, 3), lanesLatest(8, 3));
+            for (int seed = 0; seed < SEEDS; seed++)
+                replay(all, seed, "seed " + seed);
+        }
+    }
+
+    private static Part lanes(int items, int lanes, int parallelism)
+    {
+        var name = "lanes-" + items + "-" + lanes;
+        var all = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism, i -> i % lanes).name(name + "-gen")
+            .pipe(i -> i + 1).name(name + "-pipe")
+            .accumulate(List::copyOf).name(name)
+            .collect(name)
+        ;
+
+        return new Part(List.of(all), List.of(name));
+    }
+
+    /**
+     * Streams within the items of another, all of them with lanes.
+     */
+    private static Part nestedLanes(int outerItems, int innerItems)
+    {
+        var all = Flow.stream(() -> new IterableGenerator<>(range(outerItems))).setMaxParallelism(2, _ -> "one").name("lanes-outer")
+            .stream(i -> new IterableGenerator<>(range(innerItems).stream().map(k -> 10 * i + k).toList())).setMaxParallelism(2, k -> k % 2).name("lanes-inner")
+            .pipe(k -> k + 1).name("lanes-inner-pipe")
+            .accumulate(List::copyOf).name("lanes-inner-all")
+            .accumulate(List::copyOf).name("lanes-outer-all")
+            .collect("lanes-outer-all")
+        ;
+
+        return new Part(List.of(all), List.of("lanes-outer-all"));
+    }
+
+    /**
+     * What a join makes has the lanes of its left side.
+     */
+    private static Part lanesJoin(int items, int parallelism)
+    {
+        var all = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism, i -> i % 2).name("lanes-left-gen")
+            .timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name("lanes-left")
+            .join(Window.within(Duration.ZERO, timed("lanes-right", items, 1)).on(i -> i, i -> i), Integer::sum).setMaxParallelism(parallelism).name("lanes-join")
+            .accumulate(Set::copyOf).name("lanes-joined")
+            .collect("lanes-joined")
+        ;
+
+        return new Part(List.of(all), List.of("lanes-joined"));
+    }
+
+    /**
+     * Items of a single lane, each waiting for another stream after a step of its own.
+     */
+    private static Part lanesLatest(int items, int parallelism)
+    {
+        var all = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism, _ -> "one").name("lanes-reader-gen")
+            .timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name("lanes-reader")
+            .pipe(i -> i).name("lanes-reader-pipe")
+            .join(new Window.OfValues<>(Duration.ofSeconds(1), Duration.ofSeconds(1), timed("lanes-other", items, 1)).latest().on(_ -> 0, _ -> 0), (i, latest) -> i * 10 + latest.orElse(0)).name("lanes-read")
+            .accumulate(Set::copyOf).name("lanes-all-read")
+            .collect("lanes-all-read")
+        ;
+
+        return new Part(List.of(all), List.of("lanes-all-read"));
+    }
+
     /**
      * Two timed streams, joined, whose matches are accumulated by window.
      */
@@ -901,6 +998,8 @@ class SchedulerReplayTest
         /* The times of items as they are told, and the keys */
         private final Map<Scope.Item, Instant> times = new HashMap<>();
         private final Map<Slot, Optional<Object>> keys = new HashMap<>();
+        /* Those of the items that have one, until they close */
+        private final Map<Scope.Item, Object> lanes = new HashMap<>();
         /* How many values the heap held at most */
         int mostHeld;
         /* Streams whose generator is done, and those a signal ended */
@@ -982,10 +1081,50 @@ class SchedulerReplayTest
             for (var stream : this.openItems.entrySet())
             {
                 long activation = this.inFlight.stream().filter(f -> !f.isClosing() && this.isActivation(f.slot()) && Instance.of(f.slot()).equals(stream.getKey())).count();
-                /* An item that only waits for another stream doesn't count */
-                long open = this.waits(stream.getKey().generator()) ? stream.getValue().stream().filter(index -> this.isRunning(stream.getKey(), index)).count() : stream.getValue().size();
+                long open = stream.getValue().stream().filter(index -> this.isAtWork(stream.getKey(), index)).count();
                 Assertions.assertTrue(open + activation <= this.maxParallelism(stream.getKey().generator()), "too many items of " + stream.getKey() + " open");
             }
+        }
+
+        /**
+         * @return whether an open item counts: it doesn't while it only waits for another stream, or for its turn
+         */
+        private boolean isAtWork(Instance stream, long index)
+        {
+            var lane = this.lanes.get(stream.item(index));
+            if (this.waits(stream.generator()))
+                return lane == null ? this.isRunning(stream, index) : this.isRunning(stream, index, slot -> !this.tellsTime(slot.step()));
+            return lane == null || this.openItems.get(stream).stream().noneMatch(before -> before < index && lane.equals(this.lanes.get(stream.item(before))));
+        }
+
+        /**
+         * Of the items with the same lane, none other runs, and those before are over, unless they wait for another stream.
+         */
+        private void assertTurn(Slot slot, Scope.Item item)
+        {
+            var lane = this.lanes.get(item);
+            if (lane == null || this.tellsTime(slot.step()))
+                return;
+            var stream = Instance.of(item);
+            this.lanes.forEach((other, otherLane) -> {
+                if (other.equals(item) || !otherLane.equals(lane) || !Instance.of(other).equals(stream))
+                    return;
+                Assertions.assertFalse(this.isRunning(stream, other.index(), running -> !this.tellsTime(running.step())), () -> slot + " dispatched while " + other + " runs, in the same lane");
+                Assertions.assertTrue(other.index() > item.index() || this.waits(stream.generator()), () -> slot + " dispatched before " + other + " closed, in the same lane");
+            });
+        }
+
+        /**
+         * @return whether the time of an item depends on the step
+         */
+        private boolean tellsTime(NodeId step)
+        {
+            return this.flow.flow().times().values().stream().anyMatch(time -> this.needs(time, step));
+        }
+
+        private boolean needs(NodeId step, NodeId needed)
+        {
+            return step.equals(needed) || this.flow.flow().steps().get(step).inputs().stream().anyMatch(input -> this.needs(input, needed));
         }
 
         private boolean waits(NodeId generator)
@@ -998,8 +1137,13 @@ class SchedulerReplayTest
 
         private boolean isRunning(Instance stream, long index)
         {
-            var item = new Scope.Item(stream.parent(), stream.generator(), index);
-            return this.inFlight.stream().anyMatch(flight -> {
+            return this.isRunning(stream, index, _ -> true);
+        }
+
+        private boolean isRunning(Instance stream, long index, Predicate<Slot> isCounted)
+        {
+            var item = stream.item(index);
+            return this.inFlight.stream().filter(flight -> isCounted.test(flight.slot())).anyMatch(flight -> {
                 for (Scope scope = flight.slot().scope(); scope instanceof Scope.Item(var parent, _, _); scope = parent)
                 {
                     if (scope.equals(item))
@@ -1058,6 +1202,9 @@ class SchedulerReplayTest
                     case Requirement.Matched _, Requirement.WindowClosed _ -> {}
                 }
             }
+
+            for (Scope scope = waitsIn; scope instanceof Scope.Item item; scope = item.parent())
+                this.assertTurn(slot, item);
 
             if (this.isActivation(slot))
             {
@@ -1306,7 +1453,7 @@ class SchedulerReplayTest
                         this.output.set(identifier, value);
                     this.keep(slot, value);
                 }
-                case Outcome.Generated(var slot, var generator, var next) -> {
+                case Outcome.Generated(var slot, var generator, var next, _) -> {
                     var scope = (Scope.Item) slot.scope();
                     this.generators.created(Generators.streamOf(scope), generator);
                     if (next instanceof Next.Item<?>(var value, var onDone))
@@ -1387,7 +1534,7 @@ class SchedulerReplayTest
             /* An interrupted item leaves no value to read: it takes no turn until a later one completes */
             if (event instanceof Event.Ended(var slot, var ending) && slot.scope() instanceof Scope.Item && (ending == Ending.COMPLETED || !this.latest.contains(slot.step())))
                 this.turn(slot, false);
-            if (event instanceof Event.Activated(var slot, var next) && next == Event.Yield.ITEM)
+            if (event instanceof Event.Activated(var slot, var next, _) && next == Event.Yield.ITEM)
                 this.turn(slot, false);
 
             switch (event) {
@@ -1406,7 +1553,8 @@ class SchedulerReplayTest
                     Assertions.assertNull(this.applied.put(slot, Ending.COMPLETED));
                     this.keys.put(slot, Optional.ofNullable(key));
                 }
-                case Event.Activated(var slot, var next) -> {
+                case Event.Activated(var slot, var next, var lane) -> {
+                    lane.ifPresent(known -> this.lanes.put((Scope.Item) slot.scope(), known));
                     this.activations.merge(Instance.of(slot), 1L, Long::sum);
                     switch (next) {
                         /* The next activation is the same slot again */
@@ -1444,6 +1592,7 @@ class SchedulerReplayTest
                     case Command.ItemClosed(var item) -> {
                         Assertions.assertFalse(this.closings.contains(Slot.of(item)), "item " + item + " closed before what it holds");
                         Assertions.assertTrue(this.openItems.get(new Instance(item.generator(), item.parent())).remove(item.index()), "item " + item + " closed twice, or never opened");
+                        this.lanes.remove(item);
                         /* An item outlives the streams it started */
                         for (NodeId generator : this.nested.get(item.generator()))
                             Assertions.assertTrue(this.closedStreams.contains(new Instance(generator, item)), "item " + item + " closed before its stream " + generator);
@@ -1469,6 +1618,8 @@ class SchedulerReplayTest
                             case Step.AccumulateWindow window -> EventTime.plus(EventTime.windowStart(this.times.get((Scope.Item) sources.getFirst().scope()), window.size()), window.size());
                             default -> EventTime.max(this.times.get((Scope.Item) sources.getFirst().scope()), this.times.get((Scope.Item) sources.getLast().scope()));
                         });
+                        if (this.flow.flow().steps().get(item.generator()) instanceof Step.Match && this.lanes.get((Scope.Item) sources.getFirst().scope()) instanceof Object lane)
+                            this.lanes.put(item, lane);
                         sources.forEach(this.heap::share);
                         this.generators.derived(item, sources.stream().map(source -> (Scope.Item) source.scope()).toList());
                     }
@@ -1563,6 +1714,11 @@ class SchedulerReplayTest
      */
     private record Instance(NodeId generator, Scope parent)
     {
+        Scope.Item item(long index)
+        {
+            return new Scope.Item(this.parent, this.generator, index);
+        }
+
         /**
          * @return the stream a generator activation belongs to
          */

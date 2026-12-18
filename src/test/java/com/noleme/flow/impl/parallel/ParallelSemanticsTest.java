@@ -2,6 +2,8 @@ package com.noleme.flow.impl.parallel;
 
 import com.noleme.flow.Concurrency;
 import com.noleme.flow.Flow;
+import com.noleme.flow.Watermarks;
+import com.noleme.flow.Window;
 import com.noleme.flow.FlowAssertion;
 import com.noleme.flow.ParallelOptions;
 import com.noleme.flow.actor.generator.Generator;
@@ -12,6 +14,8 @@ import com.noleme.flow.node.Node;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -39,6 +43,36 @@ class ParallelSemanticsTest
 
         Assertions.assertTrue(output.get(a), "the two branches did not run at the same time");
         Assertions.assertTrue(output.get(b), "the two branches did not run at the same time");
+    }
+
+    /* The first item of a key only ends once every item of the others has: with two places, those behind it can't take one */
+    @Test
+    void testABusyKeyLeavesThePlacesToTheOthers() throws Exception
+    {
+        var others = new CountDownLatch(8);
+        var result = Flow.stream(() -> new IterableGenerator<>(BUSY)).setMaxParallelism(2, key -> key)
+            .pipe(key -> unlessBusy(key, others))
+            .accumulate(Collection::size)
+            .collect()
+        ;
+
+        Assertions.assertEquals(12, Flow.createParallel(Concurrency.of(4), result).run().get(result));
+    }
+
+    /* The items behind the busy one tell their time without waiting for it: those after them couldn't go on otherwise */
+    @Test
+    void testABusyKeyDoesntHoldTheTimeBack() throws Exception
+    {
+        var others = new CountDownLatch(8);
+        var result = Flow.stream(() -> new IterableGenerator<>(BUSY)).setMaxParallelism(2, key -> key)
+            .timed(_ -> Instant.EPOCH, Watermarks.bounded(Duration.ZERO))
+            .pipe(key -> unlessBusy(key, others))
+            .accumulate(Window.tumbling(Duration.ofMinutes(1)), (_, keys) -> keys.size())
+            .accumulate(List::copyOf)
+            .collect()
+        ;
+
+        Assertions.assertEquals(List.of(12), Flow.createParallel(Concurrency.of(4), result).run().get(result));
     }
 
     @Test
@@ -242,4 +276,15 @@ class ParallelSemanticsTest
             }));
         }
     }
+    private static final List<String> BUSY = List.of("busy", "busy", "busy", "busy", "a", "b", "c", "d", "a", "b", "c", "d");
+
+    private static String unlessBusy(String key, CountDownLatch others) throws Exception
+    {
+        if (!key.equals("busy"))
+            others.countDown();
+        else if (!others.await(5, TimeUnit.SECONDS))
+            throw new TimeoutException("the other keys wait for the busy one");
+        return key;
+    }
+
 }

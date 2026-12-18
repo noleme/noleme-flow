@@ -48,6 +48,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static com.noleme.flow.interruption.InterruptionException.interrupt;
@@ -84,6 +85,11 @@ class RandomTimedFlowsTest
         /* Each may be quiet for so long that the others don't wait for it */
         GO_QUIET,
     }
+
+    /**
+     * Which items of a stream run in order.
+     */
+    enum Lanes { NONE, ONE, BY_KEY }
 
     /* Each sink gets exactly what its steps mean, and each item is done once */
     @ParameterizedTest
@@ -211,6 +217,7 @@ class RandomTimedFlowsTest
         }
         if (graph.streams != Streams.GO_QUIET)
             graph.checkOrders();
+        graph.checkLanes();
         Assertions.assertEquals(List.of(), graph.problems);
 
         for (Source source : graph.sources)
@@ -375,6 +382,7 @@ class RandomTimedFlowsTest
         private final List<String> log = Collections.synchronizedList(new ArrayList<>());
         private final List<String> problems = Collections.synchronizedList(new ArrayList<>());
         private final List<Runnable> orders = new ArrayList<>();
+        private final List<Runnable> laneOrders = new ArrayList<>();
         private final AtomicInteger writesLeft = new AtomicInteger(Integer.MAX_VALUE);
 
         Graph(Random random, Streams streams)
@@ -538,6 +546,9 @@ class RandomTimedFlowsTest
 
         private com.noleme.flow.Sink<Item> sink(String name, Told step)
         {
+            /* What is made from several items has no order of its own */
+            if (step.stream < this.sources.size())
+                this.laneOrders.add(() -> this.checkLanes(this.sources.get(step.stream), name));
             this.sinks.add(new Sink(name, step.items.stream().map(Item::id).toList(), step.isAggregate));
             this.text.add(name + " has a sink");
             return step.node.sink(item -> {
@@ -573,6 +584,32 @@ class RandomTimedFlowsTest
             this.orders.forEach(Runnable::run);
         }
 
+        void checkLanes()
+        {
+            this.laneOrders.forEach(Runnable::run);
+        }
+
+        /**
+         * The items of a lane get to a sink in the order they were generated.
+         */
+        private void checkLanes(Source source, String sink)
+        {
+            if (source.lanes == Lanes.NONE)
+                return;
+            String prefix = sink + ": ";
+            var ids = List.copyOf(this.log).stream().filter(line -> line.startsWith(prefix)).map(line -> line.substring(prefix.length())).toList();
+            var last = new HashMap<Integer, Integer>();
+            for (String id : ids)
+            {
+                int index = IntStream.range(0, source.items.size()).filter(i -> source.items.get(i).id.equals(id)).findFirst().orElse(Integer.MAX_VALUE);
+                if (index == Integer.MAX_VALUE)
+                    continue;
+                int before = Optional.ofNullable(last.put(source.lanes == Lanes.ONE ? 0 : source.items.get(index).key, index)).orElse(-1);
+                if (before > index)
+                    this.problems.add(sink + " gets " + id + " after " + source.items.get(before).id + ", which has the same lane");
+            }
+        }
+
         private void checkOrder(Told step, String afterName, Told other, String storedName, long distance)
         {
             var log = List.copyOf(this.log);
@@ -599,6 +636,7 @@ class RandomTimedFlowsTest
         private final List<Item> items = new ArrayList<>();
         private final long lateness;
         private final int parallelism;
+        private final Lanes lanes;
         private final boolean hasSignal;
         private final boolean isMixed;
         private boolean mayBeLeft;
@@ -647,11 +685,17 @@ class RandomTimedFlowsTest
                     this.items.add(new Item(FILLER + name + i, 1_000 + 10 * name.charAt(0) + i, 1_000 + 100L * i, watermark));
             }
             this.stopsAt = this.items.size();
+            this.lanes = Lanes.values()[random.nextInt(Lanes.values().length)];
         }
 
         FlowOut<Item> stream()
         {
             var stream = Flow.stream(this::open).setMaxParallelism(this.parallelism).name(this.name);
+            switch (this.lanes) {
+                case NONE -> {}
+                case ONE -> stream.setMaxParallelism(this.parallelism, _ -> "one");
+                case BY_KEY -> stream.setMaxParallelism(this.parallelism, Item::key);
+            }
             if (this.hasSignal)
                 stream.until(Flow.stream(this::signal), _ -> true);
             var watermarks = Watermarks.bounded(seconds(this.lateness));
@@ -729,7 +773,7 @@ class RandomTimedFlowsTest
         public String toString()
         {
             return Arrays.toString(this.items.stream().map(item -> item.id + "@" + item.at + "#" + item.key + (item.isLate() ? " late" : "")).toArray())
-                + ", " + this.lateness + " s late at most, " + this.parallelism + " at once" + (this.isEndless ? ", then goes on" : this.stops ? ", then stops" : "") + (this.hasSignal ? ", with a signal" : "");
+                + ", " + this.lateness + " s late at most, " + this.parallelism + " at once, lanes: " + this.lanes + (this.isEndless ? ", then goes on" : this.stops ? ", then stops" : "") + (this.hasSignal ? ", with a signal" : "");
         }
     }
 }

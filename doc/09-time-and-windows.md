@@ -43,6 +43,9 @@ With the following sales, in the order they arrive:
 > 🚨 A single item from the future makes every item that follows late.
 > If you don't trust the clocks your items come from, leave those out *before* `timed`, e.g. with `.interruptIf(sale -> sale.at().isAfter(Instant.now().plus(tolerance)))`.
 
+> 🚨 A stream has a single watermark, so a generator that reads from several places at once, e.g. the partitions of a topic, should provide the oldest item first and wait for the ones that are slow to answer.
+> Otherwise, the first partition to answer after a pause takes the stream ahead, and the items of the others are late.
+
 ## Two Streams: Too Hot, Unless Under Maintenance
 
 Here, we want to be alerted when a machine is too hot, unless someone is working on it:
@@ -95,6 +98,7 @@ var reminders = orders
 ```
 
 Each order goes through the join once, as soon as `payments` is past its 30 minutes, whether there was a payment or not.
+If there are few payments, give their time an [`idleAfter`](#quiet-streams): once they are quiet, the 30 minutes are told by the orders that follow, or by the clock if there are none.
 
 Without the `latest`, we get the other half of the story, with one result for each payment of an order and none for the orders without any:
 
@@ -171,6 +175,10 @@ With `soFar`, two runs over the same items may give different results, as it dep
 A stream that waits for another waits for as long as it takes, which may be forever if a queue is empty.
 With `idleAfter`, a stream that hasn't produced anything for that long stops holding the others back, until it produces something again.
 
+This says that nothing older is about to come, it doesn't tell the future: with an `after` or a `within` window, an item still waits until that much time went by.
+What tells it is how far both streams are, and for how long they have been quiet.
+Once the item's own stream is over, it doesn't wait any longer.
+
 There are a few things to consider when choosing it:
 * it should be longer than the time it takes for your generator to connect and receive its first item, otherwise the other streams start without it
 * items that arrive after a quiet time may be late for the streams that went on without them
@@ -207,6 +215,11 @@ A job that runs every hour on a queue should use `Next.stop()` once it has caugh
 > 🚨 After a restart, a window may be given a second time, with only some of its items.
 > The first result is the complete one, so insert it if it's absent, and never replace it.
 
+> 🚨 If a condition follows the total, e.g. an alert below 100, write the total first, or the partial one may raise the alert.
+
+> 🚨 Two streams that look into each other with `latest` can miss a value after a restart, on the parallel runtime: an item that is read again may look for one that was already done.
+> Look into only one of the two, or use a join that gives every match.
+
 This happens because items come out of order: if a sale of 10:00 came before one of 9:59, stopping before 11:00 leaves the first one to be read again, and the other one with it.
 Also, a lookup kept in memory by your own actors starts empty again, while the items it was made from may be done.
 
@@ -226,6 +239,8 @@ var totals = Flow
     // ...
 ;
 ```
+
+On the `PipelineRuntime`, the time spent waiting for the signal is time that the other streams don't have: if they are busy, `stopping.getCount() == 0` tells the same without waiting.
 
 From there, a shutdown hook can call `stopping.countDown()`, then wait for `run` to return, as the JVM exits as soon as its hooks are done.
 

@@ -79,23 +79,29 @@ final class Lifecycle implements Slots.Listener
         this.slots.end(slot, Ending.ABANDONED);
     }
 
-    /**
-     * Makes a slot ready, or lets it wait for its item to have a place again.
-     */
     private void run(Slot slot)
     {
         this.slots.release(slot);
-        var item = this.streams.rootItemOf(slot);
-        item.ifPresent(OpenItem::slotReleased);
-        if (item.isEmpty() || item.get().isPlaced())
+        this.streams.rootItemOf(slot).ifPresent(OpenItem::slotReleased);
+        this.dispatch(slot);
+    }
+
+    /**
+     * Makes a slot ready, or lets it wait for its item to have its turn, and a place.
+     */
+    private void dispatch(Slot slot)
+    {
+        var unplaced = this.topology.tellsTime(slot.step()) ? Optional.<OpenItem>empty() : this.streams.unplaced(slot);
+        if (unplaced.isEmpty())
         {
             this.dispatches.add(slot);
             return;
         }
 
-        var stream = this.streams.get(StreamKey.of(item.get().scope()));
-        if (item.get().defer(slot))
-            stream.returns(item.get());
+        var item = unplaced.get();
+        var stream = this.streams.get(StreamKey.of(item.scope()));
+        if (item.defer(slot))
+            stream.returns(item);
         this.streams.touch(stream.key());
     }
 
@@ -175,11 +181,12 @@ final class Lifecycle implements Slots.Listener
      * streams don't start, closes once its streams are settled.
      *
      * @param related the item in its group, if its stream is in one
+     * @param lane its lane, if it has one
      */
-    void openItem(OpenStream stream, Scope.Item scope, Optional<RelatedItem> related)
+    void openItem(OpenStream stream, Scope.Item scope, Optional<RelatedItem> related, Optional<Object> lane)
     {
         var units = this.topology.unitsOf(scope.generator());
-        var item = stream.open(new OpenItem(scope, related, Optional.empty(), units.size()));
+        var item = stream.open(new OpenItem(scope, lane, related, Optional.empty(), units.size()));
 
         /* A generator that feeds an accumulator directly */
         if (units.isEmpty())
@@ -199,7 +206,7 @@ final class Lifecycle implements Slots.Listener
     }
 
     /**
-     * Gives a stream's places to its items that waited for another stream, then to those made from other streams' items, then
+     * Gives a stream's places to its items that waited for another stream, or for their turn, then to those made from other streams' items, then
      * to its next activation, or closes it once it's done.
      *
      * @return whether anything happened
@@ -212,10 +219,10 @@ final class Lifecycle implements Slots.Listener
         boolean moved = false;
         while (stream.hasPlace() && stream.hasReturning())
         {
-            this.dispatches.addAll(stream.placeReturning());
+            stream.placeReturning().forEach(this::dispatch);
             moved = true;
         }
-        while (stream.hasPlace() && stream.hasQueued() && !this.groups.isBacklogged(stream.key()))
+        while (stream.canOpen() && stream.hasQueued() && !this.groups.isBacklogged(stream.key()))
         {
             this.openQueued(stream);
             moved = true;
@@ -228,7 +235,7 @@ final class Lifecycle implements Slots.Listener
             this.closeStream(stream);
             return true;
         }
-        if (stream.isExhausted() || !stream.hasPlace() || !this.topology.isGenerated(stream.key().generator()) || this.groups.isHeldBack(stream.key()))
+        if (stream.isExhausted() || !stream.canOpen() || !this.topology.isGenerated(stream.key().generator()) || this.groups.isHeldBack(stream.key()))
             return moved;
         this.slots.create(stream.activate());
         return true;

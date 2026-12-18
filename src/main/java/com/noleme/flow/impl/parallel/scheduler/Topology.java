@@ -9,6 +9,7 @@ import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +31,9 @@ final class Topology
     private final Map<NodeId, Set<NodeId>> derived = new HashMap<>();
     /* The steps that wait for another stream than their own to be past their item */
     private final Set<NodeId> waits;
+    /* The steps that tell the time of an item, and those they need */
+    private final Set<NodeId> telling = new HashSet<>();
+    private final boolean mayHoldItems;
 
     Topology(CompiledFlow flow)
     {
@@ -40,6 +44,15 @@ final class Topology
             .map(Map.Entry::getKey)
             .collect(Collectors.toUnmodifiableSet())
         ;
+        flow.steps().values().stream().filter(Step.ItemTime.class::isInstance).forEach(step -> this.tells(step.id()));
+        this.mayHoldItems = this.hasWaits() || flow.steps().values().stream().anyMatch(step -> step instanceof Step.Generate generate && generate.lane().isPresent());
+    }
+
+    private void tells(NodeId step)
+    {
+        if (!this.telling.add(step))
+            return;
+        this.flow.requirements().getOrDefault(step, List.of()).stream().filter(Requirement.SameScope.class::isInstance).forEach(needed -> this.tells(needed.step()));
     }
 
     private void add(Unit.Segment segment)
@@ -119,7 +132,7 @@ final class Topology
     int maxParallelism(NodeId generator)
     {
         return switch (this.flow.steps().get(generator)) {
-            case Step.Generate(_, _, _, var maxParallelism) -> maxParallelism;
+            case Step.Generate(_, _, _, var maxParallelism, _) -> maxParallelism;
             case Step.Match(_, _, _, _, _, var maxParallelism) -> maxParallelism;
             default -> 1;
         };
@@ -136,6 +149,23 @@ final class Topology
     /**
      * @return whether some steps wait for other streams than their own
      */
+    /**
+     * @return whether an item may be open and not run: it waits for another stream, or for its turn
+     */
+    boolean mayHoldItems()
+    {
+        return this.mayHoldItems;
+    }
+
+    /**
+     * @return whether the time of an item depends on the step, which doesn't wait for the item's turn: the stream would get no
+     *         further than the first item that waits
+     */
+    boolean tellsTime(NodeId step)
+    {
+        return this.telling.contains(step);
+    }
+
     boolean hasWaits()
     {
         return !this.waits.isEmpty();
