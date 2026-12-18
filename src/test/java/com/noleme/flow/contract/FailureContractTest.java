@@ -1,0 +1,162 @@
+package com.noleme.flow.contract;
+
+import com.noleme.flow.Flow;
+import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.compiler.RunException;
+import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
+import com.noleme.flow.node.Node;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+
+/**
+ * When an actor throws, the run fails with a {@link RunException} whose direct cause is the actor's exception.
+ */
+public class FailureContractTest
+{
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testExtractorFailure(Runtimes runtime)
+    {
+        assertFailsWithCause(runtime, boom -> Flow.from(() -> { throw boom; }).sink(v -> {}));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testTransformerFailure(Runtimes runtime)
+    {
+        assertFailsWithCause(runtime, boom -> Flow.from(() -> 1).pipe(i -> { throw boom; }).sink(v -> {}));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testBiTransformerFailure(Runtimes runtime)
+    {
+        assertFailsWithCause(runtime, boom -> Flow.from(() -> 1).join(Flow.from(() -> 2), (a, b) -> { throw boom; }).sink(v -> {}));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testLoaderFailure(Runtimes runtime)
+    {
+        assertFailsWithCause(runtime, boom -> Flow.from(() -> 1).sink(i -> { throw boom; }));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testGeneratorSupplierFailure(Runtimes runtime)
+    {
+        assertFailsWithCause(runtime, boom -> Flow.from(() -> 1).stream(i -> { throw boom; }).accumulate().collect());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testGenerateFailure(Runtimes runtime)
+    {
+        assertFailsWithCause(runtime, boom -> Flow.from(() -> 1).stream(i -> new Failing<>(boom)).accumulate().collect());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testGenerateFailurePartway(Runtimes runtime)
+    {
+        assertFailsWithCause(runtime, boom -> {
+            var count = new AtomicInteger();
+            return Flow.from(() -> List.of(1, 2, 3, 4))
+                .stream(IterableGenerator::new)
+                .pipe(i -> {
+                    if (count.incrementAndGet() == 3)
+                        throw boom;
+                    return i;
+                })
+                .accumulate()
+                .collect()
+            ;
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamPipeFailure(Runtimes runtime)
+    {
+        assertFailsWithCause(runtime, boom -> Flow.from(() -> List.of(1, 2)).stream(IterableGenerator::new).pipe(i -> { throw boom; }).accumulate().collect());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAccumulatorFailure(Runtimes runtime)
+    {
+        assertFailsWithCause(runtime, boom -> Flow.from(() -> List.of(1, 2)).stream(IterableGenerator::new).accumulate(c -> { throw boom; }).collect());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testCompiledFlowRunsAgainAfterAFailure(Runtimes runtime) throws Exception
+    {
+        var calls = new AtomicInteger();
+        var result = Flow.from(() -> 1)
+            .pipe(i -> {
+                if (calls.incrementAndGet() == 1)
+                    throw new IllegalStateException("first call fails");
+                return i + 1;
+            })
+            .collect()
+        ;
+        var compiled = runtime.compiler().compile(result);
+
+        Assertions.assertThrows(RunException.class, () -> compiled.run(com.noleme.flow.io.input.Input.empty()));
+
+        Assertions.assertEquals(2, compiled.run(com.noleme.flow.io.input.Input.empty()).get(result));
+    }
+
+    /**
+     * Pins the 0.18.3 behaviour. The decided target is for an Error to propagate as is from every runtime, which plan 4 brings to the parallel runtime.
+     */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testErrorPropagation(Runtimes runtime)
+    {
+        var error = new AssertionError("actor error");
+        var flow = Flow.from(() -> 1).pipe(i -> { throw error; }).collect();
+
+        if (runtime.isParallel())
+            Assertions.assertSame(error, Assertions.assertThrows(RunException.class, () -> runtime.run(flow)).getCause());
+        else
+            Assertions.assertSame(error, Assertions.assertThrows(AssertionError.class, () -> runtime.run(flow)));
+    }
+
+    private static void assertFailsWithCause(Runtimes runtime, Function<RuntimeException, Node> flow)
+    {
+        var boom = new IllegalStateException("boom");
+
+        var error = Assertions.assertThrows(RunException.class, () -> runtime.run(flow.apply(boom)));
+
+        Assertions.assertSame(boom, error.getCause());
+    }
+
+    private static class Failing<T> implements Generator<T>
+    {
+        private final RuntimeException error;
+
+        Failing(RuntimeException error)
+        {
+            this.error = error;
+        }
+
+        @Override
+        public boolean hasNext()
+        {
+            return true;
+        }
+
+        @Override
+        public T generate()
+        {
+            throw this.error;
+        }
+    }
+}

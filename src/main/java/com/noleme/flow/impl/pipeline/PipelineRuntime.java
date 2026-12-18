@@ -105,10 +105,17 @@ public class PipelineRuntime implements FlowRuntime
      * @param runQueue
      * @param heap
      */
-    private static void registerStream(StreamPipeline node, LinkedList<Node> runQueue, Heap heap)
+    private static void registerStream(StreamPipeline node, LinkedList<Node> runQueue, Heap heap) throws PipelineRunException
     {
         StreamGenerator<?, ?> generatorNode = node.getGeneratorNode();
-        Generator<?> generator = heap.getStreamGenerator(generatorNode);
+        Generator<?> generator;
+        try {
+            generator = heap.getStreamGenerator(generatorNode);
+        }
+        catch (RuntimeException e) {
+            /* The generator supplier is an actor too: its failure fails the run like any other */
+            throw new PipelineRunException("Stream generator #" + generatorNode.getUid() + " could not be created", e, heap);
+        }
 
         if (generator.hasNext())
         {

@@ -7,6 +7,7 @@ import com.noleme.flow.impl.parallel.compiler.ParallelIndexes;
 import com.noleme.flow.impl.parallel.runtime.executor.ExecutorServiceProvider;
 import com.noleme.flow.impl.parallel.runtime.heap.ConcurrentHashHeap;
 import com.noleme.flow.impl.parallel.runtime.state.RuntimeState;
+import com.noleme.flow.impl.pipeline.PipelineRunException;
 import com.noleme.flow.impl.pipeline.runtime.execution.Execution;
 import com.noleme.flow.impl.pipeline.runtime.heap.Heap;
 import com.noleme.flow.impl.pipeline.runtime.node.OffsetNode;
@@ -109,7 +110,14 @@ public class ParallelRuntime implements FlowRuntime
                     if (waitingNode instanceof StreamGenerator)
                     {
                         StreamGenerator generatorNode = (StreamGenerator) waitingNode;
-                        Generator generator = heap.getStreamGenerator(generatorNode);
+                        Generator generator;
+                        try {
+                            generator = heap.getStreamGenerator(generatorNode);
+                        }
+                        catch (RuntimeException e) {
+                            /* The generator supplier is an actor too: its failure fails the run like any other */
+                            throw new ParallelRunException("Stream generator #" + generatorNode.getUid() + " could not be created", e, heap);
+                        }
 
                         /* If the generator is exhausted, we remove it from the waiting pool and skip it */
                         if (!generator.hasNext())
@@ -176,9 +184,11 @@ public class ParallelRuntime implements FlowRuntime
             throw new ParallelRunException(e.getMessage(), e, heap);
         }
         catch (ExecutionException e) {
-            if (e.getCause() instanceof ParallelRunException)
-                throw (ParallelRunException) e.getCause();
-            throw new ParallelRunException(e.getMessage(), e, heap);
+            /* Workers report an actor failure as a PipelineRunException: the actor's exception becomes the direct cause, as in the pipeline runtime */
+            Throwable failure = e.getCause();
+            if (failure instanceof PipelineRunException)
+                throw new ParallelRunException(failure.getMessage(), failure.getCause(), heap);
+            throw new ParallelRunException(failure.getMessage(), failure, heap);
         }
         finally {
             heap.getOutput().setEndTime(Instant.now());
