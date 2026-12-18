@@ -61,9 +61,12 @@ public class PipelineRuntime implements FlowRuntime
                 if (blocked.contains(n))
                     continue;
 
-                /* If the node is a StreamPipelineNode we need to register a stream round */
+                /* If the node is a StreamPipelineNode we need to register a stream round, unless an interruption upstream blocked its generator */
                 if (n instanceof StreamPipeline)
-                    registerStream((StreamPipeline) n, runQueue, heap);
+                {
+                    if (!blocked.contains(((StreamPipeline) n).getGeneratorNode()))
+                        registerStream((StreamPipeline) n, runQueue, heap);
+                }
                 /* Otherwise we handle it as a standard node */
                 else if (!this.execution.launch(n, heap))
                     blockBranch(n, blocked);

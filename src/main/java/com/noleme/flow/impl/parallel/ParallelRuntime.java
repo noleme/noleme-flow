@@ -21,6 +21,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.*;
@@ -101,6 +102,7 @@ public class ParallelRuntime implements FlowRuntime
             {
                 /* First, we go over the whole waiting list */
                 Iterator<Node> waitingIterator = state.waitingIterator();
+                List<StreamGenerator<?, ?>> exhausted = new ArrayList<>();
                 while (waitingIterator.hasNext())
                 {
                     Node waitingNode = waitingIterator.next();
@@ -110,6 +112,15 @@ public class ParallelRuntime implements FlowRuntime
                     if (waitingNode instanceof StreamGenerator)
                     {
                         StreamGenerator generatorNode = (StreamGenerator) waitingNode;
+
+                        /* An interruption upstream blocked the stream: its generator must not be created, as it has no input */
+                        if (state.isBlocked(generatorNode))
+                        {
+                            waitingIterator.remove();
+                            exhausted.add(generatorNode);
+                            continue;
+                        }
+
                         Generator generator;
                         try {
                             generator = heap.getStreamGenerator(generatorNode);
@@ -123,6 +134,7 @@ public class ParallelRuntime implements FlowRuntime
                         if (!generator.hasNext())
                         {
                             waitingIterator.remove();
+                            exhausted.add(generatorNode);
                             continue;
                         }
                         /* Generators can't be ran concurrently (as they are expected to be stateful and generated once per run) */
@@ -148,6 +160,9 @@ public class ParallelRuntime implements FlowRuntime
                     else if (readiness == NodeState.BLOCKED)
                         waitingIterator.remove();
                 }
+                /* Queued after the iteration, since queueing changes the waiting set */
+                exhausted.forEach(state::queueAccumulators);
+
                 /* If we have submitted nodes, we use the blocking completion service in order to wait for the first completed node */
                 if (state.hasSubmitted())
                 {
@@ -237,10 +252,14 @@ public class ParallelRuntime implements FlowRuntime
             this.completionService.submit(() -> {
                 boolean isSuccess = this.execution.launch(offsetNode, heap);
 
+                /* An interrupted generate() ends that item: its stream nodes are blocked and never run */
                 if (!isSuccess)
+                {
                     state.blockAll(offsetNode.getDownstream());
-
-                state.completeStreamItem(offsetNode);
+                    state.terminateStream(offsetNode);
+                }
+                else
+                    state.completeStreamItem(offsetNode);
 
                 return offsetNode;
             });
