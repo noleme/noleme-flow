@@ -18,8 +18,17 @@ public class TopologicalSortPass implements PipelineCompilerPass
     @Override
     public Collection<Node> run(Collection<Node> nodes) throws CompilationException
     {
-        Set<Node> startingPoints = this.collectStartingPoints(nodes);
-        return this.sortGraph(startingPoints);
+        Set<String> collected = new HashSet<>();
+        Set<Node> startingPoints = this.collectStartingPoints(nodes, collected);
+        LinkedList<Node> sorted = this.sortGraph(startingPoints);
+
+        /* A node that no starting point leads to is part of a requirement cycle, or downstream of one */
+        Set<String> sortedUids = new HashSet<>();
+        sorted.forEach(n -> sortedUids.add(n.getUid()));
+        if (!sortedUids.containsAll(collected))
+            throw new CompilationException("A circular reference has been detected, the graph is not suitable for execution.");
+
+        return sorted;
     }
 
     /**
@@ -73,18 +82,21 @@ public class TopologicalSortPass implements PipelineCompilerPass
     /**
      *
      * @param inputNodes
+     * @param compiledNodes Filled with the uid of every node the exploration reaches
      * @return
      */
-    private Set<Node> collectStartingPoints(Collection<Node> inputNodes)
+    private Set<Node> collectStartingPoints(Collection<Node> inputNodes, Set<String> compiledNodes)
     {
         Set<Node> startingPoints = new HashSet<>();
         Queue<Node> compileQueue = new LinkedList<>(inputNodes);
-        Set<String> compiledNodes = new HashSet<>();
 
         while (!compileQueue.isEmpty())
         {
             Node current = compileQueue.poll();
-            compiledNodes.add(current.getUid());
+
+            /* Each node is explored once: re-exploring requirements loops forever on a cycle, and blows up on stacked diamonds */
+            if (!compiledNodes.add(current.getUid()))
+                continue;
 
             /* For each node we check if it's a starting point, if it isn't, we push its requirements to the compilation queue */
             if (current.getRequirements().isEmpty())

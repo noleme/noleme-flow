@@ -79,7 +79,7 @@ public class ParallelCompiler implements FlowCompiler<ParallelRuntime>
         Map<Node, StreamGenerator> generatorIndex = new HashMap<>();
         Map<StreamGenerator, Set<Node>> streamNodeIndex = new HashMap<>();
 
-        this.indexStreamNodes(compiledNodes, generatorIndex, streamNodeIndex);
+        this.indexStreamNodes(compiledNodes, generatorIndex, streamNodeIndex, new HashSet<>());
 
         return new ParallelIndexes(
             generatorIndex,
@@ -93,18 +93,22 @@ public class ParallelCompiler implements FlowCompiler<ParallelRuntime>
      * @param generatorIndex
      * @param nodeIndex
      */
-    private void indexStreamNodes(List<Node> nodes, Map<Node, StreamGenerator> generatorIndex, Map<StreamGenerator, Set<Node>> nodeIndex)
+    private void indexStreamNodes(List<Node> nodes, Map<Node, StreamGenerator> generatorIndex, Map<StreamGenerator, Set<Node>> nodeIndex, Set<Node> visited)
     {
         for (Node node : nodes)
         {
+            /* Each node is indexed once: walking every path blows up on stacked diamonds */
+            if (!visited.add(node))
+                continue;
+
             if (node instanceof StreamGenerator)
             {
                 if (!nodeIndex.containsKey(node))
                     nodeIndex.put((StreamGenerator) node, new HashSet<>());
-                indexStreamNodes(node.getDownstream(), (StreamGenerator) node, generatorIndex, nodeIndex);
+                indexStreamNodes(node.getDownstream(), (StreamGenerator) node, generatorIndex, nodeIndex, visited);
             }
             else
-                indexStreamNodes(node.getDownstream(), generatorIndex, nodeIndex);
+                indexStreamNodes(node.getDownstream(), generatorIndex, nodeIndex, visited);
         }
     }
 
@@ -115,7 +119,7 @@ public class ParallelCompiler implements FlowCompiler<ParallelRuntime>
      * @param generatorIndex
      * @param nodeIndex
      */
-    private void indexStreamNodes(List<Node> nodes, StreamGenerator generator, Map<Node, StreamGenerator> generatorIndex, Map<StreamGenerator, Set<Node>> nodeIndex)
+    private void indexStreamNodes(List<Node> nodes, StreamGenerator generator, Map<Node, StreamGenerator> generatorIndex, Map<StreamGenerator, Set<Node>> nodeIndex, Set<Node> visited)
     {
         for (Node node : nodes)
         {
@@ -124,12 +128,12 @@ public class ParallelCompiler implements FlowCompiler<ParallelRuntime>
                 if (!generatorIndex.containsKey(node))
                 {
                     generatorIndex.put(node, generator);
-                    indexStreamNodes(node.getDownstream(), generator, generatorIndex, nodeIndex);
+                    indexStreamNodes(node.getDownstream(), generator, generatorIndex, nodeIndex, visited);
                 }
                 nodeIndex.get(generator).add(node);
             }
             else
-                indexStreamNodes(node.getDownstream(), generatorIndex, nodeIndex);
+                indexStreamNodes(node.getDownstream(), generatorIndex, nodeIndex, visited);
         }
     }
 }
