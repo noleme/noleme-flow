@@ -3,6 +3,8 @@ package com.noleme.flow.contract;
 import com.noleme.flow.Flow;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.compiler.RunException;
+import com.noleme.flow.impl.parallel.ParallelRunException;
+import com.noleme.flow.impl.pipeline.PipelineRunException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.node.Node;
@@ -66,7 +68,7 @@ public class FailureContractTest
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
-    void testGenerateFailurePartway(Runtimes runtime)
+    void testStreamPipeFailurePartway(Runtimes runtime)
     {
         assertFailsWithCause(runtime, boom -> {
             var count = new AtomicInteger();
@@ -81,6 +83,26 @@ public class FailureContractTest
                 .collect()
             ;
         });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testGenerateFailurePartway(Runtimes runtime)
+    {
+        assertFailsWithCause(runtime, boom -> Flow.from(() -> 1).stream(i -> new FailingAt<>(List.of(1, 2, 3, 4), 3, boom)).pipe(i -> i * 2).accumulate().collect());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testOutputTimesAreSetWhenARunFails(Runtimes runtime)
+    {
+        var flow = Flow.from(() -> { throw new IllegalStateException("boom"); }).collect();
+
+        var error = Assertions.assertThrows(RunException.class, () -> runtime.run(flow));
+
+        var output = error instanceof PipelineRunException ? ((PipelineRunException) error).getHeap().getOutput() : ((ParallelRunException) error).getHeap().getOutput();
+        Assertions.assertNotNull(output.startTime());
+        Assertions.assertNotNull(output.endTime());
     }
 
     @ParameterizedTest(name = "{0}")
@@ -169,6 +191,39 @@ public class FailureContractTest
         var error = Assertions.assertThrows(RunException.class, () -> runtime.run(flow.apply(boom)));
 
         Assertions.assertSame(boom, error.getCause());
+    }
+
+    /**
+     * Generates the given items, and throws instead of generating the one at {@code failingCall} (counted from 1).
+     */
+    private static class FailingAt<T> implements Generator<T>
+    {
+        private final List<T> items;
+        private final int failingCall;
+        private final RuntimeException error;
+        private final AtomicInteger calls = new AtomicInteger();
+
+        FailingAt(List<T> items, int failingCall, RuntimeException error)
+        {
+            this.items = items;
+            this.failingCall = failingCall;
+            this.error = error;
+        }
+
+        @Override
+        public boolean hasNext()
+        {
+            return this.calls.get() < this.items.size();
+        }
+
+        @Override
+        public T generate()
+        {
+            int call = this.calls.incrementAndGet();
+            if (call == this.failingCall)
+                throw this.error;
+            return this.items.get(call - 1);
+        }
     }
 
     private static class Failing<T> implements Generator<T>
