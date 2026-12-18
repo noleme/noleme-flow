@@ -127,6 +127,7 @@ public class ParallelRuntime implements FlowRuntime
                         }
                         catch (RuntimeException e) {
                             /* The generator supplier is an actor too: its failure fails the run like any other */
+                            this.awaitInFlight(state.submittedCount());
                             throw new ParallelRunException("Stream generator #" + generatorNode.getUid() + " could not be created", e, heap);
                         }
 
@@ -199,6 +200,9 @@ public class ParallelRuntime implements FlowRuntime
             throw new ParallelRunException(e.getMessage(), e, heap);
         }
         catch (ExecutionException e) {
+            /* The failed node is still counted as submitted */
+            this.awaitInFlight(state.submittedCount() - 1);
+
             /* Workers report an actor failure as a PipelineRunException: the actor's exception becomes the direct cause, as in the pipeline runtime */
             Throwable failure = e.getCause();
             if (failure instanceof PipelineRunException)
@@ -211,6 +215,22 @@ public class ParallelRuntime implements FlowRuntime
 
             if (this.autoRefresh)
                 this.shutdownThreadPool();
+        }
+    }
+
+    /**
+     * Waits for the tasks still running, ignoring their outcome, so that a failed run returns once none of its actors is running, as a successful one does.
+     *
+     * @param count number of tasks still running
+     */
+    private void awaitInFlight(int count)
+    {
+        try {
+            for (int i = 0; i < count; i++)
+                this.completionService.take();
+        }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

@@ -4,12 +4,16 @@ import com.noleme.flow.Flow;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
+import com.noleme.flow.io.input.Input;
 import com.noleme.flow.node.Node;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -108,9 +112,38 @@ public class FailureContractTest
         ;
         var compiled = runtime.compiler().compile(result);
 
-        Assertions.assertThrows(RunException.class, () -> compiled.run(com.noleme.flow.io.input.Input.empty()));
+        Assertions.assertThrows(RunException.class, () -> compiled.run(Input.empty()));
 
-        Assertions.assertEquals(2, compiled.run(com.noleme.flow.io.input.Input.empty()).get(result));
+        Assertions.assertEquals(2, compiled.run(Input.empty()).get(result));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testFailedRunReturnsOnceNoActorIsRunning(Runtimes runtime)
+    {
+        Assumptions.assumeTrue(runtime.isParallel(), "the pipeline runtime runs one actor at a time");
+
+        var running = new AtomicInteger();
+        var slowStarted = new CountDownLatch(1);
+        var slow = Flow.from(() -> {
+            running.incrementAndGet();
+            slowStarted.countDown();
+            try {
+                Thread.sleep(300);
+                return 1;
+            }
+            finally {
+                running.decrementAndGet();
+            }
+        }).collect();
+        var failing = Flow.from(() -> {
+            slowStarted.await(5, TimeUnit.SECONDS);
+            throw new IllegalStateException("boom");
+        }).collect();
+
+        Assertions.assertThrows(RunException.class, () -> runtime.run(slow, failing));
+
+        Assertions.assertEquals(0, running.get(), "an actor of the failed run is still running");
     }
 
     /**

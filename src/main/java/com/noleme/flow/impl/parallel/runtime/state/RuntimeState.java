@@ -145,6 +145,14 @@ public class RuntimeState
     }
 
     /**
+     * @return the number of nodes submitted for execution whose completion wasn't processed yet
+     */
+    public int submittedCount()
+    {
+        return this.submitted.size();
+    }
+
+    /**
      *
      * @param node
      * @return
