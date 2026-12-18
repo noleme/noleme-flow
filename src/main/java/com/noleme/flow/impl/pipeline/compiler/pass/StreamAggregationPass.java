@@ -23,7 +23,63 @@ public class StreamAggregationPass implements PipelineCompilerPass
             : new LinkedList<>(nodes)
         ;
 
-        return this.compileStreams(nodeList);
+        LinkedList<Node> compiled = this.compileStreams(nodeList);
+        moveDownstreamAfterStreams(compiled);
+        return compiled;
+    }
+
+    /**
+     * A StreamPipeline is inserted after the stream's last pivot, while the topological order only puts a node after the stream nodes it depends on.
+     * A node downstream of the stream, such as an accumulator on a branch that doesn't need that pivot, can then sit before the StreamPipeline
+     * and run before the stream does, accumulating nothing. This moves every such node right after its StreamPipeline, keeping their relative order.
+     *
+     * @param nodes
+     */
+    private static void moveDownstreamAfterStreams(LinkedList<Node> nodes)
+    {
+        for (Node candidate : new ArrayList<>(nodes))
+        {
+            if (!(candidate instanceof StreamPipeline))
+                continue;
+
+            StreamPipeline stream = (StreamPipeline) candidate;
+            Set<Node> downstream = downstreamOf(stream);
+            List<Node> before = nodes.subList(0, nodes.indexOf(stream));
+            List<Node> moved = new ArrayList<>();
+            for (Node node : before)
+            {
+                Node key = node instanceof StreamPipeline ? ((StreamPipeline) node).getGeneratorNode() : node;
+                if (downstream.contains(key))
+                    moved.add(node);
+            }
+
+            if (moved.isEmpty())
+                continue;
+
+            nodes.removeAll(moved);
+            nodes.addAll(nodes.indexOf(stream) + 1, moved);
+        }
+    }
+
+    /**
+     * @return every node that depends, directly or not, on the stream's generator or stream nodes, those excluded
+     */
+    private static Set<Node> downstreamOf(StreamPipeline stream)
+    {
+        Set<Node> members = new HashSet<>(stream.getNodes());
+        members.add(stream.getGeneratorNode());
+
+        Set<Node> downstream = new HashSet<>();
+        Queue<Node> queue = new LinkedList<>(members);
+        while (!queue.isEmpty())
+        {
+            for (Node next : queue.poll().getRequiredBy())
+            {
+                if (!members.contains(next) && downstream.add(next))
+                    queue.add(next);
+            }
+        }
+        return downstream;
     }
 
     /**

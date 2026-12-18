@@ -178,6 +178,25 @@ public class StreamContractTest
         );
     }
 
+    /* Node uids are random, so the compiled order changes with each build: one build can pass by chance */
+    @ParameterizedTest(name = "{0}, parallelism {1}")
+    @MethodSource("runtimes")
+    void testStreamSplitWithOneBranchJoiningASingleValue(Runtimes runtime, int parallelism) throws Exception
+    {
+        for (int build = 0; build < 40; build++)
+        {
+            var items = Flow.from(() -> List.of("a", "bb", "c", "dd", "e"))
+                .stream(IterableGenerator::new).setMaxParallelism(parallelism)
+                .pipe(String::strip)
+            ;
+            var rejects = items.interruptIf(s -> s.length() == 1).accumulate(StreamContractTest::sorted);
+            var valid = items.interruptIf(s -> s.length() > 1).join(Flow.from(() -> "!"), String::concat).accumulate(StreamContractTest::sorted);
+            var result = rejects.join(valid, List::of).collect();
+
+            Assertions.assertEquals(List.of(List.of("bb", "dd"), List.of("a!", "c!", "e!")), runtime.run(result).get(result), "build " + build);
+        }
+    }
+
     @ParameterizedTest(name = "{0}, parallelism {1}")
     @MethodSource("runtimes")
     void testStreamJoinWithAnInterruptedItem(Runtimes runtime, int parallelism) throws Exception
