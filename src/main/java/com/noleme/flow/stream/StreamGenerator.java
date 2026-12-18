@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Starts a stream: its supplier runs once per value of the node upstream, and the generator it creates yields this
@@ -30,6 +31,7 @@ import java.util.Objects;
 public final class StreamGenerator<I, O> extends SimpleNode<Transformer<I, Generator<O>>> implements FlowIn<I>, FlowOut<O>
 {
     private int maxParallelism = 1;
+    private Optional<Transformer<O, ?>> lane = Optional.empty();
     private final List<Node> signals = new ArrayList<>();
 
     /**
@@ -122,6 +124,37 @@ public final class StreamGenerator<I, O> extends SimpleNode<Transformer<I, Gener
 
         this.maxParallelism = factor;
         return this;
+    }
+
+    /**
+     * Does the same, and keeps the items that have the same key in order: they go through the stream one at a time, while
+     * those with other keys run beside them.
+     * <p>
+     * An item that waits for its turn doesn't count in {@code factor}, which is then how many keys are at work at once. Past
+     * 16 waiting items per unit of {@code factor}, the generator isn't called until some of them have gone on.
+     * <p>
+     * An item whose key is null has none, and runs beside any other. A few things to know if the stream relates to others:
+     * <ul>
+     *     <li>the step that tells the time, and those before it, don't wait for their turn</li>
+     *     <li>an item that waits for another stream lets the next ones with its key go on</li>
+     *     <li>the items made by a join with a window keep the key of their left one, in the order the matches are found</li>
+     * </ul>
+     *
+     * @param key tells the key of an item as soon as it's generated, such as the partition it was read from. It can't be an
+     *            array, which only equals itself
+     */
+    public StreamGenerator<I, O> setMaxParallelism(int factor, Transformer<O, ?> key)
+    {
+        this.lane = Optional.of(Objects.requireNonNull(key, "key cannot be null"));
+        return this.setMaxParallelism(factor);
+    }
+
+    /**
+     * @return what tells the key of an item, if those with the same one run in order
+     */
+    public Optional<Transformer<O, ?>> getLane()
+    {
+        return this.lane;
     }
 
     /**

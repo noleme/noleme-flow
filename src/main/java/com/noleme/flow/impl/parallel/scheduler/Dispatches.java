@@ -3,7 +3,6 @@ package com.noleme.flow.impl.parallel.scheduler;
 import com.noleme.flow.internal.execution.Slot;
 
 import java.util.ArrayDeque;
-import java.util.Collection;
 import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -28,11 +27,6 @@ final class Dispatches
     void add(Slot slot)
     {
         this.ready.add(slot);
-    }
-
-    void addAll(Collection<Slot> slots)
-    {
-        this.ready.addAll(slots);
     }
 
     /**

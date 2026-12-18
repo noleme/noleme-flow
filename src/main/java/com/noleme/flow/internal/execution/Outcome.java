@@ -1,5 +1,6 @@
 package com.noleme.flow.internal.execution;
 
+import java.util.Optional;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 
@@ -53,9 +54,15 @@ public sealed interface Outcome
      * keep it for the next activation.
      *
      * @param next what the generator yielded
+     * @param lane if it's an item, its lane, if it has one
      */
-    record Generated(Slot slot, Generator<?> generator, Next<?> next) implements Outcome
+    record Generated(Slot slot, Generator<?> generator, Next<?> next, Optional<Object> lane) implements Outcome
     {
+        public Generated(Slot slot, Generator<?> generator, Next<?> next)
+        {
+            this(slot, generator, next, Optional.empty());
+        }
+
         public Generated
         {
             Objects.requireNonNull(slot, "slot cannot be null");

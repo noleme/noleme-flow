@@ -239,9 +239,10 @@ final class Turns
     /**
      * The item that a generator yielded is the one that runs.
      */
-    void generated(NodeId generator)
+    void generated(NodeId generator, Optional<Object> lane)
     {
         this.item = this.group.generated(generator);
+        this.item.setLane(lane);
         this.hadItem = true;
     }
 

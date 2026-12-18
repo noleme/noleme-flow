@@ -23,6 +23,9 @@ public final class RelatedItem
     /* For each step to come that reads the latest value of a key, that key */
     private final Map<NodeId, Optional<Object>> keys = new HashMap<>();
 
+    /* Items of its stream with the same one run one at a time, as do those made from them */
+    private Optional<Object> lane = Optional.empty();
+
     public RelatedItem(RelatedStream stream, Scope.Item scope)
     {
         this.stream = stream;
@@ -32,6 +35,16 @@ public final class RelatedItem
     public Scope.Item scope()
     {
         return this.scope;
+    }
+
+    public Optional<Object> lane()
+    {
+        return this.lane;
+    }
+
+    public void setLane(Optional<Object> lane)
+    {
+        this.lane = lane;
     }
 
     public RelatedStream stream()

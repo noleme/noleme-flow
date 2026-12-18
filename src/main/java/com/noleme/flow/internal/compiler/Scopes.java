@@ -84,7 +84,7 @@ final class Scopes
                     yield leftScope;
                 throw new CompilationException("Node " + id + " joins " + left + " and " + right + ", which run in different streams: neither encloses the other");
             }
-            case Step.Generate(var id, _, var input, _) -> append(input.map(this::of).orElse(List.of()), id);
+            case Step.Generate(var id, _, var input, _, _) -> append(input.map(this::of).orElse(List.of()), id);
             case Step.Accumulate(var id, _, var input) -> {
                 List<NodeId> scope = this.of(input);
                 if (scope.isEmpty())

@@ -256,6 +256,84 @@ class SchedulerTest
         Assertions.assertEquals(Set.of(script.activation("gen", 4)), script.poll());
     }
 
+    /* The items that wait for a busy lane don't take the places of the others */
+    @Test
+    void testABusyLaneLeavesPlacesToTheOthers() throws Exception
+    {
+        var script = new Script(OptionalInt.empty(), lanes(2));
+
+        script.poll(script.activation("gen", 0));
+        script.activated(script.activation("gen", 0), "a");
+        Assertions.assertEquals(Set.of(script.member("pipe", 0), script.activation("gen", 1)), script.poll());
+        for (int k = 1; k <= 5; k++)
+        {
+            script.activated(script.activation("gen", k), "a");
+            Assertions.assertEquals(Set.of(script.activation("gen", k + 1)), script.poll());
+        }
+        script.activated(script.activation("gen", 6), "b");
+        Assertions.assertEquals(Set.of(script.member("pipe", 6)), script.poll());
+
+        /* Both places are taken: the next item of the lane goes first, then the generator */
+        script.complete(script.member("pipe", 0));
+        Assertions.assertEquals(Set.of(script.member("pipe", 1)), script.poll());
+        script.complete(script.member("pipe", 6));
+        Assertions.assertEquals(Set.of(script.activation("gen", 7)), script.poll());
+    }
+
+    @Test
+    void testAnItemWithoutALaneNeverWaits() throws Exception
+    {
+        var script = new Script(OptionalInt.empty(), lanes(3));
+
+        script.poll(script.activation("gen", 0));
+        script.activated(script.activation("gen", 0), Event.Yield.ITEM);
+        script.poll();
+        script.activated(script.activation("gen", 1), Event.Yield.ITEM);
+        Assertions.assertEquals(Set.of(script.member("pipe", 1), script.activation("gen", 2)), script.poll());
+    }
+
+    /* An item that is blocked frees its lane as any other */
+    @Test
+    void testAnInterruptedItemFreesItsLane() throws Exception
+    {
+        var script = new Script(OptionalInt.empty(), lanes(2));
+
+        script.poll(script.activation("gen", 0));
+        script.activated(script.activation("gen", 0), "a");
+        script.poll();
+        script.activated(script.activation("gen", 1), "a");
+        script.poll();
+        script.interrupt(script.member("pipe", 0));
+        Assertions.assertEquals(Set.of(script.member("pipe", 1)), script.poll());
+    }
+
+    /* The generator isn't called any more once too many items wait, although the stream has a place */
+    @Test
+    void testItemsWaitingForTheirLaneAreBounded() throws Exception
+    {
+        int most = 2 * OpenStream.WAITING_PER_PLACE;
+        var script = new Script(OptionalInt.empty(), lanes(2));
+
+        script.poll(script.activation("gen", 0));
+        script.activated(script.activation("gen", 0), "a");
+        script.poll();
+        for (int k = 1; k < most; k++)
+        {
+            script.activated(script.activation("gen", k), "a");
+            Assertions.assertEquals(Set.of(script.activation("gen", k + 1)), script.poll());
+        }
+        script.activated(script.activation("gen", most), "a");
+        Assertions.assertEquals(Set.of(), script.poll());
+
+        script.complete(script.member("pipe", 0));
+        Assertions.assertEquals(Set.of(script.member("pipe", 1), script.activation("gen", most + 1)), script.poll());
+    }
+
+    private static Node lanes(int parallelism)
+    {
+        return Flow.stream(() -> Next::<Integer>end).setMaxParallelism(parallelism, i -> i).name("gen").pipe(i -> i).name("pipe");
+    }
+
     /* Case 8: the global cap and the caller's capacity both bound what goes out, oldest first */
     @Test
     void testMaxConcurrency() throws Exception
@@ -705,6 +783,12 @@ class SchedulerTest
         List<Command> activated(Slot slot, Event.Yield next)
         {
             return this.scheduler.apply(new Event.Activated(slot, next));
+        }
+
+        /* An item, with its lane */
+        List<Command> activated(Slot slot, String lane)
+        {
+            return this.scheduler.apply(new Event.Activated(slot, Event.Yield.ITEM, Optional.of(lane)));
         }
     }
 }

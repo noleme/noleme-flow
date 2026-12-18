@@ -100,7 +100,7 @@ final class RunValues
                     this.output.set(identifier, value);
                 this.keep(slot, value);
             }
-            case Outcome.Generated(var slot, _, var next) -> {
+            case Outcome.Generated(var slot, _, var next, _) -> {
                 if (next instanceof Next.Item<?>(var value, var onDone))
                 {
                     onDone.ifPresent(callback -> this.generators.generated((Scope.Item) slot.scope(), callback));

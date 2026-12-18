@@ -37,7 +37,7 @@ public sealed interface Step
             case AccumulateWindow(_, _, var input, _) -> List.of(input);
             case Load(_, _, var input) -> List.of(input);
             case Collect(_, _, var input) -> List.of(input);
-            case Generate(_, _, var input, _) -> input.map(List::of).orElse(List.of());
+            case Generate(_, _, var input, _, _) -> input.map(List::of).orElse(List.of());
             case Accumulate(_, _, var input) -> List.of(input);
         };
     }
@@ -163,8 +163,15 @@ public sealed interface Step
      * @param supplier creates the generator from the step's input
      * @param input the step whose value the supplier receives, if any
      * @param maxParallelism how many of the stream's items may be in flight at once
+     * @param lane tells the lane of an item, if those of the same one run one at a time
      */
-    record Generate(NodeId id, Transformer<Object, Generator<?>> supplier, Optional<NodeId> input, int maxParallelism) implements Step {}
+    record Generate(NodeId id, Transformer<Object, Generator<?>> supplier, Optional<NodeId> input, int maxParallelism, Optional<Transformer<Object, Object>> lane) implements Step
+    {
+        public Generate(NodeId id, Transformer<Object, Generator<?>> supplier, Optional<NodeId> input, int maxParallelism)
+        {
+            this(id, supplier, input, maxParallelism, Optional.empty());
+        }
+    }
 
     /**
      * Receives every item of its stream that completed the branch leading to it.

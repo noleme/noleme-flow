@@ -75,8 +75,10 @@ public final class MatchWindows implements Windowing
         {
             entry.matched = true;
             match.matched = true;
+            var made = this.output.openAt(EventTime.max(item.time(), match.time));
+            made.setLane((isLeft ? item : match.item).lane());
             this.changes.add(new Change.Matched(
-                this.output.openAt(EventTime.max(item.time(), match.time)),
+                made,
                 this.left.slot(isLeft ? item : match.item),
                 this.right.slot(isLeft ? match.item : item)
             ));

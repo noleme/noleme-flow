@@ -172,7 +172,7 @@ final class Walk
             /* The supplier itself interrupted: the stream doesn't start */
             case Outcome.Interrupted _ -> this.stopped(index);
             case Outcome.Completed _, Outcome.Timed _ -> throw new IllegalStateException("A generator step completed without generating: " + id);
-            case Outcome.Generated(_, var created, var next) -> {
+            case Outcome.Generated(_, var created, var next, var lane) -> {
                 if (generator.isEmpty())
                     this.created(index, scope, created);
                 switch (next) {
@@ -180,7 +180,7 @@ final class Walk
                         this.items[index]++;
                         onDone.ifPresent(callback -> this.generators.generated(scope, callback));
                         if (this.isRelated(index))
-                            this.turns.generated(id);
+                            this.turns.generated(id, lane);
                         this.keep(index, slot, value);
                         this.runItem(index, scope);
                     }
@@ -323,7 +323,7 @@ final class Walk
             }
             case Outcome.Interrupted _ -> this.interruptions.block(index, from, to);
             case Outcome.Failed(var slot, var error) -> throw new StepFailure(slot, error);
-            case Outcome.Generated(var slot, _, _) -> throw new IllegalStateException("Only a generator step generates: " + slot.step());
+            case Outcome.Generated(var slot, _, _, _) -> throw new IllegalStateException("Only a generator step generates: " + slot.step());
         }
     }
 

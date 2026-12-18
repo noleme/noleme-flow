@@ -287,6 +287,12 @@ public final class StreamGroup
     public void passed(RelatedItem item, Predicate<NodeId> isPending)
     {
         item.stream().passed(item, isPending);
+        if (item.lane().isEmpty())
+            return;
+        this.waits.forEach((step, wait) -> {
+            if (!isPending.test(step))
+                wait.passed(item);
+        });
     }
 
     /**
@@ -298,6 +304,7 @@ public final class StreamGroup
             gate.pass(item.index());
             item.stream().forgetPassed();
         });
+        Optional.ofNullable(this.waits.get(step)).ifPresent(wait -> wait.passed(item));
     }
 
     /**
