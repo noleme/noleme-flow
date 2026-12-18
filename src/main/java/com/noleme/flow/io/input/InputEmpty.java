@@ -9,7 +9,7 @@ class InputEmpty implements Input
     @Override
     public <T> InputMap and(Key<T> key, T value)
     {
-        throw new RuntimeException("The 'and' method cannot be called on an empty input.");
+        return new InputMap().and(key, value);
     }
 
     @Override
