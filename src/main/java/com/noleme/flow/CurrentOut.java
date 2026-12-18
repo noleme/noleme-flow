@@ -58,7 +58,7 @@ public interface CurrentOut<O> extends Node
      */
     default CurrentOut<O> interruptIf(Predicate<O> predicate)
     {
-        return this.into(new Interruption<>());
+        return this.into(new Interruption<>(predicate));
     }
 
     /**
