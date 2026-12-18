@@ -2,6 +2,7 @@ package com.noleme.flow.impl.pipeline;
 
 import com.noleme.flow.internal.execution.Generators;
 import com.noleme.flow.internal.execution.Resources;
+import com.noleme.flow.internal.execution.Restarts;
 import com.noleme.flow.internal.execution.StepFailure;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.heap.StorageFailure;
@@ -34,6 +35,7 @@ final class SerialLoop
 {
     private final Layout layout;
     private final Map<NodeId, Set<NodeId>> followers;
+    private final Restarts restarts;
     private final Supplier<Heap> heaps;
     private final Optional<Predicate<NodeId>> turns;
     private final InstantSource clock;
@@ -66,6 +68,7 @@ final class SerialLoop
     {
         this.layout = new Layout(flow);
         this.followers = flow.followers();
+        this.restarts = Restarts.of(flow);
         this.heaps = heaps;
         this.turns = turns;
         this.clock = clock;
@@ -80,7 +83,7 @@ final class SerialLoop
     void run(Input input, WriteableOutput output) throws StepFailure
     {
         /* Closed in the reverse order: a generator may read what a step opened */
-        try (var heap = this.heaps.get(); var resources = new Resources(); var generators = new Generators(this.followers)) {
+        try (var heap = this.heaps.get(); var resources = new Resources(); var generators = new Generators(this.followers, this.restarts)) {
             new Walk(this.layout, input, output, heap, resources, generators, this.turns, this.clock).run();
 
             if (heap.holdsItemValues())

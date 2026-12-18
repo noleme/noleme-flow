@@ -234,6 +234,7 @@ public final class Scheduler
                 stream.exhaust();
                 group.ifPresent(related -> related.stopped(generator));
             }
+            case RESTART -> group.ifPresentOrElse(related -> related.restart(generator), stream::startOver);
         }
         this.slots.end(slot, Ending.COMPLETED);
         if (next == Event.Yield.ITEM)
@@ -291,6 +292,9 @@ public final class Scheduler
             moved = false;
             for (StreamGroup group : this.groups.open())
                 moved |= this.follow(group);
+            var restarted = this.groups.restartDrained();
+            this.commands.addAll(restarted);
+            moved |= !restarted.isEmpty();
         }
         this.groups.finishOver();
     }

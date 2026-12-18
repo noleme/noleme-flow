@@ -43,6 +43,7 @@ It has a single method, `next`, which returns what comes next:
 | `Next.skip()`      | nothing this time but the stream goes on, e.g. for a header line, or if nothing arrived yet   |
 | `Next.stop()`      | nothing more in this run, although another one may have some, e.g. once a queue has been read |
 | `Next.end()`       | nothing more, in this run or any other                                                        |
+| `Next.restart()`   | go back to what isn't done, see [below](#starting-over-within-a-run)                          |
 
 A simple implementation can look like this:
 
@@ -234,6 +235,51 @@ There are a few things to keep in mind:
 * `close` is called after the last callback, and an exception thrown by a callback makes the run fail
 * an item that always fails would make every run fail in turn, wrapping the actor with [`nonFatal`](/doc/03-control-flow-interruption.md#nonfatal) is a way out: the item is interrupted, hence done
 * accumulating an endless stream keeps all of its items from being done until the run ends, you will want to end it with a `sink` instead
+
+### Starting Over Within a Run
+
+A source may take back what it gave: typically, a group of processes share the partitions of a topic, and when one of them comes or goes, the partitions are dealt again.
+What was being read then belongs to another process, which starts from the first item that isn't done.
+
+A generator can tell this by returning `Next.restart()`, in which case it also has to implement `Rewindable`:
+
+```java
+public class SharedGenerator implements Generator<Message>, Rewindable, AutoCloseable
+{
+    // ...
+
+    @Override
+    public Next<Message> next()
+    {
+        if (this.wasTakenBack)
+            return Next.restart();
+        Message message = this.partitions.poll(Duration.ofMillis(200));
+        return message == null ? Next.skip() : Next.item(message).onDone(() -> this.done(message));
+    }
+
+    @Override
+    public void rewind()
+    {
+        this.partitions.goBackToWhatIsNotDone();
+        this.wasTakenBack = false;
+    }
+}
+```
+
+From there, the runtime does the following:
+* the stream isn't asked for anything more, and neither are the ones it relates to with a join, a window or a `waitFor`
+* the items that are running go through their remaining steps, whereas those that are waiting for another stream are dropped
+* `rewind` is called on each of their generators, and the callbacks of the items that aren't done are forgotten
+* the streams start again, with nothing in their windows
+
+The other streams of the flow aren't affected, and what was [opened](/doc/02-dag-building.md#open) for the run stays open.
+
+This only loses nothing if everything that was dropped comes again, which is why the run fails in the following cases, the first two as soon as the generators are created:
+* a stream that may start over is accumulated as a whole, as some of its items would count twice ; accumulating its [windows](/doc/09-time-and-windows.md) is fine
+* it is joined with a stream whose generator isn't `Rewindable` ; reading the last value of such a stream with [`Window.soFar`](#sofar) is fine
+* it starts over after a stream it is joined with has ended ; a generator should only end once the ones it shares its source with can't start over any more
+
+> 💡 Most generators don't need any of this: a run that ends and [starts again](/doc/09-time-and-windows.md#stopping-and-starting-again) does the same thing, if it is fine for the whole flow to stop each time.
 
 ### Streams Within Streams
 

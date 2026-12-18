@@ -123,6 +123,32 @@ public final class RelatedStream
     }
 
     /**
+     * Its first item takes the index that follows the last one of the stream it replaces. To call once it has its gates.
+     */
+    public void startAfter(RelatedStream previous)
+    {
+        this.items = previous.items;
+        this.told = previous.items;
+        this.firstOpen = previous.items;
+        this.gates.forEach(gate -> gate.startAt(previous.items));
+    }
+
+    /**
+     * Ends as the stream it replaces did.
+     */
+    public void endAs(RelatedStream previous)
+    {
+        this.hasEnded = previous.hasEnded;
+        this.hasNoMore = previous.hasNoMore;
+        this.isHalted = previous.isHalted;
+    }
+
+    public boolean hasEnded()
+    {
+        return this.hasEnded;
+    }
+
+    /**
      * Opens its next item, whose time isn't known.
      */
     public RelatedItem open()

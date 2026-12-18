@@ -8,6 +8,7 @@ import com.noleme.flow.internal.stream.progress.RelatedItem;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -133,7 +134,8 @@ final class Lifecycle implements Slots.Listener
             stream.exhaust();
             if (ending == Ending.ABANDONED)
                 stream.abandon();
-            this.groups.of(stream.key()).ifPresent(group -> group.stopped(slot.step()));
+            /* Cancelled only because its group starts over */
+            this.groups.of(stream.key()).filter(group -> !(ending == Ending.BLOCKED && group.isRestarting())).ifPresent(group -> group.stopped(slot.step()));
         }
         /* The slots of the item it opens are created once it ended, so nothing waits for it */
         this.slots.forget(slot);
@@ -230,7 +232,14 @@ final class Lifecycle implements Slots.Listener
         if (stream.isActivated())
             return moved;
 
-        if (stream.isDone())
+        if (stream.isDone() && this.groups.isRestarting(stream.key()))
+            return moved;
+        if (stream.isDone() && stream.isStartingOver())
+        {
+            stream.restarted();
+            this.commands.accept(new Command.Restarted(Set.of(new Slot(stream.key().generator(), stream.key().parent())), Set.of()));
+        }
+        else if (stream.isDone())
         {
             this.closeStream(stream);
             return true;

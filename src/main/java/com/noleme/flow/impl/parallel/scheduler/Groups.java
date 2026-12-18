@@ -9,11 +9,14 @@ import com.noleme.flow.internal.stream.StreamGroup;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
 
 import java.time.InstantSource;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * The groups of related streams of a run, which learn from it what happens to their items.
@@ -48,6 +51,36 @@ final class Groups
     Set<StreamGroup> open()
     {
         return this.open;
+    }
+
+    boolean isRestarting(StreamKey stream)
+    {
+        return this.of(stream).filter(StreamGroup::isRestarting).isPresent();
+    }
+
+    /**
+     * Replaces the groups that start over, and have nothing left in progress.
+     *
+     * @return what tells it, for each of them
+     */
+    List<Command> restartDrained()
+    {
+        var restarted = new ArrayList<Command>();
+        for (StreamGroup group : List.copyOf(this.open))
+        {
+            var streams = group.generators().stream().map(generator -> this.streams.get(StreamKey.ofRoot(generator))).filter(stream -> !stream.isOver()).toList();
+            if (!group.isRestarting() || !streams.stream().allMatch(OpenStream::isDone))
+                continue;
+
+            group.finish();
+            var next = group.restarted();
+            this.open.remove(group);
+            this.open.add(next);
+            next.generators().forEach(generator -> this.groups.put(generator, next));
+            streams.forEach(OpenStream::restarted);
+            restarted.add(new Command.Restarted(next.generators().stream().map(generator -> new Slot(generator, Scope.ROOT)).collect(Collectors.toSet()), group.endedBefore()));
+        }
+        return restarted;
     }
 
     void finishOver()

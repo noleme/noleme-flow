@@ -1,16 +1,19 @@
 package com.noleme.flow.impl.parallel.scheduler;
 
 import com.noleme.flow.Flow;
+import com.noleme.flow.FlowOut;
 import com.noleme.flow.Pipe;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.actor.generator.Rewindable;
 import com.noleme.flow.impl.pipeline.SerialRun;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.internal.compiler.Compiler;
 import com.noleme.flow.internal.execution.Generators;
 import com.noleme.flow.internal.execution.Outcome;
+import com.noleme.flow.internal.execution.Restarts;
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.execution.StepExecution;
@@ -49,6 +52,8 @@ import java.util.Set;
 import java.util.function.IntSupplier;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static com.noleme.flow.interruption.InterruptionException.interrupt;
@@ -263,6 +268,120 @@ class SchedulerReplayTest
             for (int seed = 0; seed < SEEDS; seed++)
                 replay(all, seed, "seed " + seed);
         }
+    }
+
+    /* What starts over loses nothing, and what was given before it doesn't count any more */
+    @Test
+    void testRestartsInEveryOrder() throws Exception
+    {
+        long runs = 0;
+        for (Supplier<Restarted> flow : List.<Supplier<Restarted>>of(
+            () -> restartedAlone(OptionalInt.empty(), 3, 2),
+            () -> restartedAlone(OptionalInt.of(2), 4, 3),
+            () -> restartedNested(OptionalInt.of(2), 2, 2),
+            () -> restartedJoin(OptionalInt.of(2), 2, 1, 1),
+            () -> restartedJoin(OptionalInt.empty(), 2, 1, 1),
+            () -> restartedLatest(OptionalInt.of(2), 2, 1, 1),
+            () -> restartedWindow(OptionalInt.of(2), 3, 2)
+        ))
+        {
+            var orders = new Exhaustive();
+            long before = runs;
+            do {
+                flow.get().replay(orders, "order " + orders.choices);
+                runs++;
+            }
+            while (orders.next() && runs - before < 5_000);
+            Assertions.assertTrue(runs - before > 1, "a single order");
+        }
+        Assertions.assertTrue(runs > 10_000, "only " + runs + " orders were run");
+    }
+
+    @Test
+    void testRestartsInSeededOrders() throws Exception
+    {
+        for (OptionalInt maxConcurrency : List.of(OptionalInt.empty(), OptionalInt.of(1), OptionalInt.of(3)))
+        {
+            for (int seed = 0; seed < SEEDS; seed++)
+            {
+                for (Restarted flow : List.of(
+                    restartedAlone(maxConcurrency, 12, 4),
+                    restartedNested(maxConcurrency, 3, 6),
+                    restartedJoin(maxConcurrency, 8, 8, 3),
+                    restartedLatest(maxConcurrency, 8, 8, 3),
+                    restartedWindow(maxConcurrency, 12, 3)
+                ))
+                {
+                    flow.replay(new Random(seed)::nextInt, "seed " + seed);
+                }
+            }
+        }
+    }
+
+    private static Restarted restartedAlone(OptionalInt maxConcurrency, int items, int parallelism)
+    {
+        var written = new ArrayList<String>();
+        var all = Flow.stream(() -> new Sharing(2).of(items, items / 2)).setMaxParallelism(parallelism).pipe(i -> i).sink(i -> written.add("" + i));
+        /* Each once: none is left in progress when it starts over */
+        return new Restarted(Case.checkedApart(maxConcurrency, all), () -> Assertions.assertEquals(IntStream.range(0, items).mapToObj(String::valueOf).toList(), written.stream().sorted(Comparator.comparing(Integer::valueOf)).toList()));
+    }
+
+    private static Restarted restartedNested(OptionalInt maxConcurrency, int streams, int items)
+    {
+        var written = new ArrayList<String>();
+        var all = Flow.stream(() -> new IterableGenerator<>(range(streams))).setMaxParallelism(2)
+            .stream(i -> new Sharing(1).of(items, 1 + i % items)).sink(i -> written.add("" + i));
+        return new Restarted(Case.checkedApart(maxConcurrency, all), () -> Assertions.assertEquals(streams * items, written.size()));
+    }
+
+    private static Restarted restartedJoin(OptionalInt maxConcurrency, int left, int right, int parallelism)
+    {
+        var written = new HashSet<String>();
+        var shared = new Sharing(2);
+        var read = tens(() -> shared.of(right), parallelism);
+        var all = tens(() -> shared.of(left, left / 2), parallelism)
+            .join(Window.within(Duration.ofMillis(10), read).on(_ -> 0, _ -> 0), (l, r) -> l + "&" + r)
+            .sink(written::add)
+        ;
+        return new Restarted(Case.checkedApart(maxConcurrency, all), () -> Assertions.assertEquals(
+            IntStream.range(0, left).boxed().flatMap(l -> IntStream.range(0, right).filter(r -> Math.abs(l - r) <= 1).mapToObj(r -> l + "&" + r)).collect(Collectors.toSet()),
+            written
+        ));
+    }
+
+    private static Restarted restartedLatest(OptionalInt maxConcurrency, int left, int right, int parallelism)
+    {
+        var written = new HashSet<String>();
+        var shared = new Sharing(2);
+        var read = tens(() -> shared.of(right, right / 2), parallelism);
+        var all = tens(() -> shared.of(left, left / 2), parallelism)
+            .join(Window.before(Duration.ofMillis(1000), read).latest().on(_ -> 0, _ -> 0), (l, r) -> l + ">" + r.orElse(-1))
+            .sink(written::add)
+        ;
+        return new Restarted(Case.checkedApart(maxConcurrency, all), () -> Assertions.assertEquals(
+            IntStream.range(0, left).mapToObj(l -> l + ">" + Math.min(l, right - 1)).collect(Collectors.toSet()),
+            written
+        ));
+    }
+
+    private static Restarted restartedWindow(OptionalInt maxConcurrency, int items, int parallelism)
+    {
+        var written = new HashMap<Instant, List<Integer>>();
+        var all = tens(() -> new Sharing(2).of(items, items / 2), parallelism)
+            .accumulate(Window.tumbling(Duration.ofMillis(20)), (Instant start, Collection<Integer> values) -> Map.entry(start, List.copyOf(values)))
+            /* The first one has all of them */
+            .sink(window -> written.putIfAbsent(window.getKey(), window.getValue().stream().sorted().toList()))
+        ;
+        return new Restarted(Case.checkedApart(maxConcurrency, all), () -> Assertions.assertEquals(
+            IntStream.range(0, items).boxed().collect(Collectors.groupingBy(i -> Instant.ofEpochMilli(i / 2 * 20))),
+            written
+        ));
+    }
+
+    /* An item every 10 ms */
+    private static FlowOut<Integer> tens(Supplier<Restarting> generator, int parallelism)
+    {
+        return Flow.stream(generator::get).setMaxParallelism(parallelism).timed(i -> Instant.ofEpochMilli(i * 10L), Watermarks.bounded(Duration.ZERO));
     }
 
     private static Part lanes(int items, int lanes, int parallelism)
@@ -950,6 +1069,25 @@ class SchedulerReplayTest
     }
 
     /**
+     * A flow that starts over, which writes instead of collecting, to replay once.
+     */
+    private record Restarted(Case flow, Runnable check)
+    {
+        void replay(IntUnaryOperator orders, String order)
+        {
+            var replay = new Replay(this.flow, orders, () -> Integer.MAX_VALUE, order);
+            replay.run();
+            try {
+                Assertions.assertTrue(replay.restarts > 0, "nothing started over");
+                this.check.run();
+            }
+            catch (AssertionError e) {
+                throw new AssertionError(order + ":\n  " + String.join("\n  ", replay.log), e);
+            }
+        }
+    }
+
+    /**
      * A dispatched slot, executed when it was dispatched, with the event the loop hands back once it's chosen.
      */
     private record Flight(Slot slot, Optional<Outcome> outcome, Event event)
@@ -1010,6 +1148,7 @@ class SchedulerReplayTest
         private final List<NodeId> signals = new ArrayList<>();
         private boolean failed;
         private boolean errorDispatched;
+        private int restarts;
 
         Replay(Case flow, IntUnaryOperator choose, IntSupplier capacity, String order)
         {
@@ -1025,7 +1164,7 @@ class SchedulerReplayTest
             this.choose = choose;
             this.capacity = capacity;
             this.order = order;
-            this.generators = new Generators(flow.flow().followers());
+            this.generators = new Generators(flow.flow().followers(), Restarts.of(flow.flow()));
             this.scheduler = new Scheduler(flow.flow(), flow.maxConcurrency(), clock, holds);
             this.windows = flow.flow().windows();
             for (Step step : flow.flow().steps().values())
@@ -1558,7 +1697,7 @@ class SchedulerReplayTest
                     this.activations.merge(Instance.of(slot), 1L, Long::sum);
                     switch (next) {
                         /* The next activation is the same slot again */
-                        case SKIP -> this.dispatched.remove(slot);
+                        case SKIP, RESTART -> this.dispatched.remove(slot);
                         case END, STOP -> {
                             Assertions.assertNull(this.applied.put(slot, Ending.COMPLETED));
                             this.exhausted.add(slot.step());
@@ -1589,6 +1728,7 @@ class SchedulerReplayTest
                         Assertions.assertTrue(this.closings.add(slot), "what " + slot + " holds is closed twice");
                         this.inFlight.add(new Flight(slot, Optional.empty(), new Event.Closed(slot)));
                     }
+                    case Command.Restarted(var streams, var ended) -> this.restart(streams, ended);
                     case Command.ItemClosed(var item) -> {
                         Assertions.assertFalse(this.closings.contains(Slot.of(item)), "item " + item + " closed before what it holds");
                         Assertions.assertTrue(this.openItems.get(new Instance(item.generator(), item.parent())).remove(item.index()), "item " + item + " closed twice, or never opened");
@@ -1639,6 +1779,23 @@ class SchedulerReplayTest
                     case Command.Dispatch dispatch -> Assertions.fail("dispatches are pulled, not pushed: " + dispatch);
                 }
             }
+        }
+
+        private void restart(Set<Slot> streams, Set<NodeId> ended) throws StepFailure
+        {
+            this.restarts++;
+            for (Slot stream : streams)
+            {
+                var instance = new Instance(stream.step(), stream.scope());
+                Assertions.assertEquals(Set.of(), this.openItems.getOrDefault(instance, Set.of()), instance + " starts over with open items");
+                Assertions.assertTrue(this.inFlight.stream().noneMatch(flight -> flight.slot().scope() instanceof Scope.Item item && Instance.of(item).equals(instance)), instance + " starts over while it runs");
+                /* Nothing is late, nor to be read, because of what came before */
+                this.times.keySet().removeIf(item -> Instance.of(item).equals(instance));
+                this.keys.keySet().removeIf(slot -> Instance.of(slot).equals(instance));
+            }
+            if (Unit.segments(this.flow.flow().order()).allMatch(segment -> streams.contains(new Slot(segment.generator(), Scope.ROOT))))
+                Assertions.assertFalse(this.heap.holdsItemValues(), "the heap holds values after a restart");
+            this.generators.restarted(streams, ended);
         }
 
         private boolean retain(Slot slot)
@@ -1730,6 +1887,83 @@ class SchedulerReplayTest
         static Instance of(Scope.Item item)
         {
             return new Instance(item.generator(), item.parent());
+        }
+    }
+
+    /**
+     * What generators that start over together share, as those of a reader do: none ends before the others can't start over.
+     */
+    private static final class Sharing
+    {
+        private final List<Restarting> generators = new ArrayList<>();
+        private int left;
+
+        Sharing(int left)
+        {
+            this.left = left;
+        }
+
+        Restarting of(int items, Integer... restarts)
+        {
+            var generator = new Restarting(this, items, Set.of(restarts));
+            this.generators.add(generator);
+            return generator;
+        }
+
+        void start()
+        {
+            this.left--;
+            this.generators.forEach(generator -> generator.isStartingOver = true);
+        }
+    }
+
+    /**
+     * Starts over as it's about to give some of its items, or to end, then goes on from the first that isn't done.
+     */
+    private static final class Restarting implements Generator<Integer>, Rewindable
+    {
+        private final Sharing shared;
+        private final int items;
+        private final Set<Integer> restarts;
+        private final Set<Integer> done = new HashSet<>();
+        private int next;
+        private int readings;
+        private boolean isStartingOver;
+
+        Restarting(Sharing shared, int items, Set<Integer> restarts)
+        {
+            this.shared = shared;
+            this.items = items;
+            this.restarts = new HashSet<>(restarts);
+        }
+
+        @Override
+        public Next<Integer> next()
+        {
+            boolean isAtEnd = this.next == this.items;
+            if (!this.isStartingOver && this.shared.left > 0 && (this.restarts.remove(this.next) || isAtEnd))
+                this.shared.start();
+            if (this.isStartingOver)
+                return Next.restart();
+            if (isAtEnd)
+                return Next.end();
+
+            int item = this.next++;
+            int reading = this.readings;
+            return Next.item(item).onDone(() -> {
+                Assertions.assertEquals(reading, this.readings, "item " + item + " was given before a restart, and is done after it");
+                this.done.add(item);
+            });
+        }
+
+        @Override
+        public void rewind()
+        {
+            this.isStartingOver = false;
+            this.readings++;
+            this.next = 0;
+            while (this.done.contains(this.next))
+                this.next++;
         }
     }
 

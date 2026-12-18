@@ -3,6 +3,7 @@ package com.noleme.flow.internal.execution;
 import com.noleme.flow.actor.extractor.ExtractionException;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.actor.generator.Rewindable;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.interruption.InterruptionException;
 import com.noleme.flow.io.input.Input;
@@ -78,6 +79,8 @@ public final class StepExecution
             var next = generator.next();
             if (next == null)
                 throw new IllegalStateException("The generator of " + step.id() + " returned null from next(): it returns Next.end() to end its stream");
+            if (next instanceof Next.Restart<?> && !(generator instanceof Rewindable))
+                throw new IllegalStateException("The generator of " + step.id() + " returned Next.restart(), and can't give again what isn't done: it isn't Rewindable");
             return new Outcome.Generated(slot, generator, next, lane(step, next));
         }
         /* The items already generated go on */

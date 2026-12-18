@@ -67,6 +67,15 @@ public sealed interface Next<O>
      */
     record End<O>() implements Next<O> {}
 
+    /**
+     * The stream starts over within the run: its source moved, say, and what isn't done will come again, from here or from
+     * another process. It ends as with {@link Stop}, and so do the streams related to it. Once nothing of them is in progress,
+     * their generators {@linkplain Rewindable#rewind() rewind}, and are asked again. What windows held is forgotten.
+     * <p>
+     * Only a {@link Rewindable} generator may return it.
+     */
+    record Restart<O>() implements Next<O> {}
+
     static <O> Item<O> item(O value)
     {
         return new Item<>(value, Optional.empty());
@@ -85,5 +94,10 @@ public sealed interface Next<O>
     static <O> Next<O> end()
     {
         return new End<>();
+    }
+
+    static <O> Next<O> restart()
+    {
+        return new Restart<>();
     }
 }

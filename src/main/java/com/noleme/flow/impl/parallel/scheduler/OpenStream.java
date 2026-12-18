@@ -41,6 +41,7 @@ final class OpenStream
     private boolean isActivated;
     /* The generator won't generate again */
     private boolean isExhausted;
+    private boolean isStartingOver;
     /* Some of its slots were abandoned: what accumulates it is too, unless that's in the root scope */
     private boolean isAbandoned;
     /* It is over, and what it holds is being closed */
@@ -247,6 +248,26 @@ final class OpenStream
     void exhaust()
     {
         this.isExhausted = true;
+    }
+
+    /**
+     * Once it's done, it starts over instead of closing.
+     */
+    void startOver()
+    {
+        this.isExhausted = true;
+        this.isStartingOver = true;
+    }
+
+    boolean isStartingOver()
+    {
+        return this.isStartingOver;
+    }
+
+    void restarted()
+    {
+        this.isExhausted = false;
+        this.isStartingOver = false;
     }
 
     boolean isExhausted()

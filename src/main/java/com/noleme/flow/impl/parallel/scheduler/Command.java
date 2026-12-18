@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * What the parallel scheduler asks of the loop that runs it.
@@ -115,6 +116,21 @@ public sealed interface Command
         {
             Objects.requireNonNull(generator, "generator cannot be null");
             Objects.requireNonNull(parent, "parent cannot be null");
+        }
+    }
+
+    /**
+     * Streams start over, together if they are related: none of their items is left, and those that aren't done never will be.
+     *
+     * @param streams the slot of each one's generator, in the scope the stream runs within
+     * @param ended the generators that had ended before, on their own, although they are related to these
+     */
+    record Restarted(Set<Slot> streams, Set<NodeId> ended) implements Command
+    {
+        public Restarted
+        {
+            streams = Set.copyOf(streams);
+            ended = Set.copyOf(ended);
         }
     }
 

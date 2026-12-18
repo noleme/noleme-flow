@@ -4,9 +4,9 @@ package com.noleme.flow.actor.generator;
  * Yields the items of one stream instance, one per call to {@link #next()}: a stream's supplier creates one generator
  * per value upstream.
  * <p>
- * After an {@link Next.Item} or a {@link Next.Skip}, the runtime calls {@code next()} again; after an {@link Next.End} or a
- * {@link Next.Stop}, never. Calls are never concurrent, but may come from different threads, so a generator needs no locks but mustn't rely
- * on thread-local state. With a {@code maxParallelism} above 1, the steps of earlier items run while {@code next()} does.
+ * After an {@link Next.Item}, a {@link Next.Skip} or a {@link Next.Restart}, the runtime calls {@code next()} again; after an
+ * {@link Next.End} or a {@link Next.Stop}, never. Calls are never concurrent, but may come from different threads, so a
+ * generator needs no locks but mustn't rely on thread-local state. With a {@code maxParallelism} above 1, the steps of earlier items run while {@code next()} does.
  * <p>
  * An exception fails the run. An interruption ({@code InterruptionException}) is the same as a {@link Next.Stop}, and a
  * supplier that interrupts yields an empty stream.
@@ -16,6 +16,8 @@ package com.noleme.flow.actor.generator;
  * owns what it closes: its supplier creates the resource, rather than capture one that other runs would share. Closing
  * isn't interrupted, and the run waits for it. If it fails, so does the run; if the run failed already, its exception is
  * suppressed.
+ * <p>
+ * One that is also {@link Rewindable} may ask for its stream to start over within the run.
  */
 @FunctionalInterface
 public interface Generator<O>

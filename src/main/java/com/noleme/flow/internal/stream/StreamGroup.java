@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * The state of a group of related streams during a run: which ones are over, how far each has got, what windows keep of
@@ -57,6 +58,15 @@ public final class StreamGroup
     /* Only tells how long a stream has been quiet, or held back */
     private final InstantSource clock;
 
+    private final CompiledFlow flow;
+    private final Unit.Group group;
+    /* The streams that ended only to start over, and those that an item told to end */
+    private final Set<NodeId> restarting = new HashSet<>();
+    private final Set<NodeId> told = new HashSet<>();
+
+    /* A group may start over many times before anything comes of it, which isn't worth telling */
+    private boolean hadItems;
+
     /* The first stream that was told to end, if one was */
     private Optional<StreamLog.Told> ended = Optional.empty();
 
@@ -64,6 +74,8 @@ public final class StreamGroup
 
     public StreamGroup(CompiledFlow flow, Unit.Group group, InstantSource clock)
     {
+        this.flow = flow;
+        this.group = group;
         this.clock = clock;
         for (Unit.Segment segment : group.segments())
         {
@@ -176,6 +188,7 @@ public final class StreamGroup
      */
     public RelatedItem generated(NodeId generator)
     {
+        this.hadItems = true;
         var item = this.streams.get(generator).open();
         this.back(generator);
         return item;
@@ -195,6 +208,7 @@ public final class StreamGroup
      */
     public void ended(NodeId generator)
     {
+        this.restarting.remove(generator);
         this.back(generator);
         this.streams.get(generator).end(true);
     }
@@ -205,8 +219,63 @@ public final class StreamGroup
      */
     public void stopped(NodeId generator)
     {
+        this.restarting.remove(generator);
         this.back(generator);
         this.streams.get(generator).end(false);
+    }
+
+    /**
+     * A generator wants its stream to start over: each stream that is read ends where it is, until nothing is left in
+     * progress. {@link #restarted()} then replaces this group.
+     */
+    public void restart(NodeId generator)
+    {
+        this.back(generator);
+        this.streams.forEach((id, stream) -> {
+            if (!stream.hasEnded() && this.flow.steps().get(id) instanceof Step.Generate)
+            {
+                stream.end(false);
+                this.restarting.add(id);
+            }
+        });
+    }
+
+    public boolean isRestarting()
+    {
+        return !this.restarting.isEmpty();
+    }
+
+    /**
+     * @return the generators that ended, although nothing told them to: their streams don't start over with the others
+     */
+    public Set<NodeId> endedBefore()
+    {
+        return this.streams.keySet().stream().filter(id -> this.hasEndedBefore(id) && !this.told.contains(id)).collect(Collectors.toSet());
+    }
+
+    private boolean hasEndedBefore(NodeId id)
+    {
+        return this.flow.steps().get(id) instanceof Step.Generate && !this.restarting.contains(id);
+    }
+
+    /**
+     * To call once every stream is over, and nothing is left to do.
+     *
+     * @return the same streams, with nothing in their windows, whose items go on from the same number. Those that had ended
+     *         before stay so
+     */
+    public StreamGroup restarted()
+    {
+        var next = new StreamGroup(this.flow, this.group, this.clock);
+        this.streams.forEach((id, previous) -> {
+            var stream = next.streams.get(id);
+            stream.startAfter(previous);
+            if (this.told.contains(id) || this.hasEndedBefore(id))
+                stream.endAs(previous);
+        });
+        next.told.addAll(this.told);
+        next.ended = this.ended;
+        return next;
     }
 
     /**
@@ -215,6 +284,8 @@ public final class StreamGroup
      */
     public void stop(NodeId generator)
     {
+        this.told.add(generator);
+        this.restarting.remove(generator);
         this.streams.get(generator).halt();
         if (this.ended.isEmpty())
             this.ended = Optional.of(new StreamLog.Told(generator, this.clock.instant()));
@@ -428,7 +499,7 @@ public final class StreamGroup
             if (!stream.isOver() || stream.running() > 0)
                 throw new IllegalStateException("Internal error: the stream of " + stream.generator() + " didn't end, with " + stream.running() + " items running");
         }
-        if (this.streams.values().stream().anyMatch(stream -> stream.watermarks().isPresent()))
+        if ((this.hadItems || !this.isRestarting()) && this.streams.values().stream().anyMatch(stream -> stream.watermarks().isPresent()))
             logger.info("Streams {} are over: {} late items, {}", this.streams.keySet(), this.streams.values().stream().mapToLong(stream -> stream.log().lateItems()).sum(), this.changes.summary());
     }
 }
