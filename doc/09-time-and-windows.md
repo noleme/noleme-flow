@@ -206,6 +206,7 @@ What happens to windows that are still open, and to items that are still waiting
 |---|---|---|
 | `Next.end()` | are given as they are, nothing else will ever come | goes on from there |
 | `Next.stop()` | are given if the other streams can still provide what's missing, or else dropped | reads what was dropped again |
+| `Next.restart()` | are dropped | isn't needed: [the same run](/doc/05-streams-parallelism.md#starting-over-within-a-run) reads what was dropped again |
 | `until(…)` | are dropped | reads what was dropped again |
 | a failure of the run | are dropped | reads everything that wasn't done again |
 
@@ -214,6 +215,9 @@ A job that runs every hour on a queue should use `Next.stop()` once it has caugh
 
 > 🚨 After a restart, a window may be given a second time, with only some of its items.
 > The first result is the complete one, so insert it if it's absent, and never replace it.
+
+> 🚨 If several processes share the partitions of a topic, each of them gives a total of its own partitions.
+> Use both the window and the partition as the key, or the first total would hide the others.
 
 > 🚨 If a condition follows the total, e.g. an alert below 100, write the total first, or the partial one may raise the alert.
 

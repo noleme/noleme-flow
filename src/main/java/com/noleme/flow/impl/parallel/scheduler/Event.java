@@ -33,6 +33,7 @@ public sealed interface Event
                 case Next.Item<?> _ -> Yield.ITEM;
                 case Next.Skip<?> _ -> Yield.SKIP;
                 case Next.Stop<?> _ -> Yield.STOP;
+                case Next.Restart<?> _ -> Yield.RESTART;
                 case Next.End<?> _ -> Yield.END;
             }, lane);
         };
@@ -139,5 +140,7 @@ public sealed interface Event
         END,
         /** The stream won't generate again in this run, although it may have more items. */
         STOP,
+        /** The stream, and those related to it, start over once nothing is left in progress. */
+        RESTART,
     }
 }

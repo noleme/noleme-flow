@@ -2,6 +2,7 @@ package com.noleme.flow.internal.execution;
 
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.actor.generator.Rewindable;
 import com.noleme.flow.internal.model.CompiledFlow;
 import com.noleme.flow.internal.model.NodeId;
 
@@ -16,6 +17,8 @@ import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * The generators of a run's streams, from their creation to their closing, and the callbacks of the items they generated
@@ -44,13 +47,18 @@ public final class Generators implements AutoCloseable
        read others in a window */
     private final Map<Slot, NavigableMap<Long, List<Scope.Item>>> undone = new HashMap<>();
     private final Map<NodeId, Set<NodeId>> followers;
+    private final Restarts restarts;
+    /* Whether each generator of the root scope that was created is, and those that weren't checked */
+    private final Map<NodeId, Boolean> rewindable = new HashMap<>();
+    private final Queue<Slot> unchecked = new ArrayDeque<>();
 
     /**
      * @param followers as {@link CompiledFlow#followers()} tells
      */
-    public Generators(Map<NodeId, Set<NodeId>> followers)
+    public Generators(Map<NodeId, Set<NodeId>> followers, Restarts restarts)
     {
         this.followers = followers;
+        this.restarts = restarts;
     }
 
     /**
@@ -63,11 +71,36 @@ public final class Generators implements AutoCloseable
 
     /**
      * Records a stream's generator. Recording it again changes nothing. A loop that keeps its generators itself only has to
-     * record those to close.
+     * record those that {@link #mustKnow} tells.
      */
     public void created(Slot stream, Generator<?> generator)
     {
-        this.live.computeIfAbsent(stream, _ -> new Live(generator));
+        this.live.computeIfAbsent(stream, _ -> {
+            if (generator instanceof Rewindable || this.restarts.isRelated(stream.step()))
+                this.unchecked.add(stream);
+            return new Live(generator);
+        });
+    }
+
+    public boolean mustKnow(NodeId id, Generator<?> generator)
+    {
+        return generator instanceof AutoCloseable || generator instanceof Rewindable || this.restarts.isRelated(id);
+    }
+
+    /**
+     * To call before the first item of a generator that was just created goes further.
+     *
+     * @throws StepFailure if a stream may start over, and that would lose items or count some twice
+     */
+    public void check() throws StepFailure
+    {
+        for (var stream = this.unchecked.poll(); stream != null; stream = this.unchecked.poll())
+        {
+            this.rewindable.put(stream.step(), this.live.get(stream).generator instanceof Rewindable);
+            var refusal = this.restarts.refuse(stream.step(), this.rewindable);
+            if (refusal.isPresent())
+                throw new StepFailure(stream, new IllegalStateException(refusal.get()));
+        }
     }
 
     /**
@@ -165,6 +198,40 @@ public final class Generators implements AutoCloseable
             live.closed = true;
             this.closeIfOver(stream, live);
         });
+    }
+
+    /**
+     * To call once nothing of these streams is in progress, and they start over: their items that aren't done never will be,
+     * and their generators go back to them.
+     *
+     * @param ended the generators related to them that ended before, on their own
+     * @throws StepFailure if a generator fails to, or if one that ended had items they need
+     */
+    public void restarted(Set<Slot> streams, Set<NodeId> ended) throws StepFailure
+    {
+        var gone = ended.stream().filter(id -> this.rewindable.containsKey(id) && this.restarts.bound().contains(id)).findFirst();
+        if (gone.isPresent())
+            throw new StepFailure(new Slot(gone.get(), Scope.ROOT), new IllegalStateException("The stream of " + gone.get() + " has ended, and one that is related to it starts over: its items won't come again. It can only end once the others can't start over any more"));
+
+        /* The others go on from where they are. The last item of one may still be read by those that come */
+        var others = streams.stream().filter(stream -> this.live.containsKey(stream) && !(this.live.get(stream).generator instanceof Rewindable)).collect(Collectors.toSet());
+        Predicate<Slot> isOver = stream -> streams.contains(stream) && !others.contains(stream);
+        for (var items : List.of(this.callbacks, this.keepers, this.held))
+            items.keySet().removeIf(item -> isOver.test(streamOf(item)));
+        this.undone.keySet().removeIf(isOver);
+        for (Slot stream : streams)
+        {
+            var live = this.live.get(stream);
+            if (live == null || !(live.generator instanceof Rewindable rewindable))
+                continue;
+            live.pending = 0;
+            try {
+                rewindable.rewind();
+            }
+            catch (Exception e) {
+                throw new StepFailure(stream, e);
+            }
+        }
     }
 
     /**

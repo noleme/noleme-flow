@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * The turns that the streams of a group take during a run. Each one activates a generator, and runs the item it generated as
@@ -30,7 +31,7 @@ final class Turns
 {
     private final Layout layout;
     private final Walk walk;
-    private final StreamGroup group;
+    private StreamGroup group;
     private final int[] generators;
     private final Optional<Predicate<NodeId>> chosen;
     /* The item that runs */
@@ -90,10 +91,23 @@ final class Turns
                 this.group.stopped(this.layout.ids[generator]);
         }
         this.settle();
+        this.takeTurns();
+        while (this.group.isRestarting())
+        {
+            this.group.finish();
+            this.walk.generators().restarted(this.group.generators().stream().map(generator -> new Slot(generator, Scope.ROOT)).collect(Collectors.toSet()), this.group.endedBefore());
+            this.group = this.group.restarted();
+            this.settle();
+            this.takeTurns();
+        }
+        this.group.finish();
+    }
+
+    private void takeTurns() throws StepFailure
+    {
         boolean isAnyOpen = true;
         while (isAnyOpen)
             isAnyOpen = this.offerTurns();
-        this.group.finish();
     }
 
     /**
@@ -110,7 +124,11 @@ final class Turns
         {
             var id = this.layout.ids[generator];
             if (this.group.isOver(id))
-                this.walk.closeStream(generator, Scope.ROOT);
+            {
+                /* The generators of streams that start over are asked again */
+                if (!this.group.isRestarting())
+                    this.walk.closeStream(generator, Scope.ROOT);
+            }
             /* A stream made from the items of others gets its own from the turns of those */
             else if (this.layout.steps[generator] instanceof Step.Generate)
             {

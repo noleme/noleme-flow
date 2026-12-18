@@ -3,6 +3,7 @@ package com.noleme.flow.impl.parallel;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.parallel.scheduler.Scheduler;
 import com.noleme.flow.internal.execution.Generators;
+import com.noleme.flow.internal.execution.Restarts;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.heap.StorageFailure;
 import com.noleme.flow.internal.model.CompiledFlow;
@@ -40,6 +41,7 @@ final class ParallelLoop
     private final CompiledFlow flow;
     private final ValueUses uses;
     private final Map<NodeId, Set<NodeId>> followers;
+    private final Restarts restarts;
     private final Supplier<Heap> heaps;
     private final InstantSource clock;
 
@@ -62,6 +64,7 @@ final class ParallelLoop
         this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.uses = new ValueUses(flow);
         this.followers = flow.followers();
+        this.restarts = Restarts.of(flow);
     }
 
     /**
@@ -78,7 +81,7 @@ final class ParallelLoop
     void run(Input input, WriteableOutput output, Executor executor, OptionalInt maxConcurrency) throws RunException
     {
         try (var heap = this.heaps.get()) {
-            new ParallelRun(this.uses, input, output, executor, heap, new Generators(this.followers), maxConcurrency, this.clock).run();
+            new ParallelRun(this.uses, input, output, executor, heap, new Generators(this.followers, this.restarts), maxConcurrency, this.clock).run();
         }
         /* The store failed as it was created or closed: during the run, it is one of the run's failures */
         catch (StorageFailure e) {

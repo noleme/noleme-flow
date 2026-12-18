@@ -22,6 +22,7 @@ import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -190,6 +191,13 @@ final class Walk
                             this.turns.group().skipped(id);
                     }
                     case Next.Stop<?> _ -> this.stopped(index);
+                    case Next.Restart<?> _ -> {
+                        if (this.isRelated(index))
+                            this.turns.group().restart(id);
+                        /* Nothing of a stream on its own is in progress here */
+                        else
+                            this.generators.restarted(Set.of(Generators.streamOf(scope)), Set.of());
+                    }
                     case Next.End<?> _ -> {
                         this.ended[index] = true;
                         if (this.isRelated(index))
@@ -208,11 +216,13 @@ final class Walk
         return this.turns != null && this.layout.levels[generator] == 0;
     }
 
-    private void created(int index, Scope.Item scope, Generator<?> generator)
+    private void created(int index, Scope.Item scope, Generator<?> generator) throws StepFailure
     {
         this.instances[index] = generator;
-        if (generator instanceof AutoCloseable)
-            this.generators.created(Generators.streamOf(scope), generator);
+        if (!this.generators.mustKnow(scope.generator(), generator))
+            return;
+        this.generators.created(Generators.streamOf(scope), generator);
+        this.generators.check();
     }
 
     /**
@@ -285,7 +295,7 @@ final class Walk
      */
     void closeStream(int generator, Scope parent) throws StepFailure
     {
-        if (this.instances[generator] instanceof AutoCloseable)
+        if (this.generators.mustKnow(this.layout.ids[generator], this.instances[generator]))
         {
             this.generators.streamClosed(new Slot(this.layout.ids[generator], parent));
             this.closeGenerators();

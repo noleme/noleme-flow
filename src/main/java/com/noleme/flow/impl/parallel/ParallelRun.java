@@ -173,6 +173,7 @@ final class ParallelRun
     private void take(Report report) throws StepFailure
     {
         this.receive(report);
+        this.generators.check();
         switch (report) {
             case Report.Ran(var outcome) -> {
                 this.values.record(outcome);
@@ -221,6 +222,7 @@ final class ParallelRun
                 case Command.ItemClosed(var item) -> this.values.itemClosed(item);
                 case Command.Close(var holder) -> this.closeHeldBy(holder);
                 case Command.StreamClosed(var generator, var parent) -> this.generators.streamClosed(new Slot(generator, parent));
+                case Command.Restarted(var streams, var ended) -> this.generators.restarted(streams, ended);
                 case Command.ItemDerived(var item, var sources) -> this.values.derived(item, sources);
                 case Command.ItemAbandoned(var item) -> this.generators.keep(item);
                 case Command.ValueHeld(var value, var windows) -> this.values.held(value, windows);

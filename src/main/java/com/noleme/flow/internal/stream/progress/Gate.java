@@ -46,6 +46,11 @@ public final class Gate
             this.next++;
     }
 
+    void startAt(long index)
+    {
+        this.next = index;
+    }
+
     public void miss(long index)
     {
         this.missed.add(index);

@@ -125,7 +125,7 @@ public record CompiledFlow(
                 step.inputs().forEach(input -> direct.computeIfAbsent(this.generators.get(input), _ -> new HashSet<>()).add(step.id()));
             if (step instanceof Step.CombineLatestWithin(var id, _, _, var latest, _, _))
             {
-                direct.computeIfAbsent(this.generators.get(latest.value()), _ -> new HashSet<>()).addAll(this.origins(this.generators.get(id)));
+                direct.computeIfAbsent(this.generators.get(latest.value()), _ -> new HashSet<>()).addAll(this.origins(id));
                 isAnyRead = true;
             }
         }
@@ -148,14 +148,16 @@ public record CompiledFlow(
     }
 
     /**
-     * @return the generated streams that a stream's items come from: itself, if it's one
+     * @param step a step that runs once per item of a stream
+     * @return the generated streams that those items come from: that stream, unless it's made from the items of others
      */
-    private Set<NodeId> origins(NodeId stream)
+    public Set<NodeId> origins(NodeId step)
     {
+        NodeId stream = this.generators.get(step);
         if (this.steps.get(stream) instanceof Step.Generate)
             return Set.of(stream);
         return this.steps.get(stream).inputs().stream()
-            .flatMap(input -> this.origins(this.generators.get(input)).stream())
+            .flatMap(input -> this.origins(input).stream())
             .collect(Collectors.toSet())
         ;
     }
