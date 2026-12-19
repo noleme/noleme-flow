@@ -343,7 +343,8 @@ public class ParallelRuntime implements FlowRuntime
                 if (nr instanceof StreamGenerator || nr instanceof StreamNode)
                     continue;
 
-                if (!state.isCompleted(nr))
+                /* A requirement an interruption blocked has ended: only after() can lead here, as data consumers are blocked with it */
+                if (!state.isCompleted(nr) && !state.isBlocked(nr))
                     return NodeState.NOT_READY;
             }
 
@@ -355,7 +356,8 @@ public class ParallelRuntime implements FlowRuntime
 
             for (Node nr : node.getRequirements())
             {
-                if (!state.isCompleted(nr))
+                /* A requirement an interruption blocked has ended: only after() can lead here, as data consumers are blocked with it */
+                if (!state.isCompleted(nr) && !state.isBlocked(nr))
                     return NodeState.NOT_READY;
             }
 

@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * An interruption blocks the downstream branch of the node it happens at, and the rest of the flow goes on.
@@ -96,6 +97,26 @@ public class InterruptionContractTest
 
         Assertions.assertFalse(output.has(joined));
         Assertions.assertEquals(20, output.get(otherResult));
+    }
+
+    /* after() only orders execution: an interrupted step, or a step an interruption blocked, counts as done for it */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAfterAnInterruptedOrBlockedStepRuns(Runtimes runtime) throws Exception
+    {
+        var interrupted = Flow.from(() -> 1).interrupt();
+        var blocked = interrupted.pipe(i -> i + 1);
+        var afterInterrupted = new AtomicBoolean();
+        var afterBlocked = new AtomicBoolean();
+        var first = Flow.from(() -> 2).sink(i -> afterInterrupted.set(true));
+        first.after(interrupted);
+        var second = Flow.from(() -> 3).sink(i -> afterBlocked.set(true));
+        second.after(blocked);
+
+        runtime.run(blocked, first, second);
+
+        Assertions.assertTrue(afterInterrupted.get(), "a step declared after an interrupted step didn't run");
+        Assertions.assertTrue(afterBlocked.get(), "a step declared after a blocked step didn't run");
     }
 
     private static <T> Optional<T> result(Runtimes runtime, FlowOut<T> node) throws Exception
