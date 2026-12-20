@@ -68,6 +68,9 @@ public final class EventTime
      */
     public static Instant windowStart(Instant time, Duration size)
     {
+        /* Dividing durations goes through a BigDecimal, for each item of a window */
+        if (size.getNano() == 0)
+            return Instant.ofEpochSecond(Math.floorDiv(time.getEpochSecond(), size.getSeconds()) * size.getSeconds());
         var sinceEpoch = Duration.between(Instant.EPOCH, time);
         var start = size.multipliedBy(sinceEpoch.dividedBy(size));
         /* The division rounds towards the epoch, which is the window's end for a time before it */
