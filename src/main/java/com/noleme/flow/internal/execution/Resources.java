@@ -32,11 +32,16 @@ public final class Resources implements AutoCloseable
      */
     public List<Closing> closedWith(Scope.Item item)
     {
-        if (this.open.isEmpty())
-            return List.of();
-
-        var closings = this.open.reversed().stream().filter(closing -> closing.slot().scope().equals(item)).toList();
-        this.open.removeAll(closings);
+        List<Closing> closings = List.of();
+        /* Run once per item: what the run itself opened stays, and costs nothing more than a look */
+        for (int i = this.open.size() - 1; i >= 0; i--)
+        {
+            if (!this.open.get(i).slot().scope().equals(item))
+                continue;
+            if (closings.isEmpty())
+                closings = new ArrayList<>();
+            closings.add(this.open.remove(i));
+        }
         return closings;
     }
 
