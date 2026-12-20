@@ -7,6 +7,7 @@ import com.noleme.flow.impl.parallel.compiler.ParallelIndexes;
 import com.noleme.flow.impl.parallel.runtime.executor.ExecutorServiceProvider;
 import com.noleme.flow.impl.parallel.runtime.heap.ConcurrentHashHeap;
 import com.noleme.flow.impl.parallel.runtime.state.RuntimeState;
+import com.noleme.flow.impl.pipeline.PipelineRunException;
 import com.noleme.flow.impl.pipeline.runtime.execution.Execution;
 import com.noleme.flow.impl.pipeline.runtime.heap.Heap;
 import com.noleme.flow.impl.pipeline.runtime.node.OffsetNode;
@@ -20,6 +21,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.*;
@@ -100,6 +102,7 @@ public class ParallelRuntime implements FlowRuntime
             {
                 /* First, we go over the whole waiting list */
                 Iterator<Node> waitingIterator = state.waitingIterator();
+                List<StreamGenerator<?, ?>> exhausted = new ArrayList<>();
                 while (waitingIterator.hasNext())
                 {
                     Node waitingNode = waitingIterator.next();
@@ -109,12 +112,30 @@ public class ParallelRuntime implements FlowRuntime
                     if (waitingNode instanceof StreamGenerator)
                     {
                         StreamGenerator generatorNode = (StreamGenerator) waitingNode;
-                        Generator generator = heap.getStreamGenerator(generatorNode);
+
+                        /* An interruption upstream blocked the stream: its generator must not be created, as it has no input */
+                        if (state.isBlocked(generatorNode))
+                        {
+                            waitingIterator.remove();
+                            exhausted.add(generatorNode);
+                            continue;
+                        }
+
+                        Generator generator;
+                        try {
+                            generator = heap.getStreamGenerator(generatorNode);
+                        }
+                        catch (RuntimeException e) {
+                            /* The generator supplier is an actor too: its failure fails the run like any other */
+                            this.awaitInFlight(state.submittedCount());
+                            throw new ParallelRunException("Stream generator #" + generatorNode.getUid() + " could not be created", e, heap);
+                        }
 
                         /* If the generator is exhausted, we remove it from the waiting pool and skip it */
                         if (!generator.hasNext())
                         {
                             waitingIterator.remove();
+                            exhausted.add(generatorNode);
                             continue;
                         }
                         /* Generators can't be ran concurrently (as they are expected to be stateful and generated once per run) */
@@ -140,6 +161,9 @@ public class ParallelRuntime implements FlowRuntime
                     else if (readiness == NodeState.BLOCKED)
                         waitingIterator.remove();
                 }
+                /* Queued after the iteration, since queueing changes the waiting set */
+                exhausted.forEach(state::queueAccumulators);
+
                 /* If we have submitted nodes, we use the blocking completion service in order to wait for the first completed node */
                 if (state.hasSubmitted())
                 {
@@ -176,9 +200,14 @@ public class ParallelRuntime implements FlowRuntime
             throw new ParallelRunException(e.getMessage(), e, heap);
         }
         catch (ExecutionException e) {
-            if (e.getCause() instanceof ParallelRunException)
-                throw (ParallelRunException) e.getCause();
-            throw new ParallelRunException(e.getMessage(), e, heap);
+            /* The failed node is still counted as submitted */
+            this.awaitInFlight(state.submittedCount() - 1);
+
+            /* Workers report an actor failure as a PipelineRunException: the actor's exception becomes the direct cause, as in the pipeline runtime */
+            Throwable failure = e.getCause();
+            if (failure instanceof PipelineRunException)
+                throw new ParallelRunException(failure.getMessage(), failure.getCause(), heap);
+            throw new ParallelRunException(failure.getMessage(), failure, heap);
         }
         finally {
             heap.getOutput().setEndTime(Instant.now());
@@ -186,6 +215,22 @@ public class ParallelRuntime implements FlowRuntime
 
             if (this.autoRefresh)
                 this.shutdownThreadPool();
+        }
+    }
+
+    /**
+     * Waits for the tasks still running, ignoring their outcome, so that a failed run returns once none of its actors is running, as a successful one does.
+     *
+     * @param count number of tasks still running
+     */
+    private void awaitInFlight(int count)
+    {
+        try {
+            for (int i = 0; i < count; i++)
+                this.completionService.take();
+        }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -227,10 +272,14 @@ public class ParallelRuntime implements FlowRuntime
             this.completionService.submit(() -> {
                 boolean isSuccess = this.execution.launch(offsetNode, heap);
 
+                /* An interrupted generate() ends that item: its stream nodes are blocked and never run */
                 if (!isSuccess)
+                {
                     state.blockAll(offsetNode.getDownstream());
-
-                state.completeStreamItem(offsetNode);
+                    state.terminateStream(offsetNode);
+                }
+                else
+                    state.completeStreamItem(offsetNode);
 
                 return offsetNode;
             });
@@ -294,7 +343,8 @@ public class ParallelRuntime implements FlowRuntime
                 if (nr instanceof StreamGenerator || nr instanceof StreamNode)
                     continue;
 
-                if (!state.isCompleted(nr))
+                /* A requirement an interruption blocked has ended: only after() can lead here, as data consumers are blocked with it */
+                if (!state.isCompleted(nr) && !state.isBlocked(nr))
                     return NodeState.NOT_READY;
             }
 
@@ -306,7 +356,8 @@ public class ParallelRuntime implements FlowRuntime
 
             for (Node nr : node.getRequirements())
             {
-                if (!state.isCompleted(nr))
+                /* A requirement an interruption blocked has ended: only after() can lead here, as data consumers are blocked with it */
+                if (!state.isCompleted(nr) && !state.isBlocked(nr))
                     return NodeState.NOT_READY;
             }
 

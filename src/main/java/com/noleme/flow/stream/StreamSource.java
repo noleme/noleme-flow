@@ -15,7 +15,10 @@ import java.util.function.Supplier;
 /**
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/12/01
+ * @deprecated No factory creates it and no runtime can execute it: compiling one fails with "No parent stream generator".
+ *             Use {@link com.noleme.flow.Flow#stream(Supplier)} instead. It will be removed in 0.19.
  */
+@Deprecated(since = "0.18.3", forRemoval = true)
 public class StreamSource<O> extends SimpleNode<Supplier<Generator<O>>> implements StreamOut<O>, StreamNode
 {
     /**

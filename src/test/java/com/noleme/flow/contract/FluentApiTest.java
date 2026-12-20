@@ -1,0 +1,165 @@
+package com.noleme.flow.contract;
+
+import com.noleme.flow.Flow;
+import com.noleme.flow.actor.transformer.Transformer;
+import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
+import com.noleme.flow.node.Node;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+/**
+ * The fluent helpers of the DAG definition API.
+ */
+public class FluentApiTest
+{
+    @Test
+    void testDecoratorsReturnTheSameNode()
+    {
+        var source = Flow.from(() -> 1);
+        Assertions.assertSame(source, source.driftSink(v -> {}));
+        Assertions.assertSame(source, source.sample("source-sample"));
+        Assertions.assertSame(source, source.name("source"));
+        Assertions.assertEquals("source", source.getName());
+
+        var pipe = source.pipe(i -> i + 1);
+        Assertions.assertSame(pipe, pipe.driftSink(v -> {}));
+        Assertions.assertSame(pipe, pipe.sample("pipe-sample"));
+        Assertions.assertSame(pipe, pipe.name("pipe"));
+        Assertions.assertEquals("pipe", pipe.getName());
+
+        var join = source.join(pipe, Integer::sum);
+        Assertions.assertSame(join, join.driftSink(v -> {}));
+        Assertions.assertSame(join, join.sample("join-sample"));
+        Assertions.assertSame(join, join.name("join"));
+
+        var sink = join.sink(v -> {});
+        Assertions.assertSame(sink, sink.name("sink"));
+
+        var generator = Flow.from(() -> List.of(1, 2)).stream(IterableGenerator::new);
+        Assertions.assertSame(generator, generator.driftSink(v -> {}));
+        Assertions.assertSame(generator, generator.name("generator"));
+
+        var streamPipe = generator.pipe(i -> i + 1);
+        Assertions.assertSame(streamPipe, streamPipe.driftSink(v -> {}));
+        Assertions.assertSame(streamPipe, streamPipe.name("stream pipe"));
+
+        var streamJoin = streamPipe.join(source, Integer::sum);
+        Assertions.assertSame(streamJoin, streamJoin.driftSink(v -> {}));
+        Assertions.assertSame(streamJoin, streamJoin.name("stream join"));
+
+        var streamSink = streamJoin.sink(v -> {});
+        Assertions.assertSame(streamSink, streamSink.name("stream sink"));
+
+        var accumulator = streamJoin.accumulate();
+        Assertions.assertSame(accumulator, accumulator.driftSink(v -> {}));
+        Assertions.assertSame(accumulator, accumulator.sample("accumulator-sample"));
+        Assertions.assertSame(accumulator, accumulator.name("accumulator"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testSamplesAndDriftSinksSeeTheValue(Runtimes runtime) throws Exception
+    {
+        var drifted = new ConcurrentLinkedQueue<Integer>();
+        var result = Flow.from(() -> 1).sample("first").pipe(i -> i + 1).driftSink(drifted::add).collect();
+
+        var output = runtime.run(result);
+
+        Assertions.assertEquals(1, output.get("first"));
+        Assertions.assertEquals(2, output.get(result));
+        Assertions.assertEquals(List.of(2), new ArrayList<>(drifted));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStaticHelpers(Runtimes runtime) throws Exception
+    {
+        var fromTransformer = Flow.from(String::length, "abcd").collect();
+
+        var generator = Flow.stream(Flow.from(() -> List.of(1, 2, 3)), IterableGenerator::new);
+        var piped = Flow.pipe(generator, i -> i * 10);
+        var joined = Flow.join(piped, Flow.from(() -> 1), Integer::sum);
+        Queue<Integer> sunk = new ConcurrentLinkedQueue<>();
+        Flow.sink(joined, sunk::add);
+        var streamed = joined.accumulate(FluentApiTest::sorted).collect();
+
+        var aggregated = Flow.from(() -> List.of(1, 2, 3)).pipe(Flow.aggregate((Integer i) -> i * 2)).collect();
+        var aggregatedJoin = Flow.from(() -> List.of(1, 2)).join(Flow.from(() -> 10), Flow.aggregate((Integer i, Integer x) -> i + x)).collect();
+        Queue<Integer> aggregatedSink = new ConcurrentLinkedQueue<>();
+        var aggregatingSink = Flow.from(() -> List.of(4, 5)).sink(Flow.aggregate((Integer i) -> { aggregatedSink.add(i); }));
+
+        var output = runtime.run(fromTransformer, streamed, aggregated, aggregatedJoin, aggregatingSink);
+
+        Assertions.assertEquals(4, output.get(fromTransformer));
+        Assertions.assertEquals(List.of(11, 21, 31), output.get(streamed));
+        Assertions.assertEquals(List.of(11, 21, 31), sorted(sunk));
+        Assertions.assertEquals(List.of(2, 4, 6), output.get(aggregated));
+        Assertions.assertEquals(List.of(11, 12), output.get(aggregatedJoin));
+        Assertions.assertEquals(List.of(4, 5), sorted(aggregatedSink));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStreamsFromEveryKindOfNode(Runtimes runtime) throws Exception
+    {
+        var fromPipe = Flow.from(() -> 2).pipe(n -> List.of(n, n + 1)).stream(IterableGenerator::new).accumulate(FluentApiTest::sorted).collect();
+        var fromJoin = Flow.from(() -> 1).join(Flow.from(() -> 2), List::of).stream(IterableGenerator::new).accumulate(FluentApiTest::sorted).collect();
+
+        var accumulated = Flow.from(() -> List.of(1, 2, 3)).stream(IterableGenerator::new).accumulate();
+        /* into is overloaded for transformers and loaders, so a method reference needs a target type */
+        Transformer<Collection<Integer>, Integer> count = Collection::size;
+        var size = accumulated.into(count).collect();
+        var restreamed = accumulated.stream(IterableGenerator::new).pipe(i -> i + 100).accumulate(FluentApiTest::sorted).collect();
+
+        var output = runtime.run(fromPipe, fromJoin, size, restreamed);
+
+        Assertions.assertEquals(List.of(2, 3), output.get(fromPipe));
+        Assertions.assertEquals(List.of(1, 2), output.get(fromJoin));
+        Assertions.assertEquals(3, output.get(size));
+        Assertions.assertEquals(List.of(101, 102, 103), output.get(restreamed));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAfterACollection(Runtimes runtime) throws Exception
+    {
+        Queue<String> trace = new ConcurrentLinkedQueue<>();
+        var a = Flow.from(() -> "a").sink(trace::add);
+        var b = Flow.from(() -> "b").sink(trace::add);
+        var c = Flow.from(() -> "c").sink(trace::add);
+        c.after(List.of(a, b));
+
+        runtime.run(a, b, c);
+
+        Assertions.assertEquals(3, trace.size());
+        Assertions.assertEquals("c", new ArrayList<>(trace).get(2));
+    }
+
+    @Test
+    void testSourcesOfADiamond()
+    {
+        var source = Flow.from(() -> 1);
+        var other = Flow.from(() -> 2);
+        var left = source.pipe(i -> i + 1);
+        var right = source.pipe(i -> i * 2).join(other, Integer::sum);
+        var join = left.join(right, Integer::sum);
+
+        Assertions.assertEquals(Set.<Node>of(source, other), Flow.sources(join));
+    }
+
+    private static <T extends Comparable<T>> List<T> sorted(Collection<T> items)
+    {
+        var list = new ArrayList<>(items);
+        list.sort(null);
+        return list;
+    }
+}

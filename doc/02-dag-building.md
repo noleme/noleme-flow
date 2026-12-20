@@ -98,3 +98,5 @@ var nodeB = Flow.from(() -> "Main data");
 
 nodeB.after(nodeA); // nodeB will only run after nodeA has finished
 ```
+
+`after()` must not create a cycle. Declaring that a node runs after its own direct downstream node fails immediately. A longer cycle, such as `a.after(b); b.after(c); c.after(a);` or a node declared after one of its indirect downstream nodes, is detected at compilation, which throws a `CompilationException`.
