@@ -170,12 +170,12 @@ final class Groups
     }
 
     /**
-     * @return the value that a {@link Step.CombineLatestWithin} reads
+     * @return the values that a {@link Step.CombineWithin} reads
      */
-    Optional<Slot> latest(Slot slot)
+    List<Slot> readBy(Slot slot)
     {
         var item = this.itemOf(slot).orElseThrow();
-        return this.of(item).latest(item, slot.step());
+        return this.of(item).readBy(item, slot.step());
     }
 
     /**

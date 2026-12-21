@@ -38,9 +38,9 @@ public record Restarts(Set<NodeId> accumulated, Map<NodeId, Set<NodeId>> groups,
             switch (step) {
                 case Step.Accumulate(_, _, var input) -> accumulated.addAll(flow.origins(input));
                 case Step.Match _, Step.AccumulateWindow _ -> step.inputs().forEach(input -> bound.addAll(flow.origins(input)));
-                case Step.CombineLatestWithin(_, _, var input, var latest, _, _) -> {
+                case Step.CombineWithin(_, _, var input, var read, _, _) -> {
                     bound.addAll(flow.origins(input.value()));
-                    bound.addAll(flow.origins(latest.value()));
+                    bound.addAll(flow.origins(read.value()));
                 }
                 default -> {}
             }

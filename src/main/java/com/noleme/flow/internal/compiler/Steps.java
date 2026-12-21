@@ -44,7 +44,7 @@ final class Steps
             case Pipe<?, ?> pipe when pipe.getActor() instanceof Marker.Timed<?>(var time, var watermarks) -> new Step.ItemTime(id, erase(time), ids.apply(pipe.getSimpleUpstream()), watermarks);
             case Pipe<?, ?> pipe -> new Step.Transform(id, erase(pipe.getActor()), ids.apply(pipe.getSimpleUpstream()));
             case StreamJoin<?, ?, ?> join -> new Step.Match(id, erase(join.getActor()), left(join, id, ids), right(join, id, ids), span(join.getWindow()), join.getMaxParallelism());
-            case Join<?, ?, ?> join when join.getLast().isPresent() -> combineLast(join, join.getLast().get(), id, ids);
+            case Join<?, ?, ?> join when join.getLookup().isPresent() -> lookup(join, join.getLookup().get(), id, ids);
             case Join<?, ?, ?> join -> new Step.Combine(id, erase(join.getActor()), ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
             case Sink<?> sink -> new Step.Load(id, erase(sink.getActor()), ids.apply(sink.getSimpleUpstream()));
             case StreamGenerator<?, ?> generator -> generate(id, erase(generator), ids);
@@ -56,13 +56,14 @@ final class Steps
     /**
      * Waiting for the last value of all takes a window too, which starts at the beginning of time.
      */
-    private static Step combineLast(Join<?, ?, ?> join, Window.LastValue last, NodeId id, Function<Node, NodeId> ids)
+    private static Step lookup(Join<?, ?, ?> join, Window.Lookup lookup, NodeId id, Function<Node, NodeId> ids)
     {
         BiTransformer<Object, Object, Object> actor = erase(join.getActor());
-        return switch (last) {
+        return switch (lookup) {
             case Window.Last<?>(_, var waits) when !waits -> new Step.CombineSoFar(id, actor, ids.apply(join.getUpstream1()), ids.apply(join.getUpstream2()));
-            case Window.Last<?> _ -> new Step.CombineLatestWithin(id, actor, left(join, id, ids), right(join, id, ids), new Step.Span(EventTime.FOREVER, Duration.ZERO), true);
-            case Window.KeyedLast<?, ?>(var window, var waits) -> new Step.CombineLatestWithin(id, actor, left(join, id, ids), right(join, id, ids), span(window), waits);
+            case Window.Last<?> _ -> new Step.CombineWithin(id, actor, left(join, id, ids), right(join, id, ids), new Step.Span(EventTime.FOREVER, Duration.ZERO), Step.Taken.LATEST);
+            case Window.KeyedLast<?, ?>(var window, var waits) -> new Step.CombineWithin(id, actor, left(join, id, ids), right(join, id, ids), span(window), waits ? Step.Taken.LATEST : Step.Taken.SO_FAR);
+            case Window.KeyedAll<?, ?>(var window) -> new Step.CombineWithin(id, actor, left(join, id, ids), right(join, id, ids), span(window), Step.Taken.ALL);
         };
     }
 
@@ -99,7 +100,8 @@ final class Steps
     {
         return switch (node) {
             case StreamJoin<?, ?, ?> join -> keysOf(step, join.getWindow().key(), join.getWindow().otherKey());
-            case Join<?, ?, ?> join when join.getLast().orElse(null) instanceof Window.KeyedLast<?, ?>(var window, _) -> keysOf(step, window.key(), window.otherKey());
+            case Join<?, ?, ?> join when join.getLookup().orElse(null) instanceof Window.KeyedLast<?, ?>(var window, _) -> keysOf(step, window.key(), window.otherKey());
+            case Join<?, ?, ?> join when join.getLookup().orElse(null) instanceof Window.KeyedAll<?, ?>(var window) -> keysOf(step, window.key(), window.otherKey());
             /* Without keys, every item has the same */
             case Join<?, ?, ?> _ -> keysOf(step, _ -> true, _ -> true);
             default -> List.of();
@@ -110,7 +112,7 @@ final class Steps
     {
         return switch (step) {
             case Step.Match(_, _, var left, var right, _, _) -> List.of(new Step.ItemKey(left.key(), erase(key), left.value()), new Step.ItemKey(right.key(), erase(otherKey), right.value()));
-            case Step.CombineLatestWithin(_, _, var input, var latest, _, _) -> List.of(new Step.ItemKey(input.key(), erase(key), input.value()), new Step.ItemKey(latest.key(), erase(otherKey), latest.value()));
+            case Step.CombineWithin(_, _, var input, var read, _, _) -> List.of(new Step.ItemKey(input.key(), erase(key), input.value()), new Step.ItemKey(read.key(), erase(otherKey), read.value()));
             default -> List.of();
         };
     }
@@ -122,7 +124,7 @@ final class Steps
     {
         return switch (step) {
             case Step.Match(_, _, var left, var right, _, _) -> List.of(left.key(), right.key());
-            case Step.CombineLatestWithin(_, _, var input, var latest, _, var waits) -> waits ? List.of(input.key(), latest.key()) : List.of(input.key());
+            case Step.CombineWithin(_, _, var input, var read, _, var taken) -> taken.waits() ? List.of(input.key(), read.key()) : List.of(input.key());
             default -> List.of();
         };
     }

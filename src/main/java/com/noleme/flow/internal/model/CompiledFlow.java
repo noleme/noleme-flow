@@ -104,7 +104,7 @@ public record CompiledFlow(
                     windows.merge(left.value(), 1, Integer::sum);
                     windows.merge(right.value(), 1, Integer::sum);
                 }
-                case Step.CombineLatestWithin(_, _, _, var latest, _, _) -> windows.merge(latest.value(), 1, Integer::sum);
+                case Step.CombineWithin(_, _, _, var read, _, _) -> windows.merge(read.value(), 1, Integer::sum);
                 default -> {}
             }
         }
@@ -113,7 +113,7 @@ public record CompiledFlow(
 
     /**
      * @return for each stream, those whose items have to be done before its own are, directly or not: those made from its
-     *         items, and those that the items that read its latest values in a window come from. Empty if none reads any
+     *         items, and those that the items that read its values in a window come from. Empty if none reads any
      */
     public Map<NodeId, Set<NodeId>> followers()
     {
@@ -123,9 +123,9 @@ public record CompiledFlow(
         {
             if (step instanceof Step.Match || step instanceof Step.AccumulateWindow)
                 step.inputs().forEach(input -> direct.computeIfAbsent(this.generators.get(input), _ -> new HashSet<>()).add(step.id()));
-            if (step instanceof Step.CombineLatestWithin(var id, _, _, var latest, _, _))
+            if (step instanceof Step.CombineWithin(var id, _, _, var read, _, _))
             {
-                direct.computeIfAbsent(this.generators.get(latest.value()), _ -> new HashSet<>()).addAll(this.origins(id));
+                direct.computeIfAbsent(this.generators.get(read.value()), _ -> new HashSet<>()).addAll(this.origins(id));
                 isAnyRead = true;
             }
         }
@@ -195,7 +195,7 @@ public record CompiledFlow(
                 var related = Stream.concat(
                     switch (step) {
                         case Step.CombineSoFar(_, _, _, var latest) -> Stream.of(latest);
-                        case Step.CombineLatestWithin(_, _, _, var latest, _, _) -> Stream.of(latest.key());
+                        case Step.CombineWithin(_, _, _, var read, _, _) -> Stream.of(read.key());
                         default -> Stream.<NodeId>empty();
                     },
                     Stream.ofNullable(this.stops.get(id))

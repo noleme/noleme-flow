@@ -20,6 +20,7 @@ import com.noleme.flow.stream.WindowAccumulator;
 
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -85,8 +86,8 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      *     <li>two branches of the same item: they rejoin within that item.</li>
      * </ul>
      * Joining the items of two different streams makes the compilation fail with a {@link CompilationException}: see
-     * {@link #join(Window.Keyed, BiTransformer)}, {@link #join(Window.KeyedLast, BiTransformer)} and
-     * {@link #join(Window.Last, BiTransformer)}.
+     * {@link #join(Window.Keyed, BiTransformer)}, {@link #join(Window.KeyedLast, BiTransformer)},
+     * {@link #join(Window.KeyedAll, BiTransformer)} and {@link #join(Window.Last, BiTransformer)}.
      *
      * @param input the node whose value to join with
      * @param transformer a bi-transformer function for performing the join
@@ -153,8 +154,8 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     /**
      * Joins each item of this stream with every item that its window has for its key. The matches are a stream of their
      * own, one item each: an item with three matches yields three, and an item without any yields none. For one result per
-     * item, matched or not, join with the {@link Window.OfValues#latest() latest} item of the window, or with the last one
-     * {@link Window.OfValues#soFar() so far}.
+     * item, matched or not, join with {@link Window.OfValues#all() all} the items of the window at once, with the
+     * {@link Window.OfValues#latest() latest} one, or with the last one {@link Window.OfValues#soFar() so far}.
      * <p>
      * Both sides keep their items for as long as a match may come. A side that gets so far ahead of the other that what it
      * brings can't match yet isn't read further until the other catches up.
@@ -180,8 +181,8 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      * {@link Window.OfValues#soFar() soFar()}, it always does. Either way, an item behind its own stream's watermark is late,
      * and what it would find may be gone.
      * <p>
-     * A value is kept for as long as an item to come may need it. Nothing holds the other stream back, so the values it's
-     * ahead by stay in memory.
+     * A value is kept for as long as an item to come may need it. The other stream isn't read much further than what this one
+     * can look for: only up to 10,000 items.
      *
      * @param last what each item joins with, and the keys to compare
      * @param transformer makes the result from an item, and from what its window has
@@ -190,6 +191,26 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     default <JI, JO> Join<O, Optional<JI>, JO> join(Window.KeyedLast<O, JI> last, BiTransformer<O, Optional<JI>, JO> transformer)
     {
         return new Join<>(this, last, transformer);
+    }
+
+    /**
+     * Joins each item of this stream with all the items that its window has for its key, in order of time, then as they were
+     * generated. There is one result per item, in this node's own stream, with an empty list if nothing matches.
+     * <p>
+     * An item waits until the other stream is past its window, as it does for the {@link Window.OfValues#latest() latest} one
+     * of them. If the other stream is idle, it takes what is there. An item behind its own stream's watermark is late, and
+     * some of what it would find may be gone.
+     * <p>
+     * Every item of the other stream is kept for as long as an item to come may need it. As with the latest one, that stream
+     * isn't read much further than what this one can look for.
+     *
+     * @param all what each item joins with, and the keys to compare
+     * @param transformer makes the result from an item, and from what its window has: a list that can't be modified
+     */
+    @Experimental
+    default <JI, JO> Join<O, List<JI>, JO> join(Window.KeyedAll<O, JI> all, BiTransformer<O, List<JI>, JO> transformer)
+    {
+        return new Join<>(this, all, transformer);
     }
 
     /**

@@ -8,7 +8,6 @@ import com.noleme.flow.internal.model.Step;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -45,13 +44,14 @@ public sealed interface Command
         record Items(long count) implements Reads {}
 
         /**
-         * For a {@link Step.CombineLatestWithin}, the latest value of its item's key, if there is one.
+         * For a {@link Step.CombineWithin}, the values that a window keeps for its item.
          */
-        record Latest(Optional<Slot> value) implements Reads
+        record Kept(List<Slot> values, Step.Taken taken) implements Reads
         {
-            public Latest
+            public Kept
             {
-                Objects.requireNonNull(value, "value cannot be null");
+                values = List.copyOf(values);
+                Objects.requireNonNull(taken, "taken cannot be null");
             }
         }
 

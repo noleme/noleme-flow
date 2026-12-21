@@ -64,17 +64,15 @@ final class Kept
     }
 
     /**
-     * @return the entries with that key that an item of the other stream at that time needs, in generation order
+     * @return the entries with that key that an item of the other stream at that time needs, in order of time, then in
+     *         generation order
      */
     List<Entry> neededAt(Object key, Instant time)
     {
         var sameKey = this.byKey.get(key);
         if (sameKey == null)
             return List.of();
-        return sameKey.subMap(new Rank(this.firstNeededAt(time), 0), true, Rank.lastAt(this.lastNeededAt(time)), true).values().stream()
-            .sorted(Comparator.comparing(entry -> entry.item.index()))
-            .toList()
-        ;
+        return List.copyOf(sameKey.subMap(new Rank(this.firstNeededAt(time), 0), true, Rank.lastAt(this.lastNeededAt(time)), true).values());
     }
 
     /**

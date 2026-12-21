@@ -8,6 +8,8 @@ import com.noleme.flow.internal.stream.progress.Gate;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
 import com.noleme.flow.internal.stream.progress.RelatedStream;
 
+import java.util.Comparator;
+
 /**
  * The windows of a {@link Step.Match}: each item is kept until the other stream is past those it could match.
  */
@@ -71,7 +73,11 @@ public final class MatchWindows implements Windowing
         var entry = (isLeft ? this.left : this.right).add(item, key);
         if (this.output.isOver())
             return true;
-        for (var match : (isLeft ? this.right : this.left).neededBy(item, key))
+        var matches = (isLeft ? this.right : this.left).neededBy(item, key).stream()
+            .sorted(Comparator.comparing(match -> match.item.index()))
+            .toList()
+        ;
+        for (var match : matches)
         {
             entry.matched = true;
             match.matched = true;

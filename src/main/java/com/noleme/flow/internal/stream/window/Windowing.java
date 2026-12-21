@@ -3,7 +3,7 @@ package com.noleme.flow.internal.stream.window;
 /**
  * A step that relates the items of streams, and what it keeps of them until it has no more use for it.
  */
-public sealed interface Windowing permits MatchWindows, TumblingWindows, LatestWindow
+public sealed interface Windowing permits MatchWindows, TumblingWindows, LookupWindow
 {
     /**
      * Works out what follows from where each stream is.

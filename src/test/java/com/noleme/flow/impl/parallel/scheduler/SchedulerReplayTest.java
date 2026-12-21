@@ -216,6 +216,9 @@ class SchedulerReplayTest
             Case.modelled("latest-parallel", OptionalInt.of(2), latestOfKey(2, 2, 1)),
             Case.modelled("latest-before", OptionalInt.of(2), latestOfKey(2, 2, 0)),
             Case.modelled("latest-of-all", OptionalInt.of(2), latestOfAll(2, 2)),
+            Case.modelled("all", OptionalInt.of(2), allOfKey(2, 1, 1)),
+            Case.modelled("all-parallel", OptionalInt.of(2), allOfKey(2, 2, 1)),
+            Case.modelled("all-before", OptionalInt.of(2), allOfKey(2, 2, 0)),
             Case.modelled("so-far", OptionalInt.empty(), soFarOfKey(2, 1, 1)),
             Case.modelled("so-far-parallel", OptionalInt.of(2), soFarOfKey(2, 2, 0))
         ))
@@ -503,6 +506,20 @@ class SchedulerReplayTest
         ;
 
         return new Part(List.of(all), List.of("key-all"));
+    }
+
+    /**
+     * The same, with all of its values.
+     */
+    private static Part allOfKey(int items, int parallelism, int after)
+    {
+        var all = timed("every-gen", items, parallelism)
+            .join(new Window.OfValues<>(Duration.ofSeconds(1), Duration.ofSeconds(after), timed("every-other", items, 1)).all().on(_ -> 0, _ -> 0), (i, read) -> i + " " + read).name("every-join")
+            .accumulate(Set::copyOf).name("every")
+            .collect("every")
+        ;
+
+        return new Part(List.of(all), List.of("every"));
     }
 
     /**
@@ -1499,18 +1516,18 @@ class SchedulerReplayTest
                     this.turn(slot, true);
                     outcome = StepExecution.execute(step, slot, inputs, Input.empty(), Optional.empty());
                 }
-                else if (dispatch.reads() instanceof Command.Reads.Latest(var latest))
+                else if (dispatch.reads() instanceof Command.Reads.Kept(var read, var taken))
                 {
                     /* Some of what a late item would read may be gone. What comes back from an idle stream may be late itself,
                        and an item doesn't wait for it: an earlier value is fine then, or none */
-                    var readable = this.readable((Step.CombineLatestWithin) step, (Scope.Item) slot.scope());
+                    var readable = this.readable((Step.CombineWithin) step, (Scope.Item) slot.scope());
                     if (this.mayBeIdle())
-                        latest.ifPresent(value -> Assertions.assertTrue(readable.contains(value), () -> value + " read, and not one of " + readable));
+                        Assertions.assertTrue(readable.containsAll(read), () -> read + " read, and not only some of " + readable);
                     else if (!this.isLate((Scope.Item) slot.scope()))
-                        Assertions.assertEquals(readable.isEmpty() ? Optional.empty() : Optional.of(readable.getLast()), latest);
-                    latest.ifPresent(value -> this.generators.read((Scope.Item) slot.scope(), (Scope.Item) value.scope()));
+                        Assertions.assertEquals(taken == Step.Taken.ALL ? readable : readable.subList(Math.max(0, readable.size() - 1), readable.size()), read);
+                    read.forEach(value -> this.generators.read((Scope.Item) slot.scope(), (Scope.Item) value.scope()));
                     var inputs = this.consume(step, slot.scope());
-                    inputs.add(latest.map(this.heap::held));
+                    inputs.add(taken.of(read.stream().map(this.heap::held).toList()));
                     outcome = StepExecution.execute(step, slot, inputs, Input.empty(), Optional.empty());
                 }
                 else if (dispatch.reads() instanceof Command.Reads.Pair(var left, var right))
@@ -1556,19 +1573,19 @@ class SchedulerReplayTest
         }
 
         /**
-         * @return the slots of the values an item may read, up to the one it has to: of those with its key that aren't late,
-         *         the ones in its window
+         * @return the slots of the values an item may read, in order: of those with its key that aren't late, the ones in its
+         *         window. It has to read them all, or the last one
          */
-        private List<Slot> readable(Step.CombineLatestWithin step, Scope.Item reader)
+        private List<Slot> readable(Step.CombineWithin step, Scope.Item reader)
         {
             var key = this.keys.get(new Slot(step.input().key(), reader));
             return this.keys.entrySet().stream()
-                .filter(told -> told.getKey().step().equals(step.latest().key()) && told.getValue().equals(key))
+                .filter(told -> told.getKey().step().equals(step.read().key()) && told.getValue().equals(key))
                 .map(told -> (Scope.Item) told.getKey().scope())
                 .filter(item -> !this.isLate(item) && !this.times.get(item).isAfter(this.times.get(reader).plus(step.span().after())))
                 .filter(item -> !this.times.get(item).isBefore(EventTime.minus(this.times.get(reader), step.span().before())))
                 .sorted(Comparator.<Scope.Item, Instant>comparing(this.times::get).thenComparing(Scope.Item::index))
-                .map(item -> new Slot(step.latest().value(), item))
+                .map(item -> new Slot(step.read().value(), item))
                 .toList()
             ;
         }

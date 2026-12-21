@@ -24,7 +24,7 @@ import java.util.Optional;
 public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
 {
     private final BiTransformer<I1, I2, O> actor;
-    private final Optional<Window.LastValue> last;
+    private final Optional<Window.Lookup> lookup;
 
     /**
      *
@@ -36,17 +36,18 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
     {
         super(input1, input2);
         this.actor = actor;
-        this.last = Optional.empty();
+        this.lookup = Optional.empty();
     }
 
     /**
-     * Joins with the last value of another stream: {@code I2} is then an {@code Optional} of that stream's values.
+     * Joins with what is read of another stream: {@code I2} is then an {@code Optional} of that stream's values, or a
+     * {@code List} of them.
      */
-    Join(FlowOut<I1> input, Window.LastValue last, BiTransformer<I1, I2, O> actor)
+    Join(FlowOut<I1> input, Window.Lookup lookup, BiTransformer<I1, I2, O> actor)
     {
-        super(input, last);
+        super(input, lookup);
         this.actor = actor;
-        this.last = Optional.of(last);
+        this.lookup = Optional.of(lookup);
     }
 
     /**
@@ -59,11 +60,11 @@ public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
     }
 
     /**
-     * @return what the second input is, if it's the last value of another stream
+     * @return what the second input is, if it's read of another stream
      */
-    public Optional<Window.LastValue> getLast()
+    public Optional<Window.Lookup> getLookup()
     {
-        return this.last;
+        return this.lookup;
     }
 
     @Override

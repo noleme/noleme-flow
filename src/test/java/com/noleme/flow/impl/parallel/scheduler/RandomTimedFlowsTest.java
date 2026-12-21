@@ -173,7 +173,7 @@ class RandomTimedFlowsTest
         /* The last value of all may have nothing after it, if it's made from others: it's there for another run too */
         for (Step step : flow.steps().values())
         {
-            if (step instanceof Step.CombineLatestWithin(_, _, _, var latest, var span, _) && span.before().equals(EventTime.FOREVER) && !(flow.steps().get(flow.generatorOf(latest.value()).orElseThrow()) instanceof Step.Generate))
+            if (step instanceof Step.CombineWithin(_, _, _, var latest, var span, _) && span.before().equals(EventTime.FOREVER) && !(flow.steps().get(flow.generatorOf(latest.value()).orElseThrow()) instanceof Step.Generate))
                 left.addAll(sources(flow.generatorOf(latest.value()).orElseThrow(), flow));
         }
         boolean isMore = !left.isEmpty();
@@ -182,7 +182,7 @@ class RandomTimedFlowsTest
             isMore = false;
             for (Step step : flow.steps().values())
             {
-                if (step instanceof Step.CombineLatestWithin(var id, _, _, var latest, _, _) && sources(flow.generatorOf(id).orElseThrow(), flow).stream().anyMatch(left::contains))
+                if (step instanceof Step.CombineWithin(var id, _, _, var latest, _, _) && sources(flow.generatorOf(id).orElseThrow(), flow).stream().anyMatch(left::contains))
                     isMore |= left.addAll(sources(flow.generatorOf(latest.value()).orElseThrow(), flow));
             }
         }
@@ -419,7 +419,7 @@ class RandomTimedFlowsTest
             var window = new Window.OfValues<>(seconds(before), seconds(after), other.node);
             String described = "(" + before + " s before to " + after + " s after, " + other.name + ")";
 
-            switch (this.random.nextInt(10)) {
+            switch (this.random.nextInt(11)) {
                 case 0, 1 -> {
                     /* Each match can match in turn */
                     if (step.items.size() * other.items.size() > 1_500)
@@ -493,6 +493,16 @@ class RandomTimedFlowsTest
                     ;
                     this.originsOf(step.stream).forEach(origin -> this.follow(other.stream, origin));
                     this.tell(name, node, step.items, step, step.name + " join latest of all " + other.name);
+                }
+                case 9 -> {
+                    var node = step.node
+                        .join(window.all().on(Item::key, Item::key), (item, all) -> {
+                            this.checkAll(item, all, step, other, value -> item.finds(value, before, after));
+                            return item;
+                        })
+                    ;
+                    this.originsOf(step.stream).forEach(origin -> this.follow(other.stream, origin));
+                    this.tell(name, node, step.items, step, step.name + " join all" + described);
                 }
                 default -> {
                     var node = step.node
@@ -569,14 +579,38 @@ class RandomTimedFlowsTest
          */
         private void checkLatest(Item item, Optional<Item> latest, Told step, Told other, Predicate<Item> isInWindow)
         {
-            if (item.isLate() || item.id.contains(FILLER) || other.isAggregate || this.streams == Streams.GO_QUIET)
-                return;
-            /* Another run may miss a value whose stream waits for the item's to be done, and the other way around */
-            if (this.streams == Streams.RESTART && this.originsOf(step.stream).anyMatch(origin -> this.isFollowedBy(origin, other.stream, new HashSet<>())))
+            if (!this.isKnown(item, step, other))
                 return;
             var expected = other.items.stream().filter(isInWindow).map(Item::at).max(Long::compare);
             if (!latest.map(Item::at).equals(expected))
                 this.problems.add(item + " reads " + latest + " of " + other.name + ", instead of one at " + expected);
+        }
+
+        /**
+         * The values read are those in the item's window, in order of time, then as generated. The items of a stream made from
+         * others may be made in any order.
+         */
+        private void checkAll(Item item, List<Item> all, Told step, Told other, Predicate<Item> isInWindow)
+        {
+            if (!all.stream().allMatch(value -> item.isLate() || isInWindow.test(value)) || Set.copyOf(all).size() < all.size())
+                this.problems.add(item + " reads " + all + " of " + other.name + ", some of which aren't in its window, or twice");
+            if (!this.isKnown(item, step, other))
+                return;
+            var expected = other.items.stream().filter(isInWindow).sorted(Comparator.comparing(Item::at)).toList();
+            boolean isOrdered = other.stream < this.sources.size() || all.stream().map(Item::at).toList().equals(expected.stream().map(Item::at).toList());
+            if (!(other.stream < this.sources.size() ? all.equals(expected) : isOrdered && Set.copyOf(all).equals(Set.copyOf(expected))))
+                this.problems.add(item + " reads " + all + " of " + other.name + ", instead of " + expected);
+        }
+
+        /**
+         * @return whether what an item reads of another stream is the same in any order, and in any run
+         */
+        private boolean isKnown(Item item, Told step, Told other)
+        {
+            if (item.isLate() || item.id.contains(FILLER) || other.isAggregate || this.streams == Streams.GO_QUIET)
+                return false;
+            /* Another run may miss a value whose stream waits for the item's to be done, and the other way around */
+            return this.streams != Streams.RESTART || this.originsOf(step.stream).noneMatch(origin -> this.isFollowedBy(origin, other.stream, new HashSet<>()));
         }
 
         void checkOrders()

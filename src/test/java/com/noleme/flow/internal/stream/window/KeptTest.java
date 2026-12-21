@@ -39,6 +39,33 @@ class KeptTest
         Assertions.assertTrue(kept.isEmpty());
     }
 
+    /* In order of time, then as generated, whatever the order they come in */
+    @Test
+    void testWhatIsNeededIsInOrder()
+    {
+        var kept = new Kept(new Step.Span(Duration.ofSeconds(3), Duration.ofSeconds(1)).reversed());
+        kept.add(item(3), "a", second(12));
+        kept.add(item(0), "a", second(13));
+        kept.add(item(1), "a", second(12));
+        kept.add(item(2), "b", second(12));
+        kept.add(item(5), "a", second(14));
+        kept.add(item(4), "a", second(10));
+
+        Assertions.assertEquals(List.of(4L, 1L, 3L, 0L), indexes(kept.neededAt("a", second(12))));
+        Assertions.assertEquals(List.of(4L, 1L, 3L, 0L, 5L), indexes(kept.neededAt("a", second(13))));
+        Assertions.assertEquals(List.of(1L, 3L, 0L, 5L), indexes(kept.neededAt("a", second(14))));
+        Assertions.assertEquals(List.of(), indexes(kept.neededAt("c", second(12))));
+
+        /* Each goes once nothing at its time plus 3 s, or before, is to come */
+        Assertions.assertEquals(List.of(4L), indexes(kept.expire(second(14))));
+        Assertions.assertEquals(List.of(1L, 3L, 0L, 5L), indexes(kept.neededAt("a", second(13))));
+    }
+
+    private static List<Long> indexes(List<Kept.Entry> entries)
+    {
+        return entries.stream().map(entry -> entry.item.index()).toList();
+    }
+
     private static RelatedItem item(long index)
     {
         return new RelatedItem(null, new Scope.Item(Scope.ROOT, GENERATOR, index));

@@ -30,7 +30,7 @@ public sealed interface Step
             case Transform(_, _, var input) -> List.of(input);
             case Combine(_, _, var left, var right) -> List.of(left, right);
             case CombineSoFar(_, _, var input, _) -> List.of(input);
-            case CombineLatestWithin(_, _, var input, _, _, _) -> List.of(input.value());
+            case CombineWithin(_, _, var input, _, _, _) -> List.of(input.value());
             case Match(_, _, var left, var right, _, _) -> List.of(left.value(), right.value());
             case ItemTime(_, _, var input, _) -> List.of(input);
             case ItemKey(_, _, var input) -> List.of(input);
@@ -49,7 +49,7 @@ public sealed interface Step
     {
         return switch (this) {
             case Generate _, Match _, AccumulateWindow _ -> true;
-            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, CombineSoFar _, CombineLatestWithin _, Load _, Collect _, Accumulate _ -> false;
+            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, CombineSoFar _, CombineWithin _, Load _, Collect _, Accumulate _ -> false;
         };
     }
 
@@ -120,17 +120,46 @@ public sealed interface Step
     record CombineSoFar(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId input, NodeId latest) implements Step {}
 
     /**
-     * Combines its input with the last value of another stream that has the same key, and a time in the span around its own,
-     * if there is one.
+     * Combines its input with what another stream has with the same key, and a time in the span around its own.
      *
      * @param id the step's id
-     * @param actor receives the input's value, then an {@code Optional} of the latest one
+     * @param actor receives the input's value, then what {@link Taken#of} gives
      * @param input what it consumes
-     * @param latest what it reads the latest value of
+     * @param read what it reads the values of
      * @param span where the times of those it reads are, around its own item's
-     * @param waits whether it waits for that stream to be past the span, or takes what is there
+     * @param taken which of them it takes
      */
-    record CombineLatestWithin(NodeId id, BiTransformer<Object, Object, Object> actor, Side input, Side latest, Span span, boolean waits) implements Step {}
+    record CombineWithin(NodeId id, BiTransformer<Object, Object, Object> actor, Side input, Side read, Span span, Taken taken) implements Step {}
+
+    /**
+     * What a {@link CombineWithin} takes, of the values in its span.
+     */
+    enum Taken
+    {
+        /* The last one, once the other stream is past the span */
+        LATEST,
+        /* The last one of those that are there */
+        SO_FAR,
+        /* All of them, once the other stream is past the span */
+        ALL;
+
+        public boolean waits()
+        {
+            return this != SO_FAR;
+        }
+
+        /**
+         * @param values those it takes, in a list that can't be modified: one at most, unless it takes all of them
+         * @return what the actor receives
+         */
+        public Object of(List<Object> values)
+        {
+            return switch (this) {
+                case LATEST, SO_FAR -> values.isEmpty() ? Optional.empty() : Optional.ofNullable(values.getFirst());
+                case ALL -> values;
+            };
+        }
+    }
 
     /**
      * Starts a stream with an item per pair of items, one from each side, that have the same key, when the time of the right

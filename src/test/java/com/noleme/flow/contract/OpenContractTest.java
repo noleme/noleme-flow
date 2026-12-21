@@ -330,6 +330,7 @@ class OpenContractTest
             this.timed(1).join(Window.soFar(opened.get()), (_, file) -> file.isPresent()).sink(_ -> {}),
             this.timed(1).join(Window.within(Duration.ZERO, opened.get()).on(_ -> 0, _ -> 0), (_, file) -> file.name).sink(_ -> {}),
             this.timed(1).join(Window.within(Duration.ZERO, opened.get()).latest().on(_ -> 0, _ -> 0), (_, file) -> file.isPresent()).sink(_ -> {}),
+            this.timed(1).join(Window.within(Duration.ZERO, opened.get()).all().on(_ -> 0, _ -> 0), (_, files) -> files.size()).sink(_ -> {}),
             this.timed(1).join(Window.within(Duration.ZERO, opened.get()).soFar().on(_ -> 0, _ -> 0), (_, file) -> file.isPresent()).sink(_ -> {}),
             this.timed(1).join(Window.latest(opened.get()), (_, file) -> file.isPresent()).sink(_ -> {})
         ))

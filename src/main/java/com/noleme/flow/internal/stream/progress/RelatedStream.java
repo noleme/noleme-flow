@@ -87,8 +87,10 @@ public final class RelatedStream
     private boolean hasEnded;
     /* Nor in another: every window can close. Otherwise they stay open, and what isn't answered is left to that run */
     private boolean hasNoMore;
-    /* Told to end where it is: what waits in it doesn't need the streams it waits for to go on */
+    /* Ended where it is: what waits in it doesn't need the streams it waits for to go on */
     private boolean isHalted;
+    /* Because an item said so, rather than for lack of use: this goes for what is made from it too */
+    private boolean isTold;
     /* If nothing with a time came of it the last time, since when, in wall-clock time */
     private Optional<Instant> quietSince = Optional.empty();
     /* How many items it had then: it isn't idle while one of them may still have a time */
@@ -193,6 +195,7 @@ public final class RelatedStream
         this.hasEnded = previous.hasEnded;
         this.hasNoMore = previous.hasNoMore;
         this.isHalted = previous.isHalted;
+        this.isTold = previous.isTold;
     }
 
     public boolean hasEnded()
@@ -289,7 +292,16 @@ public final class RelatedStream
     }
 
     /**
-     * Ends it where it is.
+     * Ends it where it is, as an item says so.
+     */
+    public void stop()
+    {
+        this.halt();
+        this.isTold = true;
+    }
+
+    /**
+     * Ends it where it is, as nothing needs it any more. It may have been over already, before what is made from it.
      */
     public void halt()
     {
@@ -400,11 +412,11 @@ public final class RelatedStream
     }
 
     /**
-     * @return whether it was told to end where it is, or is made from one that was
+     * @return whether an item told it to end, or the stream it goes on from
      */
-    private boolean isGivenUp()
+    private boolean isStopped()
     {
-        return this.isHalted || !this.sources.isEmpty() && this.sources.getFirst().isGivenUp();
+        return this.isTold || !this.sources.isEmpty() && this.sources.getFirst().isStopped();
     }
 
     /**
@@ -412,7 +424,7 @@ public final class RelatedStream
      */
     private boolean isActive()
     {
-        return this.isRead || this.running > this.waiting || !this.isGivenUp() && (!this.isOver() || this.waiting > 0);
+        return this.isRead || this.running > this.waiting || !this.isHalted && !this.isStopped() && (!this.isOver() || this.waiting > 0);
     }
 
     /**

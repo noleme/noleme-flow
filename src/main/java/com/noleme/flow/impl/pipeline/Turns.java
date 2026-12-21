@@ -10,8 +10,10 @@ import com.noleme.flow.internal.stream.progress.Change;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -287,13 +289,17 @@ final class Turns
     }
 
     /**
-     * @return the last value that a {@link Step.CombineLatestWithin} reads for the item that runs
+     * @return the values that a {@link Step.CombineWithin} reads for the item that runs
      */
-    Optional<Object> latest(int step)
+    List<Object> read(int step)
     {
-        var latest = this.group.latest(this.item, this.layout.ids[step]);
-        latest.ifPresent(value -> this.walk.generators().read(this.item.scope(), (Scope.Item) value.scope()));
-        return latest.map(this.walk.heap()::held);
+        List<Object> values = new ArrayList<>();
+        for (Slot read : this.group.readBy(this.item, this.layout.ids[step]))
+        {
+            this.walk.generators().read(this.item.scope(), (Scope.Item) read.scope());
+            values.add(this.walk.heap().held(read));
+        }
+        return Collections.unmodifiableList(values);
     }
 
     void timed(Instant time)

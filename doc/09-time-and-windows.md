@@ -115,6 +115,7 @@ orders
 |---|---|---|
 | totals for each hour | `x.accumulate(Window.tumbling(size), f)` | one item per window that isn't empty |
 | every match | `x.join(window.on(…), f)` | one item per match, in a stream of its own |
+| all the matches at once, as a list | [`x.join(window.all().on(…), f)`](#all-the-matches-of-an-item-at-once-all) | one item per item of `x` |
 | the last match, or whether there is one | `x.join(window.latest().on(…), f)`, or [one of its variants](#a-single-value-latest-or-sofar) | one item per item of `x` |
 | the other stream to be done with its own work first | `x.waitFor(window)` | the items of `x` |
 
@@ -129,33 +130,45 @@ A join doesn't need one: it already waits for what its window needs.
 
 > 💡 `waitFor(node)` waits for a node to complete, except between two timed streams, where it waits for the other stream to reach the time of the item.
 
-An item that comes late has no match, and with `latest` or `soFar` it may miss a value that isn't kept any more.
+An item that comes late has no match, and with `all`, `latest` or `soFar` it may miss a value that isn't kept any more.
 
 The results have a time as well, and can go through other windows: a match takes the later of its two times, and a total takes the end of its window.
 
 > 🚨 The Java compiler accepts keys of different types, but a `Long` never equals a `String`.
 > If nothing matches, the number of unmatched items at the end of the run in the [log](#what-the-log-says) should give it away.
 
-### All the Matches of an Item at Once
+### All the Matches of an Item at Once: `all`
 
-A join gives its matches one by one.
-Since a match takes the later of its two times, those of a `before` window all have the time of the item that looks back, and a short window brings them together.
+A join gives its matches one by one, as soon as each is found.
+With `all`, an item waits until the other stream is past its window, and gets all of them at once:
 
-For instance, here is how to find those who failed to log in three times within 5 minutes:
+```java
+var baskets = orders
+    .join(
+        Window.after(Duration.ofMinutes(10), lines).all().on(Order::id, Line::order),
+        Basket::new // new Basket(Order order, List<Line> lines)
+    )
+;
+```
+
+There is one result per order, with an empty list if it has no lines.
+The list is in order of time, so its last element is the one that `latest` would have given.
+
+It also helps when what matters is how many there are, e.g. for finding out who failed to log in three times within 5 minutes:
 
 ```java
 var alerts = logins
-    .join(Window.before(Duration.ofMinutes(5), sameLogins).on(Login::user, Login::user), Attempt::new) // new Attempt(Login login, Login before)
-    .accumulate(Window.tumbling(Duration.ofSeconds(1)), Attempts::byLogin) // a second may hold several logins, hence the grouping
-    .sink(security::alertFromThree)
+    .join(
+        Window.before(Duration.ofMinutes(5), sameLogins).all().on(Login::user, Login::user),
+        Attempts::new // new Attempts(Login login, List<Login> all)
+    )
+    .interruptIf(attempts -> attempts.all().size() < 3)
+    .sink(security::alert)
 ;
 ```
 
 A stream can't be related to itself, so `sameLogins` reads the same topic, using a generator of its own.
-
-For an order and the lines that come after it, give the order the time at which it should be complete, with `.timed(order -> order.at().plus(tenMinutes), …)`, and look back from there.
-
-> 💡 An item without any match isn't given, `latest` is the one that tells about these.
+The login itself is in the list, since the window goes up to its own time.
 
 ### A Single Value: `latest` or `soFar`
 
@@ -213,7 +226,8 @@ There are a few things to consider when choosing it:
 The runtime keeps an item for as long as a window may need it, and discards it afterwards.
 In a join that gives every match, the stream that is ahead isn't read any further than what the other one can match, which means that catching up on a day's worth of items doesn't load a day's worth of items.
 With `latest` and `soFar`, what is kept is one value per key, along with those that the other stream hasn't reached yet.
-The stream they look into can be further ahead, by up to 10,000 items, as it often has work of its own to do.
+With `all`, everything in the window is.
+In all three cases, the stream they look into can be further ahead, by up to 10,000 items, as it often has work of its own to do.
 
 > 🚨 A stream that is held back doesn't do its own work either, e.g. saving the payments that orders look into.
 > If one of the two may have nothing to say for a while, give its time an [`idleAfter`](#quiet-streams), so that the other one goes on without it.
