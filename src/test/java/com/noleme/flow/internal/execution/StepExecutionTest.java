@@ -121,7 +121,7 @@ class StepExecutionTest
 
         var side = new Step.Side(B, B);
         Assertions.assertEquals(new Outcome.Completed(SLOT, "3-4"), execute(new Step.Match(A, (x, y) -> x + "-" + y, side, side, new Step.Span(Duration.ZERO, Duration.ZERO), 1), List.of(3, 4), Input.empty()));
-        Assertions.assertEquals(new Outcome.Completed(SLOT, "3-Optional[4]"), execute(new Step.CombineLatestWithin(A, (x, y) -> x + "-" + y, side, side, new Step.Span(Duration.ZERO, Duration.ZERO), true), List.of(3, Optional.of(4)), Input.empty()));
+        Assertions.assertEquals(new Outcome.Completed(SLOT, "3-Optional[4]"), execute(new Step.CombineWithin(A, (x, y) -> x + "-" + y, side, side, new Step.Span(Duration.ZERO, Duration.ZERO), Step.Taken.LATEST), List.of(3, Optional.of(4)), Input.empty()));
         Assertions.assertEquals(new Outcome.Completed(SLOT, time + "-[1, 2]"), execute(new Step.AccumulateWindow(A, (x, y) -> x + "-" + y, B, Duration.ofHours(1)), List.of(time, List.of(1, 2)), Input.empty()));
     }
 

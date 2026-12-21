@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -59,28 +60,36 @@ class RestartContractTest
                 .sink(pair -> written.merge(pair, 1, Integer::sum));
             var latest = a.join(Window.before(WINDOW, b).latest().on(Event::key, Event::key), (left, right) -> left.name() + ">" + right.map(Event::name).orElse(""))
                 .sink(found -> written.merge(found, 1, Integer::sum));
+            var all = a.join(Window.before(WINDOW, b).all().on(Event::key, Event::key), (left, rights) -> left.name() + ">>" + rights.stream().map(Event::name).toList())
+                .sink(found -> written.merge(found, 1, Integer::sum));
             var total = a.accumulate(Window.tumbling(WINDOW), (Instant start, Collection<Event> events) -> Map.entry(start.toEpochMilli(), new TreeSet<>(events.stream().map(Event::name).toList())))
                 /* After a restart, a window may come again with only a part of its items: the first one has all of them */
                 .sink(window -> totals.putIfAbsent(window.getKey(), window.getValue()));
             /* A stream that isn't related to the others */
             var alone = Flow.stream(() -> reader.read("c")).setMaxParallelism(parallelism).pipe(RestartContractTest::jitterEvent).sink(event -> written.merge(event.name(), 1, Integer::sum));
-            runtime.run(pairs, latest, total, alone);
+            runtime.run(pairs, latest, all, total, alone);
 
             var expected = new HashSet<String>();
             var windows = new HashMap<Long, Set<String>>();
             for (Event left : reader.events("a"))
             {
                 Event last = null;
+                var before = new ArrayList<Event>();
                 for (Event right : reader.events("b"))
                 {
                     if (!left.key().equals(right.key()))
                         continue;
                     if (Math.abs(left.time() - right.time()) <= WINDOW.toMillis())
                         expected.add(left.name() + right.name());
-                    if (right.time() <= left.time() && right.time() >= left.time() - WINDOW.toMillis() && (last == null || right.time() >= last.time()))
+                    if (right.time() > left.time() || right.time() < left.time() - WINDOW.toMillis())
+                        continue;
+                    before.add(right);
+                    if (last == null || right.time() >= last.time())
                         last = right;
                 }
                 expected.add(left.name() + ">" + (last == null ? "" : last.name()));
+                before.sort(Comparator.comparing(Event::time));
+                expected.add(left.name() + ">>" + before.stream().map(Event::name).toList());
                 windows.computeIfAbsent(Math.floorDiv(left.time(), WINDOW.toMillis()) * WINDOW.toMillis(), _ -> new TreeSet<>()).add(left.name());
             }
             reader.events("c").forEach(event -> expected.add(event.name()));

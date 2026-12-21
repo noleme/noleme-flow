@@ -56,10 +56,10 @@ final class RunValues
             }
             case Command.Reads.Pair(var left, var right) -> Arrays.asList(this.readOnce(left), this.readOnce(right));
             case Command.Reads.Window(var start, var values) -> List.of(start, values.stream().map(this::readOnce).toList());
-            case Command.Reads.Latest(var value) -> {
-                value.ifPresent(latest -> this.generators.read((Scope.Item) scope, (Scope.Item) latest.scope()));
+            case Command.Reads.Kept(var values, var taken) -> {
+                values.forEach(value -> this.generators.read((Scope.Item) scope, (Scope.Item) value.scope()));
                 var inputs = this.consume(step, scope);
-                inputs.add(value.map(this.heap::held));
+                inputs.add(taken.of(values.stream().map(this.heap::held).toList()));
                 yield inputs;
             }
             case Command.Reads.Nothing _ -> {

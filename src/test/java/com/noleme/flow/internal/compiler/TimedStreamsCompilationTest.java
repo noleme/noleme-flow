@@ -103,12 +103,12 @@ class TimedStreamsCompilationTest
         var flow = compile(joined.sink(_ -> {}));
 
         Assertions.assertEquals(2, segments(flow).size());
-        var step = Assertions.assertInstanceOf(Step.CombineLatestWithin.class, flow.steps().get(id(flow, "joined")));
+        var step = Assertions.assertInstanceOf(Step.CombineWithin.class, flow.steps().get(id(flow, "joined")));
         Assertions.assertEquals(new Step.Side(id(flow, "a@"), id(flow, "joined/key")), step.input());
-        Assertions.assertEquals(new Step.Side(id(flow, "b@"), id(flow, "joined/other key")), step.latest());
+        Assertions.assertEquals(new Step.Side(id(flow, "b@"), id(flow, "joined/other key")), step.read());
         Assertions.assertEquals(new Step.Span(DISTANCE, DISTANCE), step.span());
         Assertions.assertEquals("left 1", key(flow, step.input()).transform(1));
-        Assertions.assertEquals("right 1", key(flow, step.latest()).transform(1));
+        Assertions.assertEquals("right 1", key(flow, step.read()).transform(1));
         Assertions.assertEquals(
             List.of(new Requirement.SameScope(id(flow, "a@")), new Requirement.SameScope(id(flow, "joined/key")), new Requirement.Passed(id(flow, "joined/other key"), id(flow, "b"), DISTANCE)),
             flow.requirements().get(id(flow, "joined"))
@@ -126,12 +126,31 @@ class TimedStreamsCompilationTest
         var flow = compile(joined.sink(_ -> {}));
 
         Assertions.assertEquals(2, group(flow).size());
-        var step = Assertions.assertInstanceOf(Step.CombineLatestWithin.class, flow.steps().get(id(flow, "joined")));
-        Assertions.assertFalse(step.waits());
+        var step = Assertions.assertInstanceOf(Step.CombineWithin.class, flow.steps().get(id(flow, "joined")));
+        Assertions.assertEquals(Step.Taken.SO_FAR, step.taken());
         Assertions.assertEquals("left 1", key(flow, step.input()).transform(1));
-        Assertions.assertEquals("right 1", key(flow, step.latest()).transform(1));
+        Assertions.assertEquals("right 1", key(flow, step.read()).transform(1));
         Assertions.assertEquals(
             List.of(new Requirement.SameScope(id(flow, "a@")), new Requirement.SameScope(id(flow, "joined/key"))),
+            flow.requirements().get(id(flow, "joined"))
+        );
+        Assertions.assertEquals(Map.of(id(flow, "b"), List.of(id(flow, "a"))), flow.users());
+    }
+
+    /* All the values of a window differ from the latest one by what is taken: the join waits for the same */
+    @Test
+    void testAllTheValuesOfAWindow() throws Exception
+    {
+        var joined = timed("a").join(all(timed("b")), (x, others) -> x + others.size()).name("joined");
+        var flow = compile(joined.sink(_ -> {}));
+
+        var step = Assertions.assertInstanceOf(Step.CombineWithin.class, flow.steps().get(id(flow, "joined")));
+        Assertions.assertEquals(Step.Taken.ALL, step.taken());
+        Assertions.assertEquals(new Step.Span(DISTANCE, DISTANCE), step.span());
+        Assertions.assertEquals("left 1", key(flow, step.input()).transform(1));
+        Assertions.assertEquals("right 1", key(flow, step.read()).transform(1));
+        Assertions.assertEquals(
+            List.of(new Requirement.SameScope(id(flow, "a@")), new Requirement.SameScope(id(flow, "joined/key")), new Requirement.Passed(id(flow, "joined/other key"), id(flow, "b"), DISTANCE)),
             flow.requirements().get(id(flow, "joined"))
         );
         Assertions.assertEquals(Map.of(id(flow, "b"), List.of(id(flow, "a"))), flow.users());
@@ -144,10 +163,10 @@ class TimedStreamsCompilationTest
     {
         var flow = compile(timed("a").join(Window.latest(timed("b")), (x, latest) -> x + latest.orElse(0)).name("joined").sink(_ -> {}));
 
-        var step = Assertions.assertInstanceOf(Step.CombineLatestWithin.class, flow.steps().get(id(flow, "joined")));
-        Assertions.assertTrue(step.waits());
+        var step = Assertions.assertInstanceOf(Step.CombineWithin.class, flow.steps().get(id(flow, "joined")));
+        Assertions.assertEquals(Step.Taken.LATEST, step.taken());
         Assertions.assertEquals(new Step.Span(EventTime.FOREVER, Duration.ZERO), step.span());
-        Assertions.assertEquals(key(flow, step.input()).transform(1), key(flow, step.latest()).transform(2));
+        Assertions.assertEquals(key(flow, step.input()).transform(1), key(flow, step.read()).transform(2));
         Assertions.assertEquals(
             List.of(new Requirement.SameScope(id(flow, "a@")), new Requirement.SameScope(id(flow, "joined/key")), new Requirement.Passed(id(flow, "joined/other key"), id(flow, "b"), Duration.ZERO)),
             flow.requirements().get(id(flow, "joined"))
@@ -347,6 +366,7 @@ class TimedStreamsCompilationTest
         assertRejected("with the latest value of generated", () -> timed("a").join(Window.latest(generated("generated")), (i, _) -> i));
         assertRejected("generated has no time", () -> generated("generated").join(soFar(timed("b")), (i, _) -> i));
         assertRejected("with the last value so far of generated", () -> timed("a").join(soFar(generated("generated")), (i, _) -> i));
+        assertRejected("with all the values of generated", () -> timed("a").join(all(generated("generated")), (i, _) -> i));
         assertRejected("generated has no time", () -> generated("generated").accumulate(Window.tumbling(DISTANCE), (_, items) -> items));
         assertRejected("generated has no time", () -> generated("generated").waitFor(Window.within(DISTANCE, timed("b"))));
         assertRejected("generated has no time", () -> timed("a").waitFor(Window.within(DISTANCE, generated("generated"))));
@@ -446,6 +466,11 @@ class TimedStreamsCompilationTest
     private static Window.KeyedLast<Integer, Integer> soFar(FlowOut<Integer> other)
     {
         return new Window.KeyedLast<>(window(other), false);
+    }
+
+    private static Window.KeyedAll<Integer, Integer> all(FlowOut<Integer> other)
+    {
+        return new Window.KeyedAll<>(window(other));
     }
 
     private static Window.Keyed<Integer, Integer> window(FlowOut<Integer> other)

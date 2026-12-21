@@ -39,6 +39,7 @@ class NodeLocationTest
         nodes.put(stream.join(Window.soFar(timed()), (i, _) -> i), here());
         nodes.put(stream.join(Window.before(Duration.ZERO, timed()).on(i -> i, i -> i), Integer::sum), here());
         nodes.put(stream.join(Window.before(Duration.ZERO, timed()).latest().on(i -> i, i -> i), (i, _) -> i), here());
+        nodes.put(stream.join(Window.before(Duration.ZERO, timed()).all().on(i -> i, i -> i), (i, _) -> i), here());
         nodes.put(stream.accumulate(Window.tumbling(Duration.ofHours(1)), (_, all) -> all.size()), here());
 
         nodes.forEach((node, line) -> assertEquals(Optional.of(line), node.getLocation(), node.getClass().getSimpleName()));

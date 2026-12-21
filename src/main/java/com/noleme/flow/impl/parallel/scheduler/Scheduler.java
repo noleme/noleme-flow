@@ -156,7 +156,7 @@ public final class Scheduler
     {
         return switch (this.topology.stepOf(slot)) {
             case Step.Accumulate accumulate -> new Command.Reads.Items(this.streams.get(this.topology.accumulatedBy(slot, accumulate)).items());
-            case Step.CombineLatestWithin _ -> new Command.Reads.Latest(this.groups.latest(slot));
+            case Step.CombineWithin combine -> new Command.Reads.Kept(this.groups.readBy(slot), combine.taken());
             case Step.Match _, Step.AccumulateWindow _ -> this.streams.get((Scope.Item) slot.scope()).takeMadeFrom();
             default -> NOTHING;
         };

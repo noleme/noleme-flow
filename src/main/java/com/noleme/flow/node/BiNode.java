@@ -34,12 +34,12 @@ public abstract sealed class BiNode extends AbstractNode permits Join, StreamJoi
     }
 
     /**
-     * Takes the last value of another stream as its second input: it isn't downstream of that stream, only related to it.
+     * Takes what is read of another stream as its second input: it isn't downstream of that stream, only related to it.
      */
-    protected BiNode(Node upstream, Window.LastValue last)
+    protected BiNode(Node upstream, Window.Lookup lookup)
     {
         this.upstream1 = upstream;
-        this.upstream2 = last.other();
+        this.upstream2 = lookup.other();
         base(this.upstream1).downstream.add(this);
         this.upstreamList = List.of(this.upstream1, this.upstream2);
         this.require(this.upstream1);

@@ -57,10 +57,14 @@ final class Relations
                 String relation = "Node " + id + " joins " + input + " with the last value so far of " + latest;
                 this.relations.add(this.related(latest, input, relation, "join it directly"));
             }
-            case Step.CombineLatestWithin(_, _, var input, var latest, _, var waits) -> {
-                String relation = "Node " + id + " joins " + input.value() + " with the " + (waits ? "latest value" : "last value so far") + " of " + latest.value();
-                this.relations.add(this.related(latest.value(), input.value(), relation, "join it directly"));
-                this.times.require(List.of(input.value(), latest.value()), relation);
+            case Step.CombineWithin(_, _, var input, var read, _, var taken) -> {
+                String relation = "Node " + id + " joins " + input.value() + " with " + switch (taken) {
+                    case LATEST -> "the latest value";
+                    case SO_FAR -> "the last value so far";
+                    case ALL -> "all the values";
+                } + " of " + read.value();
+                this.relations.add(this.related(read.value(), input.value(), relation, "join it directly"));
+                this.times.require(List.of(input.value(), read.value()), relation);
             }
             case Step.Match(_, _, var left, var right, _, _) -> {
                 String relation = "Node " + id + " joins " + left.value() + " with a window of " + right.value();

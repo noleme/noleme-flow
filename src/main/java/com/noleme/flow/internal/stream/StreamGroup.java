@@ -12,7 +12,7 @@ import com.noleme.flow.internal.stream.progress.Gate;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
 import com.noleme.flow.internal.stream.progress.RelatedStream;
 import com.noleme.flow.internal.stream.progress.StreamLog;
-import com.noleme.flow.internal.stream.window.LatestWindow;
+import com.noleme.flow.internal.stream.window.LookupWindow;
 import com.noleme.flow.internal.stream.window.MatchWindows;
 import com.noleme.flow.internal.stream.window.TumblingWindows;
 import com.noleme.flow.internal.stream.window.Windowing;
@@ -52,7 +52,7 @@ public final class StreamGroup
     private final Map<NodeId, List<Arrival>> arrivals = new HashMap<>();
     private final List<MatchWindows> matches = new ArrayList<>();
     private final List<TumblingWindows> tumblings = new ArrayList<>();
-    private final Map<NodeId, LatestWindow> latests = new LinkedHashMap<>();
+    private final Map<NodeId, LookupWindow> lookups = new LinkedHashMap<>();
     private final Map<NodeId, WaitingStep> waits = new LinkedHashMap<>();
     private final Changes changes = new Changes();
     /* Only tells how long a stream has been quiet, or held back */
@@ -88,7 +88,7 @@ public final class StreamGroup
         });
         /* Which streams are read for another is only known once each has its sources */
         this.matches.forEach(MatchWindows::limitStreams);
-        this.latests.values().forEach(LatestWindow::limitStreams);
+        this.lookups.values().forEach(LookupWindow::limitStreams);
         this.waits.values().forEach(WaitingStep::limitStreams);
         flow.users().forEach((stream, users) -> {
             if (this.streams.containsKey(stream))
@@ -134,11 +134,11 @@ public final class StreamGroup
                 this.tumblings.add(windows);
                 this.addArrival(accumulate.input(), (item, _) -> windows.add(item));
             }
-            case Step.CombineLatestWithin combine -> {
-                var window = new LatestWindow(combine, this.gate(id, flow), this.gate(combine.latest().key(), flow), this.changes);
-                this.latests.put(id, window);
+            case Step.CombineWithin combine -> {
+                var window = new LookupWindow(combine, this.gate(id, flow), this.gate(combine.read().key(), flow), this.changes);
+                this.lookups.put(id, window);
                 this.addArrival(combine.input().key(), window::addReader);
-                this.addArrival(combine.latest().key(), window::add);
+                this.addArrival(combine.read().key(), window::add);
             }
             default -> {}
         }
@@ -287,7 +287,7 @@ public final class StreamGroup
     {
         this.told.add(generator);
         this.restarting.remove(generator);
-        this.streams.get(generator).halt();
+        this.streams.get(generator).stop();
         if (this.ended.isEmpty())
             this.ended = Optional.of(new StreamLog.Told(generator, this.clock.instant()));
     }
@@ -334,12 +334,12 @@ public final class StreamGroup
     }
 
     /**
-     * @param step a {@link Step.CombineLatestWithin} whose item is there
-     * @return the slot of the value it reads, which stays there for as long as the changes that come next aren't applied
+     * @param step a {@link Step.CombineWithin} whose item is there
+     * @return the slots of the values it reads, which stay there for as long as the changes that come next aren't applied
      */
-    public Optional<Slot> latest(RelatedItem item, NodeId step)
+    public List<Slot> readBy(RelatedItem item, NodeId step)
     {
-        return item.hasTime() ? this.latests.get(step).latestFor(item) : Optional.empty();
+        return item.hasTime() ? this.lookups.get(step).readBy(item) : List.of();
     }
 
     /**
@@ -466,7 +466,7 @@ public final class StreamGroup
                 moved |= windows.advance();
             for (Windowing windows : this.tumblings)
                 moved |= windows.advance();
-            for (Windowing window : this.latests.values())
+            for (Windowing window : this.lookups.values())
                 moved |= window.advance();
         }
         for (WaitingStep wait : this.waits.values())

@@ -102,7 +102,7 @@ final class Users
         {
             switch (this.graph.step(id)) {
                 case Step.CombineSoFar(_, _, _, var latest) -> read.add(latest);
-                case Step.CombineLatestWithin(_, _, _, var latest, _, _) -> read.add(latest.key());
+                case Step.CombineWithin(_, _, _, var other, _, _) -> read.add(other.key());
                 default -> {}
             }
         }

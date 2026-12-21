@@ -23,11 +23,12 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -183,6 +184,97 @@ class WindowContractTest
         Assertions.assertEquals(11, this.done.size());
     }
 
+    /* "What did they order?" An order comes with all its lines, in order of time whatever the order they come in, and one that
+       has none comes too. A line before the order, or too late, isn't one of its own */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAllTheValuesOfAKey(Runtimes runtime) throws Exception
+    {
+        var lines = this.stream(at("a", 4), at("a", 9), at("c", 8), at("a", 7), at("c", 10), at("a", 15), at("a", 16), at("d", 70))
+            .timed(Event::time, Watermarks.bounded(Duration.ofMinutes(3)))
+            .pipe(line -> {
+                Thread.sleep(10);
+                return line;
+            })
+        ;
+        var orders = this.timed(at("a", 5), at("b", 6), at("c", 8), at("a", 9), at("d", 50));
+        var result = orders
+            .join(Window.after(TEN_MINUTES, lines).all().on(order -> order.key, line -> line.key), (order, own) -> order.key + order.minute + minutes(own))
+            .accumulate(List::copyOf).collect()
+        ;
+        var last = orders
+            .join(Window.after(TEN_MINUTES, lines).latest().on(Event::key, Event::key), (_, line) -> line)
+            .accumulate(List::copyOf).collect()
+        ;
+        var lasts = orders
+            .join(Window.after(TEN_MINUTES, lines).all().on(Event::key, Event::key), (_, own) -> own.isEmpty() ? Optional.<Event>empty() : Optional.of(own.getLast()))
+            .accumulate(List::copyOf).collect()
+        ;
+
+        var output = runtime.run(result, last, lasts);
+
+        Assertions.assertEquals(List.of("a5[7, 9, 15]", "b6[]", "c8[8, 10]", "a9[9, 15, 16]", "d50[]"), output.get(result));
+        Assertions.assertEquals(output.get(last), output.get(lasts));
+        Assertions.assertEquals(13, this.done.size());
+    }
+
+    /* "Is it their third failure in 10 minutes?" The attempts are read twice, as a stream isn't joined with itself */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAStreamWithWhatCameBefore(Runtimes runtime) throws Exception
+    {
+        Event[] attempts = { at("a", 0), at("b", 1), at("a", 5), at("a", 10), at("b", 11), at("a", 12), at("a", 40) };
+        var result = this.timed(attempts)
+            .join(Window.before(TEN_MINUTES, this.timed(attempts)).all().on(Event::key, Event::key), (attempt, all) -> attempt.key + attempt.minute + minutes(all))
+            .interruptIf(attempt -> attempt.chars().filter(c -> c == ',').count() < 2)
+            .accumulate(List::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(List.of("a10[0, 5, 10]", "a12[5, 10, 12]"), runtime.run(result).get(result));
+        Assertions.assertEquals(14, this.done.size());
+    }
+
+    /* What reads them can't change them for others, and a value may be null */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAListThatNothingChanges(Runtimes runtime) throws Exception
+    {
+        var labels = this.timed(at("a", 1), at("b", 2)).pipe(label -> label.key.equals("b") ? null : label);
+        var result = this.timed(at("a", 0), at("b", 0))
+            .join(Window.within(TEN_MINUTES, labels).all().on(_ -> 0, _ -> 0), (shipment, all) -> {
+                Assertions.assertThrows(UnsupportedOperationException.class, all::removeLast);
+                return shipment.key + all.stream().map(Optional::ofNullable).map(label -> label.map(Event::key).orElse("null")).toList();
+            })
+            .accumulate(List::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(List.of("a[a, null]", "b[a, null]"), runtime.run(result).get(result));
+    }
+
+    /* They come as they were generated, and not by time, even if all of them were there before the item */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testTheMatchesOfAnItemAreInOrder(Runtimes runtime) throws Exception
+    {
+        var seen = new CopyOnWriteArrayList<String>();
+        var labels = this.stream(at("a", 8), at("a", 6), at("a", 9), at("a", 7)).timed(Event::time, Watermarks.bounded(Duration.ofMinutes(3)));
+        labels.sink(label -> seen.add(label.key));
+        var events = List.of(at("b", 5), at("a", 7));
+        int[] next = { 0 };
+        var shipments = this.stream(() -> () -> {
+            if (next[0] == events.size())
+                return Next.end();
+            /* The first one lets the labels go on, up to 15 */
+            if (next[0] == 0 || seen.size() == 4)
+                return Next.item(events.get(next[0]++));
+            Thread.sleep(1);
+            return Next.skip();
+        }).timed(Event::time, IN_ORDER);
+        var result = shipments.join(within(labels), (_, label) -> label.minute).accumulate(List::copyOf).collect();
+
+        Assertions.assertEquals(List.of(8L, 6L, 9L, 7L), runtime.run(result).get(result));
+    }
+
     /* A window on one side of an item only has what is on that side, the item's own time included */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
@@ -240,11 +332,12 @@ class WindowContractTest
     @EnumSource(Runtimes.class)
     void testABacklogIsntReadFarAhead(Runtimes runtime) throws Exception
     {
-        this.assertIsntReadFarAhead(runtime, Window.OfValues::latest);
-        this.assertIsntReadFarAhead(runtime, Window.OfValues::soFar);
+        this.assertIsntReadFarAhead(runtime, (shipments, labels) -> shipments.join(labels.latest().on(Event::key, Event::key), (shipment, _) -> shipment.minute));
+        this.assertIsntReadFarAhead(runtime, (shipments, labels) -> shipments.join(labels.soFar().on(Event::key, Event::key), (shipment, _) -> shipment.minute));
+        this.assertIsntReadFarAhead(runtime, (shipments, labels) -> shipments.join(labels.all().on(Event::key, Event::key), (shipment, _) -> shipment.minute));
     }
 
-    private void assertIsntReadFarAhead(Runtimes runtime, Function<Window.OfValues<Event>, Window.LastOfValues<Event>> read) throws Exception
+    private void assertIsntReadFarAhead(Runtimes runtime, BiFunction<FlowOut<Event>, Window.OfValues<Event>, FlowOut<Long>> join) throws Exception
     {
         var labelled = new AtomicLong();
         /* Endless: it ends with the shipments, which are all that it's for */
@@ -255,7 +348,7 @@ class WindowContractTest
                 before = labelled.get();
             return shipment;
         });
-        var result = shipments.join(read.apply(Window.before(TEN_MINUTES, labels)).on(Event::key, Event::key), (shipment, _) -> shipment.minute).accumulate(List::copyOf).collect();
+        var result = join.apply(shipments, Window.before(TEN_MINUTES, labels)).accumulate(List::copyOf).collect();
 
         Assertions.assertEquals(List.of(0L, 10L, 20L), runtime.run(result).get(result));
         Assertions.assertTrue(labelled.get() < 11_000, () -> labelled + " labels were read, for shipments that need 20 of them");
@@ -340,6 +433,24 @@ class WindowContractTest
         /* Two items may go through a step in any order */
         Assertions.assertEquals(List.of("later shipmentOptional.empty", "shipmentOptional[cancel]"), seen.stream().sorted().toList());
         Assertions.assertFalse(this.done.contains(at("cancel", 0)), this.done::toString);
+    }
+
+    /* The same goes for each of the values that an item reads at once */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAllTheValuesAreDoneAfterWhatReadThem(Runtimes runtime) throws Exception
+    {
+        var lines = this.timed(at("first line", 0), at("second line", 1), at("third line", 2), at("later line", 100));
+        var result = this.timed(at("order", 5), at("later order", 200))
+            .join(Window.within(TEN_MINUTES, lines).all().on(_ -> 0, _ -> 0), (order, own) -> order.key + own.size())
+            /* It has read them by then, and never goes further */
+            .waitFor(Window.within(TEN_MINUTES, this.stream(() -> () -> { throw interrupt(); }).timed(Event::time, IN_ORDER)))
+            .sink(_ -> {})
+        ;
+
+        runtime.run(result);
+
+        Assertions.assertTrue(this.done.stream().noneMatch(line -> line.minute <= 2), this.done::toString);
     }
 
     /* Another run starts from the first shipment that isn't done, and reads those after it again, done or not */
@@ -590,6 +701,28 @@ class WindowContractTest
         Assertions.assertEquals(100, archived.size());
         Assertions.assertEquals(List.of(60, 40), reported);
         Assertions.assertEquals(101, this.done.size());
+    }
+
+    /* The shipments end first, and what they match comes right after. The labels are still read for the second join: the orders
+       wait for what comes of it, long after the shipments are of no use */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAJoinGoesOnOnceWhatItIsMadeFromIsOver(Runtimes runtime) throws Exception
+    {
+        var labels = this.timed(at("a", 14), at("a", 16), at("a", 30), at("a", 50)).pipe(label -> {
+            Thread.sleep(10);
+            return label;
+        });
+        var labelled = this.timed(at("a", 12)).join(Window.after(Duration.ofMinutes(3), labels).on(Event::key, Event::key), (_, label) -> label);
+        var twice = labelled.join(Window.after(TEN_MINUTES, labels).on(Event::key, Event::key), (first, second) -> first.minute + "+" + second.minute);
+        var result = this.timed(at("a", 13), at("a", 15), at("a", 17), at("a", 40))
+            .join(Window.latest(twice), (order, latest) -> order.minute + " " + latest.orElse("none"))
+            .accumulate(List::copyOf).collect()
+        ;
+
+        Assertions.assertEquals(List.of("13 none", "15 14+14", "17 14+16", "40 14+16"), runtime.run(result).get(result));
+        /* Nothing needs the last label: it may not even be read */
+        Assertions.assertTrue(this.done.containsAll(List.of(at("a", 12), at("a", 13), at("a", 15), at("a", 17), at("a", 40), at("a", 14), at("a", 16), at("a", 30))), this.done::toString);
     }
 
     /* The labels are only used through their prices: they are read for as long as those are */
@@ -1234,6 +1367,11 @@ class WindowContractTest
     {
         int[] next = { 1 };
         return () -> next[0] <= 2 ? Next.item(name + next[0]++) : Next.end();
+    }
+
+    private static List<Long> minutes(Collection<Event> events)
+    {
+        return events.stream().map(Event::minute).toList();
     }
 
     private static String keys(Collection<Event> events)

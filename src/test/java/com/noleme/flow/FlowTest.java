@@ -239,8 +239,8 @@ public class FlowTest
         Assertions.assertEquals(List.of(stream), signal.getRelated());
         Assertions.assertEquals(List.of(), stream.getRequirements());
 
-        Assertions.assertEquals(Optional.of(Window.soFar(control)), joined.getLast());
-        Assertions.assertEquals(Optional.empty(), plain.getLast());
+        Assertions.assertEquals(Optional.of(Window.soFar(control)), joined.getLookup());
+        Assertions.assertEquals(Optional.empty(), plain.getLookup());
         Assertions.assertEquals(List.of(stream), joined.getRequirements());
         Assertions.assertEquals(List.of(stream, control), joined.getUpstream());
         Assertions.assertEquals(List.of(control), joined.getRelated());

@@ -127,8 +127,8 @@ final class Walk
             inputs.add(this.heap.consume(input, scope));
         if (step instanceof Step.CombineSoFar(_, _, _, var read))
             inputs.add(this.heap.latest(read));
-        else if (step instanceof Step.CombineLatestWithin)
-            inputs.add(this.turns.latest(index));
+        else if (step instanceof Step.CombineWithin(_, _, _, _, _, var taken))
+            inputs.add(taken.of(this.turns.read(index)));
         return inputs;
     }
 

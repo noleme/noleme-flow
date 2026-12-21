@@ -15,7 +15,8 @@ import java.util.Objects;
  *     <li>{@code x.join(window.on(…), …)} pairs each item with every item of its window that has the same key;</li>
  *     <li>{@code x.join(window.latest().on(…), …)} pairs each item with the last of those, or with nothing if there is
  *     none. The item waits until all of its window has passed {@code other};</li>
- *     <li>{@code x.join(window.soFar().on(…), …)} does the same without waiting, from what has arrived.</li>
+ *     <li>{@code x.join(window.all().on(…), …)} pairs each item with all of those at once, as a list. It waits too;</li>
+ *     <li>{@code x.join(window.soFar().on(…), …)} takes the last one without waiting, from what has arrived.</li>
  * </ul>
  * Without a distance, {@link #latest(FlowOut)} and {@link #soFar(FlowOut)} read the last value of all, however old: here
  * too, the first waits and the second doesn't.
@@ -161,6 +162,16 @@ public sealed interface Window
         {
             return new LastOfValues<>(this, false);
         }
+
+        /**
+         * Takes all the items of the window for each key at once, in order of time, then as they were generated: the lines of
+         * an order, for instance. An item that joins gets one result, with an empty list if nothing matches. It waits until
+         * the other stream is past its window.
+         */
+        public AllOfValues<T> all()
+        {
+            return new AllOfValues<>(this);
+        }
     }
 
     /**
@@ -182,6 +193,22 @@ public sealed interface Window
         }
     }
 
+    record AllOfValues<T>(OfValues<T> window)
+    {
+        public AllOfValues
+        {
+            Objects.requireNonNull(window, "window cannot be null");
+        }
+
+        /**
+         * @see OfValues#on(Transformer, Transformer)
+         */
+        public <O, K> KeyedAll<O, T> on(Transformer<O, K> key, Transformer<T, K> otherKey)
+        {
+            return new KeyedAll<>(this.window.on(key, otherKey));
+        }
+    }
+
     /**
      * Not a {@code Window} itself: a watermark isn't kept per key, so there is no waiting for one key.
      */
@@ -196,22 +223,20 @@ public sealed interface Window
     }
 
     /**
-     * One value of another stream at most for each item: the last one.
+     * What each item reads of another stream, for one result: the item stays in its own stream, whereas the matches of a
+     * {@link Keyed} make a new one.
      */
-    sealed interface LastValue permits Last, KeyedLast
+    sealed interface Lookup permits Last, KeyedLast, KeyedAll
     {
         FlowOut<?> other();
-
-        /**
-         * @return whether an item waits until the other stream has brought everything it may read
-         */
-        boolean waits();
     }
 
     /**
      * The last value of all. There is none by key, as one value per key would stay in memory for ever.
+     *
+     * @param waits whether an item waits until the other stream is past its time
      */
-    record Last<T>(FlowOut<T> other, boolean waits) implements LastValue
+    record Last<T>(FlowOut<T> other, boolean waits) implements Lookup
     {
         public Last
         {
@@ -221,10 +246,29 @@ public sealed interface Window
 
     /**
      * The last value of an item's key in its window.
+     *
+     * @param waits whether an item waits for the rest of its window
      */
-    record KeyedLast<O, T>(Keyed<O, T> window, boolean waits) implements LastValue
+    record KeyedLast<O, T>(Keyed<O, T> window, boolean waits) implements Lookup
     {
         public KeyedLast
+        {
+            Objects.requireNonNull(window, "window cannot be null");
+        }
+
+        @Override
+        public FlowOut<T> other()
+        {
+            return this.window.window().other();
+        }
+    }
+
+    /**
+     * All the values of an item's key in its window. An item always waits for the rest of it.
+     */
+    record KeyedAll<O, T>(Keyed<O, T> window) implements Lookup
+    {
+        public KeyedAll
         {
             Objects.requireNonNull(window, "window cannot be null");
         }

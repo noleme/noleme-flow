@@ -40,7 +40,7 @@ final class Openings
         return switch (step) {
             case Step.Collect _, Step.Accumulate _, Step.AccumulateWindow _, Step.Match _ -> step.inputs();
             case Step.CombineSoFar(_, _, _, var latest) -> List.of(latest);
-            case Step.CombineLatestWithin(_, _, _, var latest, _, _) -> List.of(latest.value());
+            case Step.CombineWithin(_, _, _, var read, _, _) -> List.of(read.value());
             case Step.ReadInput _, Step.Extract _, Step.Transform _, Step.ItemTime _, Step.ItemKey _, Step.Combine _, Step.Load _, Step.Generate _ -> List.of();
         };
     }

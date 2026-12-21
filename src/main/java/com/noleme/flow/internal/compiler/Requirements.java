@@ -63,7 +63,7 @@ final class Requirements
         if (waitsIn.size() == 1 && runsIn.size() == 1 && times.isKnownBy(step.id()) && times.isKnownBy(required))
             return new Requirement.Passed(required, runsIn.getFirst(), switch (step) {
                 case Step.Transform(_, Marker.Held<?>(var distance), _) -> distance;
-                case Step.CombineLatestWithin combine when combine.latest().key().equals(required) -> combine.span().after();
+                case Step.CombineWithin combine when combine.read().key().equals(required) -> combine.span().after();
                 default -> Duration.ZERO;
             });
         throw new CompilationException("Node " + step.id() + " waits for " + required + ", which runs once per item of a stream that doesn't enclose it: wait for that stream's accumulator instead, or give both streams a time");

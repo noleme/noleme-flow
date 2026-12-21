@@ -26,7 +26,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -125,12 +124,12 @@ class TimeAndWindowsExamplesTest
         var sink = Flow
             .stream(topic.get()::toTheEnd)
             .timed(Login::at, A_MINUTE_LATE)
-            .join(Window.before(Duration.ofMinutes(5), sameLogins).on(Login::user, Login::user), Attempt::new)
-            .accumulate(Window.tumbling(Duration.ofSeconds(1)), (_, attempts) -> attempts.stream().collect(Collectors.groupingBy(Attempt::login, Collectors.counting())))
-            .sink(counts -> counts.forEach((login, count) -> {
-                if (count >= 3)
-                    alerts.add(login);
-            }))
+            .join(
+                Window.before(Duration.ofMinutes(5), sameLogins).all().on(Login::user, Login::user),
+                Attempts::new
+            )
+            .interruptIf(attempts -> attempts.all().size() < 3)
+            .sink(attempts -> alerts.add(attempts.login))
         ;
 
         runtime.run(sink);
@@ -142,25 +141,24 @@ class TimeAndWindowsExamplesTest
     @EnumSource(names = { "CREATE_PIPELINE", "CREATE_PARALLEL_UNBOUNDED" })
     void testAnOrderWithItsLines(Runtimes runtime) throws Exception
     {
-        var complete = new ConcurrentSkipListMap<String, List<Integer>>();
-        var tenMinutes = Duration.ofMinutes(10);
+        var baskets = new ConcurrentSkipListMap<String, List<Integer>>();
         var lines = Flow
             .stream(new Topic<>(new Line("a", 1, at("10:00:00")), new Line("b", 2, at("10:01:00")), new Line("a", 3, at("10:09:00")), new Line("a", 4, at("10:11:00")))::toTheEnd)
             .timed(Line::at, A_MINUTE_LATE)
         ;
         var sink = Flow
             .stream(new Topic<>(new Order("a", at("10:00:00")), new Order("b", at("10:00:00")), new Order("without any", at("10:02:00")))::toTheEnd)
-            .timed(order -> order.at().plus(tenMinutes), A_MINUTE_LATE)
-            .join(Window.before(tenMinutes, lines).on(Order::id, Line::order), Map::entry)
-            .accumulate(Window.tumbling(Duration.ofSeconds(1)), (_, matches) -> matches.stream()
-                .collect(Collectors.groupingBy(match -> match.getKey().id, Collectors.mapping(match -> match.getValue().number, Collectors.toList())))
+            .timed(Order::at, A_MINUTE_LATE)
+            .join(
+                Window.after(Duration.ofMinutes(10), lines).all().on(Order::id, Line::order),
+                Basket::new
             )
-            .sink(complete::putAll)
+            .sink(basket -> baskets.put(basket.order.id, basket.lines.stream().map(Line::number).toList()))
         ;
 
         runtime.run(sink);
 
-        assertEquals(Map.of("a", List.of(1, 3), "b", List.of(2)), complete);
+        assertEquals(Map.of("a", List.of(1, 3), "b", List.of(2), "without any", List.of()), baskets);
     }
 
     /* Stopped at noon, started again: an order is told paid or unpaid when that is known, whichever run knows it */
@@ -297,11 +295,13 @@ class TimeAndWindowsExamplesTest
 
     private record Login(int id, String user, Instant at) {}
 
-    private record Attempt(Login login, Login before) {}
+    private record Attempts(Login login, List<Login> all) {}
 
     private record Order(String id, Instant at) {}
 
     private record Line(String order, int number, Instant at) {}
+
+    private record Basket(Order order, List<Line> lines) {}
 
     private record Payment(String order, Instant at) {}
 

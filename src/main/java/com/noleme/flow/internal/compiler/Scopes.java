@@ -66,7 +66,7 @@ final class Scopes
             case Step.ItemTime(_, _, var input, _) -> this.of(input);
             case Step.ItemKey(_, _, var input) -> this.of(input);
             case Step.CombineSoFar(_, _, var input, _) -> this.of(input);
-            case Step.CombineLatestWithin(_, _, var input, _, _, _) -> this.of(input.value());
+            case Step.CombineWithin(_, _, var input, _, _, _) -> this.of(input.value());
             case Step.Match(var id, _, _, _, _, _) -> List.of(id);
             case Step.AccumulateWindow(var id, _, _, _) -> List.of(id);
             case Step.Load(_, _, var input) -> this.of(input);
