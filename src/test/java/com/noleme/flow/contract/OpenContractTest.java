@@ -264,6 +264,22 @@ class OpenContractTest
         Assertions.assertEquals(List.of("open report", "read report", "close report"), this.desk.log());
     }
 
+    /* The same without an accumulation, which would hold the callback back until the run is done anyway */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAnItemWhoseClosingFailsIsNotDone(Runtimes runtime)
+    {
+        var flow = Flow.stream(() -> new Counting(List.of(1), item -> this.desk.log("done " + item)))
+            .open(_ -> this.desk.open("report", new IOException("disk full")))
+            .sink(file -> file.write("a"))
+        ;
+
+        var thrown = Assertions.assertThrows(RunException.class, () -> runtime.run(flow));
+
+        Assertions.assertEquals("disk full", thrown.getCause().getMessage());
+        Assertions.assertEquals(List.of("open report", "write a", "close report"), this.desk.log());
+    }
+
     /* Whatever closing one throws, the others are closed, and no failure is lost */
     @ParameterizedTest
     @EnumSource(Runtimes.class)

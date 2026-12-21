@@ -142,5 +142,6 @@ var flow = Flow
 
 `nonFatal` accepts `Extractor`, `Transformer`, `BiTransformer` and `Loader` actors.
 An exception thrown by a `Generator` or an `Accumulator` always stops the run.
+So does interrupting the thread that called `run` while a wrapped actor is waiting for something: stopping a run isn't a failure of that actor, and the handler isn't called.
 
 > 💡 `nonFatal` is overloaded for each type of actor, so the compiler may need some help with lambdas and method references: declaring the argument type (as done above) is usually enough, and `Flow.<String, Integer>nonFatal(Integer::parseInt)` is another way.

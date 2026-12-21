@@ -1,12 +1,15 @@
 package com.noleme.flow;
 
+import com.noleme.flow.actor.extractor.Extractor;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.actor.generator.IntegerGenerator;
 import com.noleme.flow.actor.loader.Loader;
+import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -246,5 +249,17 @@ public class FlowTest
         Assertions.assertEquals(List.of(control), joined.getRelated());
         Assertions.assertEquals(List.of(joined), control.getRelated());
         Assertions.assertThrows(UnsupportedOperationException.class, () -> control.getRelated().clear());
+    }
+
+    @Test
+    void testNonFatalLetsAnInterruptedActorStop()
+    {
+        var absorbed = new ArrayList<Exception>();
+
+        Assertions.assertThrows(InterruptedException.class, () -> nonFatal((Extractor<Integer>) () -> { throw new InterruptedException(); }, absorbed::add).extract());
+        Assertions.assertThrows(InterruptedException.class, () -> nonFatal((Transformer<Integer, Integer>) _ -> { throw new InterruptedException(); }, absorbed::add).transform(1));
+        Assertions.assertThrows(InterruptedException.class, () -> nonFatal((BiTransformer<Integer, Integer, Integer>) (_, _) -> { throw new InterruptedException(); }, absorbed::add).transform(1, 2));
+        Assertions.assertThrows(InterruptedException.class, () -> nonFatal((Loader<Integer>) _ -> { throw new InterruptedException(); }, absorbed::add).load(1));
+        Assertions.assertEquals(List.of(), absorbed);
     }
 }
