@@ -209,9 +209,7 @@ public final class Flow
                 return extractor.extract();
             }
             catch (Exception e) {
-                logger.debug(e.getMessage(), e);
-                handler.accept(e);
-                throw InterruptionException.interrupt();
+                throw absorb(e, handler);
             }
         };
     }
@@ -239,9 +237,7 @@ public final class Flow
                 return transformer.transform(input);
             }
             catch (Exception e) {
-                logger.debug(e.getMessage(), e);
-                handler.accept(e);
-                throw InterruptionException.interrupt();
+                throw absorb(e, handler);
             }
         };
     }
@@ -270,9 +266,7 @@ public final class Flow
                 return transformer.transform(a, b);
             }
             catch (Exception e) {
-                logger.debug(e.getMessage(), e);
-                handler.accept(e);
-                throw InterruptionException.interrupt();
+                throw absorb(e, handler);
             }
         };
     }
@@ -299,11 +293,23 @@ public final class Flow
                 loader.load(input);
             }
             catch (Exception e) {
-                logger.debug(e.getMessage(), e);
-                handler.accept(e);
-                throw InterruptionException.interrupt();
+                throw absorb(e, handler);
             }
         };
+    }
+
+    /**
+     * @return what interrupts the branch of an actor that failed
+     */
+    private static InterruptionException absorb(Exception e, Consumer<Exception> handler) throws Exception
+    {
+        /* The run is being stopped, which isn't a failure of the actor */
+        if (e instanceof InterruptedException || Thread.currentThread().isInterrupted())
+            throw e;
+
+        logger.debug(e.getMessage(), e);
+        handler.accept(e);
+        return InterruptionException.interrupt();
     }
 
     /**

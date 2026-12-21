@@ -181,8 +181,9 @@ final class ParallelRun
             }
             case Report.Threw(var slot, var cause) -> this.follow(this.scheduler.apply(new Event.Aborted(slot, cause)));
             case Report.Skipped(var slot) -> throw new IllegalStateException("the worker of " + slot + " skipped its step, but the run didn't stop");
-            case Report.Closed(var holder, _) -> {
-                if (this.closings.isOver(holder))
+            /* An item whose closing failed isn't done: what it wrote may not be safe */
+            case Report.Closed(var holder, var failures) -> {
+                if (failures.isEmpty() && this.closings.isOver(holder))
                     this.follow(this.scheduler.apply(new Event.Closed(holder)));
             }
         }

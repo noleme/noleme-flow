@@ -14,10 +14,13 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.nio.channels.ClosedByInterruptException;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
@@ -166,6 +169,54 @@ class FailureContractTest
         Assertions.assertThrows(RunException.class, () -> runtime.run(slow, failing));
 
         Assertions.assertEquals(0, running.get(), "an actor of the failed run is still running");
+    }
+
+    /* Asking a run to stop isn't a failure of the actor that waits at the time, so it isn't absorbed */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testNonFatalLetsARunStop(Runtimes runtime) throws Exception
+    {
+        assertStops(runtime, interrupted -> interrupted);
+        /* As a channel does, which leaves the thread interrupted */
+        assertStops(runtime, _ -> {
+            Thread.currentThread().interrupt();
+            return new ClosedByInterruptException();
+        });
+    }
+
+    private static void assertStops(Runtimes runtime, Function<InterruptedException, Exception> thrownWhenInterrupted) throws Exception
+    {
+        var waiting = new CountDownLatch(1);
+        var absorbed = new CopyOnWriteArrayList<Exception>();
+        var thrown = new AtomicReference<Exception>();
+        var flow = runtime.compile(Flow.from(() -> List.of(1, 2, 3)).stream(IterableGenerator::new)
+            .sink(Flow.nonFatal((Integer i) -> {
+                if (i > 1)
+                    return;
+                waiting.countDown();
+                try {
+                    Thread.sleep(60_000);
+                }
+                catch (InterruptedException e) {
+                    throw thrownWhenInterrupted.apply(e);
+                }
+            }, absorbed::add))
+        );
+        var caller = Thread.ofPlatform().start(() -> {
+            try {
+                flow.run();
+            }
+            catch (Exception e) {
+                thrown.set(e);
+            }
+        });
+
+        waiting.await();
+        caller.interrupt();
+        caller.join();
+
+        Assertions.assertInstanceOf(RunException.class, thrown.get());
+        Assertions.assertEquals(List.of(), absorbed);
     }
 
     /**
