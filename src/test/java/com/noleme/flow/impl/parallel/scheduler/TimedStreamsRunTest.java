@@ -24,6 +24,7 @@ import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -223,6 +224,8 @@ class TimedStreamsRunTest
             BiPredicate<Event, Event> isSameKey = (left, right) -> isOfAll || left.key == right.key;
 
             var joined = new ArrayList<Event>();
+            /* By cancel, the last shipment that read it */
+            var readers = new HashMap<Event, Integer>();
             FlowOut<Event> shipments = a.stream();
             var cancels = b.stream();
             a.limits.add(new Limit(b, after));
@@ -243,6 +246,7 @@ class TimedStreamsRunTest
                     Assertions.assertEquals(expected, latest);
                     values[0] += latest.isPresent() ? 1 : 0;
                 }
+                latest.ifPresent(cancel -> readers.merge(cancel, shipment.index, Math::max));
                 joined.add(shipment);
                 return shipment;
             };
@@ -262,13 +266,18 @@ class TimedStreamsRunTest
             }
 
             /* A cancel that could still be read by an item of the next run isn't done, unless another one takes its place */
-            long left = a.read.stream().filter(event -> !joined.contains(event)).findFirst().map(a::before).orElseGet(a::watermark);
+            var firstLeft = a.read.stream().filter(event -> !joined.contains(event)).findFirst();
+            long left = firstLeft.map(a::before).orElseGet(a::watermark);
             for (Event cancel : b.read)
             {
                 boolean past = b.isLate(cancel) || left > cancel.at + before;
                 boolean replaced = b.read.stream().anyMatch(other -> !b.isLate(other) && isSameKey.test(other, cancel) && (other.at > cancel.at || other.at == cancel.at && other.index > cancel.index) && left + after >= other.at);
+                /* The next run starts from the first shipment left, and goes through those after it again */
+                boolean isReadAgain = firstLeft.isPresent() && readers.getOrDefault(cancel, -1) > firstLeft.get().index;
                 Assertions.assertTrue(b.done(cancel) <= 1);
-                if (past || replaced)
+                if (isReadAgain)
+                    Assertions.assertEquals(0, b.done(cancel), cancel + " will be read again");
+                else if (past || replaced)
                     Assertions.assertEquals(1, b.done(cancel), cancel + (past ? " is past" : " is replaced"));
                 else
                     Assertions.assertEquals(0, b.done(cancel), cancel + " may still be read");

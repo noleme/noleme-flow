@@ -24,6 +24,32 @@ import java.util.function.Predicate;
  */
 public final class RelatedStream
 {
+    /**
+     * A stream whose items look into this one.
+     *
+     * @param waits whether they wait for what they look for
+     */
+    private record Looker(Limit limit, boolean waits)
+    {
+        /**
+         * @param watermark how far the stream they look into is
+         * @return whether each item that came has all that it may look for
+         */
+        boolean hasEnough(Instant watermark)
+        {
+            return this.limit.isReached(EventTime.minus(watermark, this.limit.other().watermarks.orElseThrow().lateness()));
+        }
+
+        /**
+         * What doesn't wait takes what has come by then: holding that back while nothing comes to look for it would only make
+         * it older.
+         */
+        boolean isWaitedFor()
+        {
+            return this.waits || this.limit.other().quietSince.isEmpty();
+        }
+    }
+
     private final NodeId generator;
     /* Of a stream that is read, and has a time */
     private final Optional<Watermarks> watermarks;
@@ -36,6 +62,9 @@ public final class RelatedStream
     private final List<RelatedStream> users = new ArrayList<>();
     private final List<Gate> gates = new ArrayList<>();
     private final List<Limit> limits = new ArrayList<>();
+    /* The streams whose items look into it, and how many items it opened since it's further than those need */
+    private final List<Looker> lookers = new ArrayList<>();
+    private long ahead;
     /* One of its steps ends another stream */
     private boolean isSignal;
 
@@ -65,6 +94,11 @@ public final class RelatedStream
     /* How many items it had then: it isn't idle while one of them may still have a time */
     private long beforeQuiet;
     private boolean isIdle;
+
+    /* How many items may be kept for those that will look into it: enough for streams that are read as they come, while the
+       backlog of one that is read faster than the others would fill the memory.
+       shortcut: the same for any size of items, until somebody needs an option */
+    private static final int AHEAD_AT_MOST = 10_000;
 
     public RelatedStream(NodeId generator, Optional<Watermarks> watermarks, InstantSource clock)
     {
@@ -106,6 +140,24 @@ public final class RelatedStream
             {
                 if (read != behind)
                     read.limits.add(new Limit(behind, distance));
+            }
+        }
+    }
+
+    /**
+     * The items of {@code other} look into this one, up to {@code distance} after their time. What is read of it further than
+     * that is kept for those to come, so there is a limit to it. To call once each stream has its sources.
+     *
+     * @param waits whether they wait for it to be that far
+     */
+    public void lookedIntoBy(RelatedStream other, Duration distance, boolean waits)
+    {
+        for (RelatedStream read : this.roots())
+        {
+            for (RelatedStream looker : other.roots())
+            {
+                if (read != looker)
+                    read.lookers.add(new Looker(new Limit(looker, distance), waits));
             }
         }
     }
@@ -156,6 +208,7 @@ public final class RelatedStream
         var item = new RelatedItem(this, new Scope.Item(Scope.ROOT, this.generator, this.items++));
         this.running++;
         this.open.put(item.index(), item);
+        this.ahead = this.lookers.stream().anyMatch(looker -> looker.hasEnough(this.watermark)) ? this.ahead + 1 : 0;
         return item;
     }
 
@@ -406,7 +459,10 @@ public final class RelatedStream
             if (limit.isReached(this.watermark))
                 return Optional.of(limit);
         }
-        return Optional.empty();
+        /* What ends another stream has to be read in time */
+        if (this.ahead < AHEAD_AT_MOST || this.isSignal)
+            return Optional.empty();
+        return this.lookers.stream().filter(looker -> looker.isWaitedFor() && looker.hasEnough(this.watermark)).map(Looker::limit).findFirst();
     }
 
     /**

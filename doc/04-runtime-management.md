@@ -50,15 +50,15 @@ The `Input` is a container for values that are only known when running the flow.
 The preferred way is to use a `Key`, which holds the type of the expected value:
 
 ```java
-var path = Input.key(String.class);
+var path = Input.key(Path.class);
 
 var flow = Flow
     .from(path)
-    .pipe(new FileStreamer())
+    .open(Files::newInputStream)
     .sink(stream -> stream.transferTo(System.out))
 ;
 
-Flow.createPipeline(flow).run(Input.of(path, "data/my.csv"));
+Flow.createPipeline(flow).run(Input.of(path, Path.of("data/my.csv")));
 ```
 
 A key is identified by its instance, so the one used in `from` has to be the one used in the `Input`.

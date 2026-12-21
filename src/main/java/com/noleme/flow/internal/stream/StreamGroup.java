@@ -88,6 +88,7 @@ public final class StreamGroup
         });
         /* Which streams are read for another is only known once each has its sources */
         this.matches.forEach(MatchWindows::limitStreams);
+        this.latests.values().forEach(LatestWindow::limitStreams);
         this.waits.values().forEach(WaitingStep::limitStreams);
         flow.users().forEach((stream, users) -> {
             if (this.streams.containsKey(stream))

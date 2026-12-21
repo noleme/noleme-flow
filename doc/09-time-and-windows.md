@@ -136,6 +136,27 @@ The results have a time as well, and can go through other windows: a match takes
 > 🚨 The Java compiler accepts keys of different types, but a `Long` never equals a `String`.
 > If nothing matches, the number of unmatched items at the end of the run in the [log](#what-the-log-says) should give it away.
 
+### All the Matches of an Item at Once
+
+A join gives its matches one by one.
+Since a match takes the later of its two times, those of a `before` window all have the time of the item that looks back, and a short window brings them together.
+
+For instance, here is how to find those who failed to log in three times within 5 minutes:
+
+```java
+var alerts = logins
+    .join(Window.before(Duration.ofMinutes(5), sameLogins).on(Login::user, Login::user), Attempt::new) // new Attempt(Login login, Login before)
+    .accumulate(Window.tumbling(Duration.ofSeconds(1)), Attempts::byLogin) // a second may hold several logins, hence the grouping
+    .sink(security::alertFromThree)
+;
+```
+
+A stream can't be related to itself, so `sameLogins` reads the same topic, using a generator of its own.
+
+For an order and the lines that come after it, give the order the time at which it should be complete, with `.timed(order -> order.at().plus(tenMinutes), …)`, and look back from there.
+
+> 💡 An item without any match isn't given, `latest` is the one that tells about these.
+
 ### A Single Value: `latest` or `soFar`
 
 There are four ways of joining an item with a single value of another stream, depending on whether it has to wait, and on how far to look:
@@ -191,11 +212,17 @@ There are a few things to consider when choosing it:
 
 The runtime keeps an item for as long as a window may need it, and discards it afterwards.
 In a join that gives every match, the stream that is ahead isn't read any further than what the other one can match, which means that catching up on a day's worth of items doesn't load a day's worth of items.
-With `latest` and `soFar`, the stream they look into isn't held back, so it is best if that's the smaller of the two.
-The parallel runtime reads it as fast as it can, which means that after some downtime, it may end up entirely in memory.
-What they keep is one value per key, along with those that the other stream hasn't reached yet.
+With `latest` and `soFar`, what is kept is one value per key, along with those that the other stream hasn't reached yet.
+The stream they look into can be further ahead, by up to 10,000 items, as it often has work of its own to do.
+
+> 🚨 A stream that is held back doesn't do its own work either, e.g. saving the payments that orders look into.
+> If one of the two may have nothing to say for a while, give its time an [`idleAfter`](#quiet-streams), so that the other one goes on without it.
+
+> 🚨 With `soFar`, a stream is only held back while the other one has items to give, as waiting for it would make the values older.
+> If the other one is quiet and has no `idleAfter`, everything that is read in the meantime is kept.
 
 As a result, the distance of a window is what determines its cost: with a year, a year of items is kept, and none of these is [done](/doc/05-streams-parallelism.md#knowing-when-an-item-is-done) until then.
+They are also read again each time the flow starts, which takes a minute or so for a few million items.
 If your items are large, they can be [stored outside of the heap](/doc/04-runtime-management.md#storing-values-outside-of-memory-experimental).
 
 ## Stopping, and Starting Again
@@ -226,6 +253,9 @@ A job that runs every hour on a queue should use `Next.stop()` once it has caugh
 
 This happens because items come out of order: if a sale of 10:00 came before one of 9:59, stopping before 11:00 leaves the first one to be read again, and the other one with it.
 Also, a lookup kept in memory by your own actors starts empty again, while the items it was made from may be done.
+
+> 💡 If a flow is restarted automatically, wait for a bit in between, and have someone told after a few attempts.
+> Each run starts by reading again what wasn't done, so a flow that fails before it gets through that never makes any progress.
 
 ### Stopping from the Outside
 
@@ -279,6 +309,7 @@ A late item runs through its other steps as usual, but there is no way of gettin
 
 ## What Isn't Covered
 
-* relating a stream to itself, e.g. for finding three failed logins within 5 minutes ; tumbling windows come close, but miss those that fall on both sides of a limit
+* relating a stream to itself, although [reading it twice](#all-the-matches-of-an-item-at-once) does the job
+* sessions, i.e. windows that end once nothing has come for some time
 * merging two streams into a single one
 * windows in local time: they start at multiples of their size since 1970-01-01T00:00Z, so a window of a day is a UTC day
