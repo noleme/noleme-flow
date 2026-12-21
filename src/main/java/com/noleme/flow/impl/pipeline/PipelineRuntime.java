@@ -40,6 +40,8 @@ public final class PipelineRuntime implements FlowRuntime
 
         try {
             this.loop.run(input, output);
+            output.setEndTime(Instant.now());
+            logger.info("Ran pipeline in {}", output.elapsedTimeString());
             return output;
         }
         catch (StepFailure e) {
@@ -49,10 +51,6 @@ public final class PipelineRuntime implements FlowRuntime
         catch (StorageFailure e) {
             logger.error("Flow run has failed: {}", e.getMessage());
             throw failure(e);
-        }
-        finally {
-            output.setEndTime(Instant.now());
-            logger.info("Ran pipeline in {}", output.elapsedTimeString());
         }
     }
 

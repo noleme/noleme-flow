@@ -55,6 +55,8 @@ public final class ParallelRuntime implements FlowRuntime
             }
             else
                 this.loop.run(input, output, this.executor(), this.options.concurrency().cap());
+            output.setEndTime(Instant.now());
+            logger.info("Ran pipeline in {}", output.elapsedTimeString());
             return output;
         }
         catch (RunException e) {
@@ -63,10 +65,6 @@ public final class ParallelRuntime implements FlowRuntime
             for (Throwable suppressed : e.getSuppressed())
                 failure.addSuppressed(suppressed);
             throw failure;
-        }
-        finally {
-            output.setEndTime(Instant.now());
-            logger.info("Ran pipeline in {}", output.elapsedTimeString());
         }
     }
 

@@ -26,6 +26,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -231,6 +233,32 @@ class WindowContractTest
 
         Assertions.assertEquals(List.of("a none", "b first", "c first", "d corrected", "e last"), runtime.run(result).get(result));
         Assertions.assertEquals(9, this.done.size());
+    }
+
+    /* A shipment takes its time, with others to come. The labels would all be in memory by then, for ten that are of use */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testABacklogIsntReadFarAhead(Runtimes runtime) throws Exception
+    {
+        this.assertIsntReadFarAhead(runtime, Window.OfValues::latest);
+        this.assertIsntReadFarAhead(runtime, Window.OfValues::soFar);
+    }
+
+    private void assertIsntReadFarAhead(Runtimes runtime, Function<Window.OfValues<Event>, Window.LastOfValues<Event>> read) throws Exception
+    {
+        var labelled = new AtomicLong();
+        /* Endless: it ends with the shipments, which are all that it's for */
+        var labels = Flow.stream(() -> () -> Next.item(at("a", labelled.getAndIncrement()))).timed(Event::time, IN_ORDER);
+        var shipments = this.timed(at("a", 0), at("a", 10), at("a", 20)).pipe(shipment -> {
+            /* Until no more of them is read for a while */
+            for (long before = -1; before < labelled.get() && before < 100_000; Thread.sleep(100))
+                before = labelled.get();
+            return shipment;
+        });
+        var result = shipments.join(read.apply(Window.before(TEN_MINUTES, labels)).on(Event::key, Event::key), (shipment, _) -> shipment.minute).accumulate(List::copyOf).collect();
+
+        Assertions.assertEquals(List.of(0L, 10L, 20L), runtime.run(result).get(result));
+        Assertions.assertTrue(labelled.get() < 11_000, () -> labelled + " labels were read, for shipments that need 20 of them");
     }
 
     /* No other rate comes, and they may be quiet: the order takes the one there is */

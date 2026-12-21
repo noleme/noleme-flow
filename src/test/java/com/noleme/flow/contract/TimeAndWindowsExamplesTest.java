@@ -26,6 +26,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -104,6 +105,62 @@ class TimeAndWindowsExamplesTest
         runtime.run(sink);
 
         assertEquals(List.of("m1 at 2026-12-22T09:00:00Z", "m1 at 2026-12-22T11:30:00Z", "m2 at 2026-12-22T10:31:00Z"), alerts.stream().sorted().toList());
+    }
+
+    /* Tumbling windows would miss them: they are on both sides of 10:05 */
+    @ParameterizedTest
+    @EnumSource(names = { "CREATE_PIPELINE", "CREATE_PARALLEL_UNBOUNDED" })
+    void testThreeFailedLogins(Runtimes runtime) throws Exception
+    {
+        var alerts = new CopyOnWriteArrayList<Login>();
+        Supplier<Topic<Login>> topic = () -> new Topic<>(
+            new Login(1, "ada", at("10:03:00")),
+            new Login(2, "bob", at("10:03:30")),
+            new Login(3, "ada", at("10:04:00")),
+            new Login(4, "bob", at("10:06:59")),
+            new Login(5, "ada", at("10:06:59")), /* The third one in 4 minutes, and in the same second as another */
+            new Login(6, "bob", at("10:08:31")) /* The first one was more than 5 minutes ago */
+        );
+        var sameLogins = Flow.stream(topic.get()::toTheEnd).timed(Login::at, A_MINUTE_LATE);
+        var sink = Flow
+            .stream(topic.get()::toTheEnd)
+            .timed(Login::at, A_MINUTE_LATE)
+            .join(Window.before(Duration.ofMinutes(5), sameLogins).on(Login::user, Login::user), Attempt::new)
+            .accumulate(Window.tumbling(Duration.ofSeconds(1)), (_, attempts) -> attempts.stream().collect(Collectors.groupingBy(Attempt::login, Collectors.counting())))
+            .sink(counts -> counts.forEach((login, count) -> {
+                if (count >= 3)
+                    alerts.add(login);
+            }))
+        ;
+
+        runtime.run(sink);
+
+        assertEquals(List.of(new Login(5, "ada", at("10:06:59"))), alerts);
+    }
+
+    @ParameterizedTest
+    @EnumSource(names = { "CREATE_PIPELINE", "CREATE_PARALLEL_UNBOUNDED" })
+    void testAnOrderWithItsLines(Runtimes runtime) throws Exception
+    {
+        var complete = new ConcurrentSkipListMap<String, List<Integer>>();
+        var tenMinutes = Duration.ofMinutes(10);
+        var lines = Flow
+            .stream(new Topic<>(new Line("a", 1, at("10:00:00")), new Line("b", 2, at("10:01:00")), new Line("a", 3, at("10:09:00")), new Line("a", 4, at("10:11:00")))::toTheEnd)
+            .timed(Line::at, A_MINUTE_LATE)
+        ;
+        var sink = Flow
+            .stream(new Topic<>(new Order("a", at("10:00:00")), new Order("b", at("10:00:00")), new Order("without any", at("10:02:00")))::toTheEnd)
+            .timed(order -> order.at().plus(tenMinutes), A_MINUTE_LATE)
+            .join(Window.before(tenMinutes, lines).on(Order::id, Line::order), Map::entry)
+            .accumulate(Window.tumbling(Duration.ofSeconds(1)), (_, matches) -> matches.stream()
+                .collect(Collectors.groupingBy(match -> match.getKey().id, Collectors.mapping(match -> match.getValue().number, Collectors.toList())))
+            )
+            .sink(complete::putAll)
+        ;
+
+        runtime.run(sink);
+
+        assertEquals(Map.of("a", List.of(1, 3), "b", List.of(2)), complete);
     }
 
     /* Stopped at noon, started again: an order is told paid or unpaid when that is known, whichever run knows it */
@@ -238,7 +295,13 @@ class TimeAndWindowsExamplesTest
         }
     }
 
+    private record Login(int id, String user, Instant at) {}
+
+    private record Attempt(Login login, Login before) {}
+
     private record Order(String id, Instant at) {}
+
+    private record Line(String order, int number, Instant at) {}
 
     private record Payment(String order, Instant at) {}
 

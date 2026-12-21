@@ -7,6 +7,7 @@ import com.noleme.flow.internal.stream.progress.Changes;
 import com.noleme.flow.internal.stream.progress.Gate;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
 
+import java.time.Duration;
 import java.util.Optional;
 
 /**
@@ -20,6 +21,8 @@ public final class LatestWindow implements Windowing
     private final Gate readers;
     private final Gate read;
     private final KeptSide latest;
+    private final boolean waits;
+    private final Duration after;
 
     public LatestWindow(Step.CombineLatestWithin step, Gate readers, Gate read, Changes changes)
     {
@@ -27,6 +30,13 @@ public final class LatestWindow implements Windowing
         this.readers = readers;
         this.read = read;
         this.latest = new KeptSide(step.latest(), step.span().reversed(), changes);
+        this.waits = step.waits();
+        this.after = step.span().after();
+    }
+
+    public void limitStreams()
+    {
+        this.read.stream().lookedIntoBy(this.readers.stream(), this.after, this.waits);
     }
 
     /**

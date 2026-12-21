@@ -17,7 +17,7 @@ It accepts several types of arguments:
 var a = Flow.from(() -> "some data");
 
 /* A Transformer along with a static input, effectively using it as an Extractor */
-var b = Flow.from(new FileStreamer(), "data/my.csv");
+var b = Flow.from(Files::readString, Path.of("data/my.csv"));
 
 /* An identifier or a Key, the value will be provided upon running the flow */
 var c = Flow.<String>from("my_input");

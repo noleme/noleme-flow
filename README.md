@@ -70,11 +70,14 @@ Below is a flow that will leverage [tablesaw](https://github.com/jtablesaw/table
 
 ```java
 var flow = Flow
-    .from(new FileStreamer(), "data/my.csv")
-    .pipe(new TablesawCSVParser(tableProperties)) //tableProperties is a tablesaw-specific configuration class, don't mind it
+    .from(() -> Path.of("data/my.csv"))
+    .open(Files::newInputStream) // the runtime closes it
+    .pipe(FlowTablesaw.readCsv(Map.of("flag", BOOLEAN))) // the other columns are strings
     .pipe(table -> table.where(t -> t.stringColumn("metadata").isEqualTo("interesting")))
     .pipe(table -> table.where(t -> t.booleanColumn("flag").isFalse()))
-    .sink(new TablesawCSVWrite("data/my-filtered.csv"))
+    .pipe(FlowTablesaw.writeCsv())
+    .join(Flow.from(() -> Path.of("data/my-filtered.csv")), FlowFile.write())
+    .collect()
 ;
 ```
 
