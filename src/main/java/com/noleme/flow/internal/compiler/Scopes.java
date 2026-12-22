@@ -75,14 +75,11 @@ final class Scopes
                     throw new CompilationException("Node " + id + " collects " + input + " as \"" + identifier + "\", but " + input + " runs once per item of a stream: accumulate it first");
                 yield List.of();
             }
-            case Step.Combine(var id, _, var left, var right) -> {
-                List<NodeId> leftScope = this.of(left);
-                List<NodeId> rightScope = this.of(right);
-                if (startsWith(rightScope, leftScope))
-                    yield rightScope;
-                if (startsWith(leftScope, rightScope))
-                    yield leftScope;
-                throw new CompilationException("Node " + id + " joins " + left + " and " + right + ", which run in different streams: neither encloses the other");
+            case Step.Combine(var id, _, var left, var right) -> this.innerOf(left, right, "Node " + id + " joins " + left + " and " + right);
+            case Step.FirstOf(var id, var candidates, _) -> {
+                NodeId first = candidates.getFirst();
+                NodeId last = candidates.getLast();
+                yield this.innerOf(first, last, "Node " + id + " takes " + first + " or " + last);
             }
             case Step.Generate(var id, _, var input, _, _) -> append(input.map(this::of).orElse(List.of()), id);
             case Step.Accumulate(var id, _, var input) -> {
@@ -92,6 +89,20 @@ final class Scopes
                 yield scope.subList(0, scope.size() - 1);
             }
         };
+    }
+
+    /**
+     * @param relation what relates both steps, as the start of a sentence
+     */
+    private List<NodeId> innerOf(NodeId left, NodeId right, String relation)
+    {
+        List<NodeId> leftScope = this.of(left);
+        List<NodeId> rightScope = this.of(right);
+        if (startsWith(rightScope, leftScope))
+            return rightScope;
+        if (startsWith(leftScope, rightScope))
+            return leftScope;
+        throw new CompilationException(relation + ", which run in different streams: neither encloses the other");
     }
 
     List<NodeId> of(NodeId step)

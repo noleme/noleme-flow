@@ -85,7 +85,10 @@ final class RunValues
     {
         List<Object> inputs = new ArrayList<>();
         for (NodeId input : step.inputs())
-            inputs.add(this.heap.consume(input, scope));
+        {
+            if (!(step instanceof Step.FirstOf) || this.heap.has(input, scope))
+                inputs.add(this.heap.consume(input, scope));
+        }
         return inputs;
     }
 

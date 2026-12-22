@@ -124,7 +124,10 @@ final class Walk
         }
 
         for (NodeId input : required)
-            inputs.add(this.heap.consume(input, scope));
+        {
+            if (!(step instanceof Step.FirstOf) || this.heap.has(input, scope))
+                inputs.add(this.heap.consume(input, scope));
+        }
         if (step instanceof Step.CombineSoFar(_, _, _, var read))
             inputs.add(this.heap.latest(read));
         else if (step instanceof Step.CombineWithin(_, _, _, _, _, var taken))

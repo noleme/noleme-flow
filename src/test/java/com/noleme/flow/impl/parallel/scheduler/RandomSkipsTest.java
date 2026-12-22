@@ -1,0 +1,222 @@
+package com.noleme.flow.impl.parallel.scheduler;
+
+import com.noleme.flow.Flow;
+import com.noleme.flow.FlowOut;
+import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.impl.parallel.scheduler.RandomTimedFlowsTest.Loop;
+import com.noleme.flow.internal.compiler.Compiler;
+import com.noleme.flow.node.Node;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Random;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.IntStream;
+
+import static com.noleme.flow.interruption.InterruptionException.interrupt;
+
+/**
+ * Random flows whose steps are skipped here and there, in streams started by the items of others, on both runtimes. What each
+ * step gives is worked out on its own, as a function of its item.
+ */
+@Timeout(120)
+class RandomSkipsTest
+{
+    private static final int SEEDS = 2_000;
+
+    @ParameterizedTest
+    @EnumSource
+    void testWhatGoesOn(Loop loop)
+    {
+        int skips = check(loop, 0, SEEDS);
+        Assertions.assertTrue(skips > SEEDS, "only " + skips + " steps were skipped");
+    }
+
+    /**
+     * @return how many steps were skipped
+     */
+    static int check(Loop loop, int from, int to)
+    {
+        List<String> failures = new ArrayList<>();
+        int skips = 0;
+        for (int seed = from; seed < to; seed++)
+        {
+            var graph = new Graph(new Random(seed));
+            try {
+                RandomTimedFlowsTest.run(Compiler.compile(graph.ends), loop, seed);
+                for (Told step : graph.told)
+                {
+                    var expected = step.all();
+                    skips += (int) expected.stream().filter("skipped"::equals).count();
+                    Assertions.assertEquals(expected.stream().filter(value -> !value.equals("skipped")).sorted().toList(), graph.got(step), step.name);
+                }
+                Assertions.assertEquals(List.of(), graph.problems);
+            }
+            catch (Exception | AssertionError e) {
+                failures.add("seed " + seed + ": " + e + "\n  " + String.join("\n  ", graph.text));
+            }
+        }
+        Assertions.assertTrue(failures.isEmpty(), () -> failures.size() + " flows fail. The smallest, " + Collections.min(failures, Comparator.comparing(String::length)));
+        return skips;
+    }
+
+    /**
+     * @param streams the streams it runs in, the outermost first
+     * @param after the streams that have to be over before it runs
+     * @param value what it gives for an item, known by its index in each of these streams, if it isn't skipped
+     */
+    private record Told(String name, FlowOut<Integer> node, List<Stream> streams, Set<Stream> after, Function<List<Integer>, Optional<Integer>> value)
+    {
+        Optional<Integer> of(List<Integer> item)
+        {
+            return this.value.apply(item.subList(0, this.streams.size()));
+        }
+
+        boolean isWithin(Told other)
+        {
+            return this.streams.size() >= other.streams.size() && this.streams.subList(0, other.streams.size()).equals(other.streams);
+        }
+
+        List<String> all()
+        {
+            List<List<Integer>> items = List.of(List.of());
+            for (Stream stream : this.streams)
+                items = items.stream().flatMap(item -> IntStream.range(0, stream.size(item)).mapToObj(i -> append(item, i))).toList();
+            return items.stream().map(this::of).map(value -> value.map(String::valueOf).orElse("skipped")).toList();
+        }
+    }
+
+    /**
+     * @param origin the step whose value tells how many items it has: none if that was skipped
+     */
+    private record Stream(String name, Told origin)
+    {
+        int size(List<Integer> item)
+        {
+            return this.origin.of(item).map(value -> Math.floorMod(value, 4)).orElse(0);
+        }
+    }
+
+    private static List<Integer> append(List<Integer> item, int index)
+    {
+        var appended = new ArrayList<>(item);
+        appended.add(index);
+        return appended;
+    }
+
+    private static final class Graph
+    {
+        private final Random random;
+        private final List<Told> told = new ArrayList<>();
+        private final List<Node> ends = new ArrayList<>();
+        private final List<String> text = new ArrayList<>();
+        private final List<String> log = Collections.synchronizedList(new ArrayList<>());
+        private final List<String> problems = Collections.synchronizedList(new ArrayList<>());
+
+        Graph(Random random)
+        {
+            this.random = random;
+            for (int i = 0; i < 2; i++)
+            {
+                int value = random.nextInt(10);
+                this.tell("s" + i, Flow.from(() -> value), List.of(), Set.of(), _ -> Optional.of(value), "" + value);
+            }
+            int steps = 3 + random.nextInt(12);
+            for (int i = 0; i < steps; i++)
+                this.addStep("n" + i);
+            for (Told step : this.told)
+                this.ends.add(step.node.sink(value -> this.log.add(step.name + ": " + value)));
+        }
+
+        List<String> got(Told step)
+        {
+            String prefix = step.name + ": ";
+            return List.copyOf(this.log).stream().filter(line -> line.startsWith(prefix)).map(line -> line.substring(prefix.length())).sorted().toList();
+        }
+
+        private Told any(List<Told> among)
+        {
+            return among.get(this.random.nextInt(among.size()));
+        }
+
+        private void addStep(String name)
+        {
+            var step = this.any(this.told);
+            /* Of two steps, one runs within the streams of the other */
+            var other = this.any(this.told.stream().filter(one -> step.isWithin(one) || one.isWithin(step)).toList());
+            var inner = step.isWithin(other) ? step : other;
+            /* An item can't use what its whole stream gives */
+            if (List.of(step, other).stream().anyMatch(one -> inner.streams.stream().anyMatch(one.after::contains)))
+                return;
+            var both = new HashSet<>(step.after);
+            both.addAll(other.after);
+            int rest = this.random.nextInt(3);
+
+            switch (this.random.nextInt(10)) {
+                case 0, 1 -> this.tell(name, step.node.interruptIf(i -> Math.floorMod(i, 3) == rest), step.streams, step.after, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest), step.name + " unless it's " + rest + " modulo 3");
+                case 2 -> {
+                    var node = step.node.pipe(Flow.nonFatal((Integer i) -> {
+                        if (Math.floorMod(i, 3) == rest)
+                            throw new IOException("unreachable");
+                        return i + 1;
+                    }));
+                    this.tell(name, node, step.streams, step.after, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest).map(i -> i + 1), step.name + " + 1, which fails if it's " + rest + " modulo 3");
+                }
+                case 3 -> this.tell(name, step.node.join(other.node, Integer::sum), inner.streams, both, item -> step.of(item).flatMap(left -> other.of(item).map(right -> left + right)), step.name + " + " + other.name);
+                case 4, 5 -> this.tell(name, step.node.or(other.node), inner.streams, both, item -> step.of(item).or(() -> other.of(item)), step.name + " or " + other.name);
+                case 6 -> {
+                    int value = this.random.nextInt(10);
+                    boolean isSkipped = value == 0;
+                    var node = step.node.orElse(() -> {
+                        if (isSkipped)
+                            throw interrupt();
+                        return value;
+                    });
+                    this.tell(name, node, step.streams, step.after, item -> step.of(item).or(() -> Optional.of(value).filter(_ -> !isSkipped)), step.name + " or else " + (isSkipped ? "nothing" : value));
+                }
+                case 7 -> {
+                    if (!step.isWithin(other))
+                        return;
+                    this.tell(name, step.node.waitFor(other.node), step.streams, both, item -> step.of(item).filter(_ -> other.of(item).isPresent()), step.name + " waitFor " + other.name);
+                }
+                case 8 -> {
+                    if (step.streams.size() == 3)
+                        return;
+                    int parallelism = 1 + this.random.nextInt(3);
+                    var stream = new Stream(name, step);
+                    var node = step.node.stream(origin -> {
+                        int[] next = { 0 };
+                        return () -> next[0] < Math.floorMod(origin, 4) ? Next.item(origin + next[0]++) : Next.end();
+                    }).setMaxParallelism(parallelism);
+                    var streams = new ArrayList<>(step.streams);
+                    streams.add(stream);
+                    this.tell(name, node, streams, step.after, item -> step.of(item).map(origin -> origin + item.getLast()), "stream of " + step.name + ", " + parallelism + " at once");
+                }
+                default -> {
+                    if (step.streams.isEmpty())
+                        return;
+                    var node = step.node.accumulate(values -> values.stream().mapToInt(Integer::intValue).sum());
+                    var after = new HashSet<>(step.after);
+                    after.add(step.streams.getLast());
+                    this.tell(name, node, step.streams.subList(0, step.streams.size() - 1), after, item -> Optional.of(IntStream.range(0, step.streams.getLast().size(item)).mapToObj(i -> step.of(append(item, i))).mapToInt(value -> value.orElse(0)).sum()), "sum of " + step.name);
+                }
+            }
+        }
+
+        private void tell(String name, FlowOut<Integer> node, List<Stream> streams, Set<Stream> after, Function<List<Integer>, Optional<Integer>> value, String text)
+        {
+            this.told.add(new Told(name, node, streams, after, value));
+            this.text.add(name + " = " + text);
+        }
+    }
+}

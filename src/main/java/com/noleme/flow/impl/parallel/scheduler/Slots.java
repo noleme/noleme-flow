@@ -14,7 +14,8 @@ import java.util.SequencedSet;
 
 /**
  * What each slot of a run waits for, and how it ended. A slot is released once each of its requirements ended, and lost if
- * one of them ended without completing: the loss spreads to the slots that wait for it.
+ * one of them ended without completing: the loss spreads to the slots that wait for it. Only an abandoned one loses those that
+ * go on after skips.
  */
 final class Slots
 {
@@ -120,7 +121,7 @@ final class Slots
         return switch (this.states.get(required)) {
             case State.Ended(var ending) -> switch (ending) {
                 case COMPLETED -> Wait.MET;
-                case INTERRUPTED, BLOCKED -> Wait.BLOCKS;
+                case INTERRUPTED, BLOCKED -> this.topology.goesOnAfterSkips(slot) ? Wait.MET : Wait.BLOCKS;
                 case ABANDONED -> Wait.ABANDONS;
             };
             case null, default -> {
@@ -171,7 +172,7 @@ final class Slots
 
         for (Slot waiter : Optional.ofNullable(this.waiters.remove(slot)).orElse(List.of()))
         {
-            if (ending == Ending.COMPLETED)
+            if (ending == Ending.COMPLETED || ending != Ending.ABANDONED && this.topology.goesOnAfterSkips(waiter))
                 this.meet(waiter);
             else if (this.states.get(waiter) instanceof State.Waiting)
                 lost.add(waiter);

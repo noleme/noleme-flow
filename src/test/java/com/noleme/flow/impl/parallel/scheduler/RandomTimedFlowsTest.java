@@ -271,7 +271,7 @@ class RandomTimedFlowsTest
         }
     }
 
-    private static void run(CompiledFlow flow, Loop loop, int seed) throws Exception
+    static void run(CompiledFlow flow, Loop loop, int seed) throws Exception
     {
         var random = new Random(seed * 31L + 7);
         var maxConcurrency = random.nextBoolean() ? OptionalInt.empty() : OptionalInt.of(1 + random.nextInt(3));
@@ -419,7 +419,7 @@ class RandomTimedFlowsTest
             var window = new Window.OfValues<>(seconds(before), seconds(after), other.node);
             String described = "(" + before + " s before to " + after + " s after, " + other.name + ")";
 
-            switch (this.random.nextInt(11)) {
+            switch (this.random.nextInt(13)) {
                 case 0, 1 -> {
                     /* Each match can match in turn */
                     if (step.items.size() * other.items.size() > 1_500)
@@ -503,6 +503,23 @@ class RandomTimedFlowsTest
                     ;
                     this.originsOf(step.stream).forEach(origin -> this.follow(other.stream, origin));
                     this.tell(name, node, step.items, step, step.name + " join all" + described);
+                }
+                case 10 -> {
+                    /* Those left out go on with what another step of the stream has for them, if it does */
+                    var same = this.told.stream().filter(one -> one.stream == step.stream).toList();
+                    var second = same.get(this.random.nextInt(same.size()));
+                    Predicate<Item> isLeftOut = item -> Math.floorMod(item.id.hashCode(), 3) == 0;
+                    var node = step.node.interruptIf(isLeftOut::test).or(second.node);
+                    var items = same.getFirst().items.stream().filter(item -> step.items.contains(item) && !isLeftOut.test(item) || second.items.contains(item)).toList();
+                    this.told.add(new Told(name, node, items, step.stream, step.isAggregate || second.isAggregate));
+                    this.text.add(name + " = " + step.name + " but a third, or " + second.name);
+                }
+                case 11 -> {
+                    /* It has no time if it was left out before: what follows skips it */
+                    var fallback = new Item("fallback of " + name, 0, 0);
+                    Predicate<Item> isLeftOut = item -> Math.floorMod(item.id.hashCode(), 5) == 0;
+                    var node = step.node.interruptIf(isLeftOut::test).orElse(() -> fallback).interruptIf(item -> item == fallback);
+                    this.tell(name, node, step.items.stream().filter(isLeftOut.negate()).toList(), step, step.name + " but a fifth, or a fallback, left out next");
                 }
                 default -> {
                     var node = step.node

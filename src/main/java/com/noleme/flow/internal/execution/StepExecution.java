@@ -28,7 +28,7 @@ public final class StepExecution
      * @param inputs the values of the step's inputs, in the order of {@link Step#inputs()}; for an accumulator, the
      *               collection of its stream's items, after the window's start for a {@link Step.AccumulateWindow}; for a
      *               {@link Step.CombineSoFar} or a {@link Step.CombineWithin}, its input's value, then what it reads
-     *               of the other stream
+     *               of the other stream; for a {@link Step.FirstOf}, only those that there are
      * @param input the run's input, read by {@link Step.ReadInput}
      * @param generator for a {@link Step.Generate}, the generator a previous activation created, if any
      */
@@ -43,6 +43,11 @@ public final class StepExecution
                 case Step.Extract(_, var actor) -> new Outcome.Completed(slot, actor.extract());
                 case Step.Transform(_, var actor, _) -> new Outcome.Completed(slot, actor.transform(inputs.getFirst()));
                 case Step.Combine(_, var actor, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
+                case Step.FirstOf(_, _, var fallback) -> {
+                    if (inputs.isEmpty() && fallback.isEmpty())
+                        yield new Outcome.Interrupted(slot);
+                    yield new Outcome.Completed(slot, inputs.isEmpty() ? fallback.get().extract() : inputs.getFirst());
+                }
                 case Step.CombineSoFar(_, var actor, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
                 case Step.CombineWithin(_, var actor, _, _, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));
                 case Step.Match(_, var actor, _, _, _, _) -> new Outcome.Completed(slot, actor.transform(inputs.get(0), inputs.get(1)));

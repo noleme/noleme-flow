@@ -29,6 +29,7 @@ public sealed interface Step
             case ReadInput _, Extract _ -> List.of();
             case Transform(_, _, var input) -> List.of(input);
             case Combine(_, _, var left, var right) -> List.of(left, right);
+            case FirstOf(_, var candidates, _) -> candidates;
             case CombineSoFar(_, _, var input, _) -> List.of(input);
             case CombineWithin(_, _, var input, _, _, _) -> List.of(input.value());
             case Match(_, _, var left, var right, _, _) -> List.of(left.value(), right.value());
@@ -49,7 +50,7 @@ public sealed interface Step
     {
         return switch (this) {
             case Generate _, Match _, AccumulateWindow _ -> true;
-            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, CombineSoFar _, CombineWithin _, Load _, Collect _, Accumulate _ -> false;
+            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, FirstOf _, CombineSoFar _, CombineWithin _, Load _, Collect _, Accumulate _ -> false;
         };
     }
 
@@ -107,6 +108,22 @@ public sealed interface Step
     }
 
     record Combine(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId left, NodeId right) implements Step {}
+
+    /**
+     * Takes the value of the first of some steps that has one. It runs once each of them has ended, and being skipped is a way to
+     * end: contrary to any other step, it isn't blocked by an input that was interrupted or blocked.
+     *
+     * @param id the step's id
+     * @param candidates the steps whose values it takes, the preferred one first
+     * @param fallback gives a value if none of them has one. Without it, the step interrupts
+     */
+    record FirstOf(NodeId id, List<NodeId> candidates, Optional<Extractor<?>> fallback) implements Step
+    {
+        public FirstOf
+        {
+            candidates = List.copyOf(candidates);
+        }
+    }
 
     /**
      * Combines its input with the last value generated so far by a step of another stream, if there is one. It doesn't wait

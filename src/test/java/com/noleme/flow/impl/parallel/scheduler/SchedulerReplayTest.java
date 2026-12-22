@@ -101,6 +101,32 @@ class SchedulerReplayTest
         Assertions.assertTrue(runs > 100_000, "only " + runs + " orders were run");
     }
 
+    /* What goes on after a skipped step runs once, whichever of the steps it depends on ends last */
+    @Test
+    void testGoingOnInEveryOrder() throws Exception
+    {
+        long runs = 0;
+        for (Case flow : List.of(
+            Case.of("fallbacks", OptionalInt.empty(), fallbacks(2, 2)),
+            Case.of("fallbacks", OptionalInt.of(2), fallbacks(3, 2)),
+            Case.of("branches", OptionalInt.empty(), branches(2, 2)),
+            Case.of("branches", OptionalInt.of(2), branches(3, 2)),
+            Case.of("nested-fallbacks", OptionalInt.of(2), nestedFallbacks(2, 2)),
+            Case.modelled("abandoned", OptionalInt.of(2), abandonedFallbacks(2))
+        ))
+        {
+            var orders = new Exhaustive();
+            long before = runs;
+            do {
+                new Replay(flow, orders, () -> Integer.MAX_VALUE, "order " + orders.choices).run();
+                runs++;
+            }
+            while (orders.next() && runs - before < 5_000);
+            Assertions.assertTrue(runs - before > 1, flow.name() + " has a single order");
+        }
+        Assertions.assertTrue(runs > 10_000, "only " + runs + " orders were run");
+    }
+
     /* Every item and every stream holds something to close: what waits for them waits for that too. About 105,000 orders */
     @Test
     void testClosingsInEveryOrder() throws Exception
@@ -137,7 +163,8 @@ class SchedulerReplayTest
                 Case all = Case.of(
                     "all", maxConcurrency,
                     orders(8, parallelism), blocked(6), diamond(), emptyJoin(parallelism), direct(6, parallelism), waitingStream(6, parallelism), lostJoin(6, parallelism),
-                    twoAccumulators(6, parallelism), nested(4, 5, parallelism), threeLevels(List.of(List.of(List.of(1, 2), List.of()), List.of(List.of(3))), parallelism)
+                    twoAccumulators(6, parallelism), nested(4, 5, parallelism), threeLevels(List.of(List.of(List.of(1, 2), List.of()), List.of(List.of(3))), parallelism),
+                    fallbacks(6, parallelism), branches(6, parallelism), nestedFallbacks(4, parallelism)
                 );
                 Case failing = Case.of("failures", maxConcurrency, orders(6, parallelism), failures(6, parallelism), nestedFailures(4, parallelism));
                 for (Case flow : List.of(all, failing))
@@ -712,6 +739,85 @@ class SchedulerReplayTest
         var waitsForBlocked = Flow.from(() -> "ran").name("waits-for-blocked-source").waitFor(cut.pipe(List::size).name("cut-size")).name("waits-for-blocked");
 
         return new Part(List.of(count, waitsForBlocked.collect("waits-for-blocked")), List.of("blocked-count", "waits-for-blocked"));
+    }
+
+    /**
+     * A step skipped once for all, whose fallback every item reads, and items that are skipped one by one.
+     */
+    private static Part fallbacks(int items, int parallelism)
+    {
+        var once = Flow.from(() -> 1).name("optional").interruptIf(_ -> true).name("optional-cut").pipe(i -> i).name("optional-pipe");
+        var all = Flow.from(() -> range(items)).name("fallback-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("fallback-gen")
+            .interruptIf(i -> i == 1).name("fallback-cut")
+            .orElse(() -> 100).name("fallback")
+            .join(once.orElse(() -> 1_000).name("fallback-once"), Integer::sum).name("fallback-join")
+            .accumulate(List::copyOf).name("fallback-all")
+            .collect("fallback-all")
+        ;
+
+        return new Part(List.of(all), List.of("fallback-all"));
+    }
+
+    /**
+     * Two branches of each item, one of which is skipped, that come back together.
+     */
+    private static Part branches(int items, int parallelism)
+    {
+        var numbers = Flow.from(() -> range(items)).name("branches-source").stream(IterableGenerator::new).setMaxParallelism(parallelism).name("branches-gen");
+        var all = numbers.interruptIf(i -> i % 2 == 0).name("odd")
+            .or(numbers.interruptIf(i -> i % 2 != 0).name("even-cut").pipe(i -> i * 10).name("even")).name("either")
+            .accumulate(List::copyOf).name("branches-all")
+            .collect("branches-all")
+        ;
+        var neither = Flow.from(() -> 1).name("first").interruptIf(_ -> true).name("first-cut")
+            .or(Flow.from(() -> 2).name("second").interruptIf(_ -> true).name("second-cut")).name("neither")
+            .collect("neither")
+        ;
+
+        return new Part(List.of(all, neither), List.of("branches-all", "neither"));
+    }
+
+    /**
+     * Streams started by items that go on, whose own items go on with a value of theirs.
+     */
+    private static Part nestedFallbacks(int items, int parallelism)
+    {
+        var outer = Flow.from(() -> range(items)).name("outer-source")
+            .stream(IterableGenerator::new).setMaxParallelism(parallelism).name("outer-gen")
+            .interruptIf(i -> i == 0).name("outer-cut")
+        ;
+        var all = outer.orElse(() -> 2).name("outer-fallback")
+            .stream(i -> new IterableGenerator<>(range(i))).setMaxParallelism(parallelism).name("inner-gen")
+            .interruptIf(i -> i == 1).name("inner-cut")
+            .or(outer.pipe(i -> i + 10).name("outer-pipe")).name("inner-or")
+            .orElse(() -> 100).name("inner-fallback")
+            .accumulate(SchedulerReplayTest::sum).name("inner-sum")
+            .accumulate(List::copyOf).name("outer-all")
+            .collect("outer-all")
+        ;
+
+        return new Part(List.of(all), List.of("outer-all"));
+    }
+
+    /**
+     * Items that wait for a stream which stops before it gets to them: they are left to another run, not skipped.
+     */
+    private static Part abandonedFallbacks(int items)
+    {
+        int[] next = { 0 };
+        var other = Flow.<Integer>stream(() -> {
+            next[0] = 0;
+            return () -> next[0]++ == 0 ? Next.item(0) : Next.stop();
+        }).name("stopping-gen").timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name("stopping-time");
+        var waited = Flow.from(() -> range(items)).name("left-source")
+            .stream(IterableGenerator::new).name("left-gen")
+            .timed(i -> Instant.ofEpochSecond(1 + i), Watermarks.bounded(Duration.ZERO)).name("left-time")
+            .waitFor(Window.after(Duration.ofSeconds(1), other)).name("left-wait")
+        ;
+        var fallback = waited.orElse(() -> { throw new AssertionError("it isn't skipped"); }).name("left-fallback").sink(_ -> { throw new AssertionError("it isn't there"); }).name("left-sink");
+
+        return new Part(List.of(fallback), List.of());
     }
 
     /**
@@ -1348,8 +1454,8 @@ class SchedulerReplayTest
             for (Requirement requirement : this.requirements(slot))
             {
                 switch (requirement) {
-                    case Requirement.SameScope(var step) -> this.assertMet(new Slot(step, waitsIn));
-                    case Requirement.Enclosing(var step, var level) -> this.assertMet(new Slot(step, waitsIn.ancestor(level)));
+                    case Requirement.SameScope(var step) -> this.assertMet(slot, new Slot(step, waitsIn));
+                    case Requirement.Enclosing(var step, var level) -> this.assertMet(slot, new Slot(step, waitsIn.ancestor(level)));
                     case Requirement.StreamClosed(_, var generator) -> Assertions.assertTrue(this.closedStreams.contains(this.instance(generator, waitsIn)), "dispatched before " + generator + " closed");
                     /* Once the other stream is idle, a wait is over, whatever comes before the step runs */
                     case Requirement.Passed passed when !this.mayBeIdle() -> this.assertPassed(slot, passed);
@@ -1381,11 +1487,14 @@ class SchedulerReplayTest
             return new Instance(generator, scope.ancestor(this.flow.flow().enclosingOf(generator)));
         }
 
-        private void assertMet(Slot required)
+        private void assertMet(Slot slot, Slot required)
         {
             var ending = Optional.ofNullable(this.applied.get(required)).or(() -> this.scheduler.ending(required));
             Assertions.assertTrue(ending.isPresent(), "dispatched before " + required + " ended");
-            Assertions.assertEquals(Ending.COMPLETED, ending.get(), "dispatched before " + required + " completed");
+            if (this.flow.flow().steps().get(slot.step()) instanceof Step.FirstOf)
+                Assertions.assertNotEquals(Ending.ABANDONED, ending.get(), "dispatched although " + required + " is left to another run");
+            else
+                Assertions.assertEquals(Ending.COMPLETED, ending.get(), "dispatched before " + required + " completed");
         }
 
         /**
@@ -1593,7 +1702,10 @@ class SchedulerReplayTest
         {
             List<Object> inputs = new ArrayList<>();
             for (NodeId input : step.inputs())
-                inputs.add(this.heap.consume(input, scope));
+            {
+                if (!(step instanceof Step.FirstOf) || this.heap.has(input, scope))
+                    inputs.add(this.heap.consume(input, scope));
+            }
             return inputs;
         }
 

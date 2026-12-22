@@ -170,6 +170,19 @@ class SerialLoopTest
         Assertions.assertFalse(heap.holdsItemValues());
     }
 
+    /* If both nodes have a value, the one that isn't taken doesn't stay there until the run ends */
+    @Test
+    void testAValueThatIsntTakenIsLetGoOf() throws Exception
+    {
+        var heap = new Heap();
+        var held = new ArrayList<Integer>();
+        var sink = Flow.from(() -> 1).or(Flow.from(() -> 2)).sink(_ -> held.add(heap.size()));
+
+        new SerialLoop(Compiler.compile(List.of(sink)), () -> heap).run(Input.empty(), new OutputMap());
+
+        Assertions.assertEquals(List.of(0), held);
+    }
+
     /* Its generator waits each time, as for a queue that is empty: the others would wait with it at each of their items */
     @Test
     void testAQuietStreamDoesntSlowTheOthersDown() throws Exception

@@ -115,6 +115,11 @@ System.out.println(output.get(recipient)); // prints 30
 A stream can be joined with a standard flow, see [the relevant section](/doc/05-streams-parallelism.md#joining-with-a-standard-flow).
 The items of two different streams can't be joined that way, but an item can be joined with the [last value](/doc/05-streams-parallelism.md#sofar) of another stream, or with the items [around its own time](/doc/09-time-and-windows.md).
 
+### `or`
+
+`or` also merges two branches, for when only one of them has a value: `a.or(b)` takes that of `b` if `a` was [interrupted](/doc/03-control-flow-interruption.md#interruption).
+It is covered in the [control-flow section](/doc/03-control-flow-interruption.md#or), along with `orElse`.
+
 ### `waitFor`
 
 `waitFor` passes the value of a node through once other nodes are done, without using their output.

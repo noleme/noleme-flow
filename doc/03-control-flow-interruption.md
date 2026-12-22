@@ -48,6 +48,49 @@ If it throws, the run fails: a condition that can't tell isn't an interruption.
 
 If a `collect` ends up being blocked, the `Output` won't have any value for it: `has` returns `false`, and `get` returns `null`.
 
+### `orElse`
+
+An interruption doesn't have to take everything that follows with it: `orElse` binds an `Extractor` that provides another value to go on with.
+
+```java
+var discounts = Flow
+    .from(() -> Path.of("discounts.csv"))
+    .interruptIf(Files::notExists)
+    .pipe(Files::readAllLines)
+    .orElse(List::of) // there may be no discounts today
+;
+
+var flow = orders
+    .join(discounts, Orders::withDiscounts)
+    .sink(new OrderLoader())
+;
+```
+
+There are a few things to keep in mind:
+* the interruption can be anywhere before the `orElse`, the nodes in between don't have to know about it
+* the `Extractor` only runs if it's needed, and like any actor it can fail, or interrupt in turn
+* a node that returned `null` wasn't interrupted, so its value is used
+* if the origin of a stream is interrupted there are no items to replace, `orElse` has to come before `stream`
+
+### `or`
+
+`or` does the same with the value of another node:
+
+```java
+var current = lines.interruptIf(Line::isLegacy).pipe(Line::parse);
+var legacy = lines.interruptIf(line -> !line.isLegacy()).pipe(LegacyParser::parse);
+
+var flow = current
+    .or(legacy)
+    .sink(new RecordLoader())
+;
+```
+
+This is typically how you would write an "if / else": each branch interrupts what the other one takes care of, and `or` brings them back together.
+
+Both branches run, and `or` waits for both of them: if they both have a value it takes that of the current node (`a` in `a.or(b)`), and if neither does it is interrupted as well.
+Like for a [`join`](/doc/02-dag-building.md#join), the two nodes have to be part of the same item, or one of them has to run outside of the stream.
+
 ### In a Stream
 
 In a stream, an interruption only applies to the current item, which makes `interruptIf` the idiomatic way of filtering a stream:
@@ -137,6 +180,15 @@ var flow = Flow
         e -> logger.warn("Skipping item: {}", e.getMessage())
     ))
     .sink(System.out::println)
+;
+```
+
+Along with [`orElse`](#orelse), this is how you would read from a backup when the main source is unavailable:
+
+```java
+var prices = Flow
+    .from(Flow.nonFatal(() -> client.fetchPrices()))
+    .orElse(() -> Prices.read(Path.of("prices.json")))
 ;
 ```
 

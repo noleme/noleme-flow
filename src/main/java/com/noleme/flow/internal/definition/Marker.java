@@ -1,6 +1,7 @@
 package com.noleme.flow.internal.definition;
 
 import com.noleme.flow.Watermarks;
+import com.noleme.flow.actor.extractor.Extractor;
 import com.noleme.flow.actor.transformer.Transformer;
 
 import java.time.Duration;
@@ -34,6 +35,17 @@ public sealed interface Marker<O> extends Transformer<O, O>
      * Waits for other nodes, which its node requires.
      */
     record Waiting<O>() implements Marker<O> {}
+
+    /**
+     * Goes on with another value when its input was skipped.
+     */
+    record Otherwise<O>(Extractor<O> fallback) implements Marker<O>
+    {
+        public Otherwise
+        {
+            Objects.requireNonNull(fallback, "fallback cannot be null");
+        }
+    }
 
     /**
      * Waits for a node of another stream, up to its own item's time plus {@code distance}.
