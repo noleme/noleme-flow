@@ -203,6 +203,16 @@ public final class Heap implements AutoCloseable
     }
 
     /**
+     * @return whether {@link #consume} has a value to provide: a step that was skipped has none
+     */
+    public boolean has(NodeId step, Scope scope)
+    {
+        if (this.values.containsKey(new Slot(step, scope)))
+            return true;
+        return scope instanceof Scope.Item(var parent, _, _) && this.has(step, parent);
+    }
+
+    /**
      * Provides, to one consumer such as an accumulator, every value a step produced across the first {@code items} items
      * of a stream, in generation order. Each value counts that consumption, and goes away after its last consumer. Items
      * whose branch was interrupted have no value, and are left out.

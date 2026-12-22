@@ -147,6 +147,14 @@ final class Topology
     }
 
     /**
+     * @return whether the slot runs once what it requires has ended, even if that was skipped
+     */
+    boolean goesOnAfterSkips(Slot slot)
+    {
+        return this.stepOf(slot) instanceof Step.FirstOf;
+    }
+
+    /**
      * @return whether an item may be open and not run: it waits for another stream, or for its turn
      */
     boolean mayHoldItems()

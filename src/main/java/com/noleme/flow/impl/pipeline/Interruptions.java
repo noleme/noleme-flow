@@ -22,8 +22,8 @@ final class Interruptions
     }
 
     /**
-     * Blocks the steps that wait for one that interrupted, directly or not, apart from accumulators: those receive whatever
-     * completed.
+     * Blocks the steps that wait for one that interrupted, directly or not, apart from those that go on with what there is:
+     * accumulators, and steps that take the first value of several.
      *
      * @param from the first index it may block, the rest of the run being out of its scope
      * @param to the index after the last one it may block
@@ -37,7 +37,7 @@ final class Interruptions
         while (!queue.isEmpty())
         {
             int index = queue.poll();
-            if (this.layout.steps[index] instanceof Step.Accumulate || index < from || index >= to || blocked[index])
+            if (this.layout.steps[index] instanceof Step.Accumulate || this.layout.steps[index] instanceof Step.FirstOf || index < from || index >= to || blocked[index])
                 continue;
             blocked[index] = true;
             for (int waiting : this.layout.waiters[index])

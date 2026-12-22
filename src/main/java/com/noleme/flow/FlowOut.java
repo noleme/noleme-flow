@@ -1,12 +1,14 @@
 package com.noleme.flow;
 
 import com.noleme.flow.actor.accumulator.Accumulator;
+import com.noleme.flow.actor.extractor.Extractor;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
 import com.noleme.flow.compiler.CompilationException;
+import com.noleme.flow.internal.definition.Either;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.internal.definition.Opening;
 import com.noleme.flow.interruption.Interruption;
@@ -352,6 +354,38 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     default Pipe<O, O> interruptIf(Transformer<O, Boolean> condition)
     {
         return this.pipe(new Interruption<>(condition));
+    }
+
+    /**
+     * Goes on with another value if this node was skipped: interrupted, or blocked by an interruption anywhere before it. In a
+     * stream, that is told for each item.
+     * <p>
+     * The fallback only runs if it's needed. As any actor, it may fail, which fails the run, or interrupt, which skips what
+     * follows. A node that returned null wasn't skipped.
+     * <p>
+     * This isn't about failures, unless {@link Flow#nonFatal} turns them into interruptions.
+     *
+     * @param fallback gives the value to go on with
+     * @return the resulting node, whose value is this node's, or the fallback's
+     */
+    default Pipe<O, O> orElse(Extractor<O> fallback)
+    {
+        return this.pipe(new Marker.Otherwise<>(fallback));
+    }
+
+    /**
+     * Goes on with the value of this node, or with that of another one if this node was skipped (see {@link #orElse}): this is
+     * how branches that don't all run come back together. If both were, so is what follows.
+     * <p>
+     * Both run, whatever becomes of the other, and are waited for: if both have a value, this node's is taken. As for a join,
+     * the other node runs in the same item, in an item that contains it, or once per run, or the other way around.
+     *
+     * @param other the node to go on with if this one was skipped
+     * @return the resulting node, whose value is that of one of both
+     */
+    default Join<O, O, O> or(FlowOut<O> other)
+    {
+        return this.join(other, new Either<>());
     }
 
     /**

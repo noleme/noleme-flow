@@ -325,6 +325,18 @@ class ParallelLoopTest
         Assertions.assertEquals(0, heap.size());
     }
 
+    /* If both nodes have a value, the one that isn't taken doesn't stay there */
+    @Test
+    void testAValueThatIsntTakenIsLetGoOf() throws Exception
+    {
+        var heap = new Heap();
+        var either = Flow.from(() -> 1).or(Flow.from(() -> 2)).sink(_ -> {});
+
+        new ParallelLoop(Compiler.compile(List.of(either)), () -> heap).run(Input.empty(), new OutputMap(), Runnable::run, OptionalInt.empty());
+
+        Assertions.assertEquals(0, heap.size());
+    }
+
     private static <T> Generator<T> closeable(Generator<T> generator, Closing closing)
     {
         return new Closeable<>(generator, closing);
