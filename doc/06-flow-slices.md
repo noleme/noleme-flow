@@ -1,49 +1,137 @@
 # Flow Slices
 
-One of the key features of `noleme-flow`'s composition model is the ability to bundle parts of a DAG into reusable fragments called "Slices". This allows for modularity and high levels of code reuse.
+A slice is a portion of graph that can be reused across flows.
 
-## What is a Slice?
+It works like a function: it takes a node as input, adds its own nodes after it, and returns the last one.
+Once applied, a slice leaves no trace in the graph, everything happens as if you had written its content directly in the flow.
 
-A Slice is essentially a factory for a sub-DAG. It encapsulates a sequence of nodes and their configuration, exposing only the entry and exit points.
+> 💡 Slices are flagged as `@Experimental`, their API may change in a future version.
 
-There are three main types of slices:
+## Types of Slices
 
-* **`SourceSlice<O>`**: Represents a fragment that starts a flow branch.
-* **`PipeSlice<I, O>`**: Represents a fragment that transforms data (has an input and an output).
-* **`SinkSlice<I>`**: Represents a fragment that ends a flow branch.
+There are three types of slices, one for each position in a flow:
+* `SourceSlice<O>` starts a flow, it can be used with `Flow.from`
+* `PipeSlice<I, O>` sits in the middle of a flow, it can be used with `pipe`
+* `SinkSlice<I>` ends a flow, it can be used with `sink`
+
+All of them are abstract classes with a single `out` method to implement.
 
 ## Creating a Slice
 
-To create a slice, you extend one of the abstract slice classes and implement its `out()` method.
+A `PipeSlice` receives the upstream node, and returns its last node:
 
 ```java
-public class MyTransformationSlice extends PipeSlice<String, Integer> {
+public class Normalize extends PipeSlice<String, String>
+{
     @Override
-    public CurrentOut<Integer> out(CurrentOut<String> upstream) {
+    public CurrentOut<String> out(CurrentOut<String> upstream)
+    {
         return upstream
             .pipe(String::trim)
-            .pipe(String::length);
+            .interruptIf(String::isEmpty)
+            .pipe(String::toLowerCase)
+        ;
     }
 }
 ```
 
-## Using Slices
-
-Slices are integrated into a flow using the `from()`, `pipe()`, or `sink()` methods.
+A `SourceSlice` doesn't have an upstream, so it is responsible for creating its own source:
 
 ```java
-var mySlice = new MyTransformationSlice();
+public class ReadLines extends SourceSlice<List<String>>
+{
+    private final String path;
 
-var flow = Flow.from(() -> "  hello  ")
-    .pipe(mySlice) // The logic inside MyTransformationSlice is injected here
-    .sink(System.out::println);
+    public ReadLines(String path)
+    {
+        this.path = path;
+    }
+
+    @Override
+    public CurrentOut<List<String>> out()
+    {
+        return Flow.from(() -> Files.readAllLines(Path.of(this.path)));
+    }
+}
 ```
 
-### Why use Slices?
+...and a `SinkSlice` returns a node that has an input:
 
-* **Modularity**: Encapsulate complex logic into a single, manageable component.
-* **Reusability**: Use the same transformation or source across different DAGs.
-* **Testing**: Test your slices in isolation before integrating them into a larger flow.
-* **Readability**: Keep your main flow definition clean and high-level by offloading details to slices.
+```java
+public class PrintAll extends SinkSlice<String>
+{
+    @Override
+    public CurrentIn<?> out(CurrentOut<String> upstream)
+    {
+        return upstream
+            .pipe(s -> "> " + s)
+            .sink(System.out::println)
+        ;
+    }
+}
+```
 
-Slices are a powerful tool for building complex, maintainable data pipelines by composing smaller, well-defined building blocks.
+## Using a Slice
+
+Slices are used just like actors:
+
+```java
+var flow = Flow
+    .from(() -> "  Some Value  ")
+    .pipe(new Normalize())
+    .sink(new PrintAll())
+;
+```
+
+The same slice instance can be applied several times, it will create new nodes each time.
+
+### Getting Back to a Specific Flow
+
+A slice manipulates `CurrentOut` nodes, meaning it doesn't know whether it's being used in a standard flow or in a stream.
+The upside is that the `Normalize` slice above works with both of them.
+The downside is that the resulting node only has the methods that are common to both, so `collect`, `stream` or `accumulate` aren't available right after it.
+
+You can get them back by using `asFlow` or `asStream`, depending on which type of flow you started from:
+
+```java
+/* With a standard flow */
+var single = Flow
+    .from(() -> "  Some Value  ")
+    .pipe(new Normalize()).asFlow()
+    .collect()
+;
+
+/* With a stream */
+var multiple = Flow
+    .stream(() -> new IterableGenerator<>(List.of(" A ", " B ", "   ")))
+    .pipe(new Normalize()).asStream()
+    .accumulate()
+    .collect()
+;
+```
+
+These are type assertions: using the wrong one throws a `RuntimeException` when building the flow.
+
+### Slices With Several Inputs
+
+A slice only has one upstream, if it needs other nodes you can provide them via its constructor:
+
+```java
+public class Convert extends PipeSlice<Double, Double>
+{
+    private final FlowOut<Double> rate;
+
+    public Convert(FlowOut<Double> rate)
+    {
+        this.rate = rate;
+    }
+
+    @Override
+    public CurrentOut<Double> out(CurrentOut<Double> upstream)
+    {
+        return upstream.join(this.rate, (price, r) -> price * r);
+    }
+}
+```
+
+There is no equivalent for returning several nodes, in that case a regular method returning a structure of your own is the way to go.

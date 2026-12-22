@@ -1,46 +1,134 @@
 # Control-flow & Interruption
 
-`noleme-flow` provides mechanisms to manage the execution flow of your DAG, including partial interruption and error handling.
+There are two ways a node can end without producing an output:
+* it is interrupted: nodes that depend on it are skipped, the rest of the flow continues
+* it fails: the whole run stops with an exception
 
 ## Interruption
 
-You can interrupt the execution of a flow branch based on certain conditions without stopping the entire flow.
-
 ### `interrupt` and `interruptIf`
 
-These methods allow you to stop the processing of subsequent nodes in the current branch.
-
-* `interrupt()`: Unconditionally interrupts the branch.
-* `interruptIf(Predicate<O> predicate)`: Interrupts the branch if the provided predicate evaluates to `true`.
+`interruptIf` interrupts the current branch if the value satisfies a predicate, `interrupt` does so unconditionally:
 
 ```java
-var flow = Flow.from(() -> 10)
+var source = Flow.from(() -> 10);
+
+source
     .interruptIf(i -> i > 5)
-    .pipe(i -> i * 2); // This will not run because i is 10
+    .sink(System.out::println) // this will not run
+;
+
+source
+    .pipe(i -> i * 2)
+    .sink(System.out::println) // this will run, and print 20
+;
 ```
 
-When an interruption occurs, any node that depends on the interrupted node will not be executed. However, other independent branches of the DAG will continue to run as normal.
+An interruption blocks every node downstream from it, including a `join` with another branch.
+Branches that don't depend on the interrupted node aren't affected:
+
+```mermaid
+flowchart LR
+
+SOURCE(source):::node
+INTERRUPT(interruptIf):::node
+SINK_A(sink):::disabled
+PIPE(pipe):::node
+SINK_B(sink):::node
+
+SOURCE --> INTERRUPT --x SINK_A
+SOURCE --> PIPE --> SINK_B
+
+classDef node stroke:#0f0;
+classDef disabled stroke-dasharray: 3 3;
+```
+
+If a `collect` ends up being blocked, the `Output` won't have any value for it: `has` returns `false`, and `get` returns `null`.
+
+### In a Stream
+
+In a stream, an interruption only applies to the current item, which makes `interruptIf` the idiomatic way of filtering a stream:
+
+```java
+var recipient = Flow
+    .stream(() -> new IterableGenerator<>(List.of(1, 2, 3, 4)))
+    .interruptIf(i -> i % 2 == 0)
+    .accumulate()
+    .collect()
+;
+
+Flow.runAsPipeline(recipient).get(recipient); // contains 1 and 3
+```
+
+An interruption within a stream never blocks an accumulator: it will gather the items that went through, or an empty collection if there are none.
+
+### From an Actor
+
+Under the hood, an interruption is a specific type of exception which any actor can throw:
+
+```java
+public class PositiveOnly implements Transformer<Integer, Integer>
+{
+    @Override
+    public Integer transform(Integer input)
+    {
+        if (input < 0)
+            throw InterruptionException.interrupt();
+        return input;
+    }
+}
+```
 
 ## Error Handling
 
-By default, an exception thrown during node execution will cause the flow to fail. `noleme-flow` provides helpers to manage exceptions more gracefully.
+If an actor throws any other exception, the run stops and `run` throws a `RunException`, which cause is the original exception:
+
+```java
+var flow = Flow.from(() -> Files.readString(Path.of("does/not/exist")));
+
+try {
+    Flow.runAsPipeline(flow);
+}
+catch (CompilationException e) {
+    /* The graph itself is invalid, e.g. it contains a cycle */
+}
+catch (RunException e) {
+    /* Here, e.getCause() is the NoSuchFileException thrown by the source */
+}
+```
+
+Both are checked exceptions, and nodes that already ran are not rolled back.
+With the `ParallelRuntime`, other actors may be running when the failure occurs: the runtime waits for them to finish before throwing, so nothing is still running in the background once you get the exception.
 
 ### `nonFatal`
 
-The `nonFatal` helper allows you to wrap an action so that any exceptions it throws are caught and transformed into an interruption. This ensures that a failure in one node doesn't necessarily halt the entire pipeline.
+`Flow.nonFatal` wraps an actor, and turns its exceptions into interruptions:
 
 ```java
-var flow = Flow.from(Flow.nonFatal(() -> {
-    throw new RuntimeException("Something went wrong");
-}))
-.pipe(i -> i + 1); // This will not run because of the interruption
+var flow = Flow
+    .from(() -> List.of("1", "two", "3"))
+    .stream(IterableGenerator::new)
+    .pipe(Flow.nonFatal((String s) -> Integer.parseInt(s))) // "two" is dropped, the others go through
+    .sink(System.out::println)
+;
 ```
 
-You can also provide a custom exception handler:
+By default the exception is only logged, at the `DEBUG` level, so it can easily go unnoticed.
+You can provide a handler for doing something about it:
 
 ```java
-var flow = Flow.from(Flow.nonFatal(
-    () -> { throw new RuntimeException("Error"); },
-    e -> System.err.println("Caught error: " + e.getMessage())
-));
+var flow = Flow
+    .from(() -> List.of("1", "two", "3"))
+    .stream(IterableGenerator::new)
+    .pipe(Flow.nonFatal(
+        (String s) -> Integer.parseInt(s),
+        e -> logger.warn("Skipping item: {}", e.getMessage())
+    ))
+    .sink(System.out::println)
+;
 ```
+
+`nonFatal` accepts `Extractor`, `Transformer`, `BiTransformer` and `Loader` actors.
+An exception thrown by a `Generator` or an `Accumulator` always stops the run.
+
+> 💡 `nonFatal` is overloaded for each type of actor, so the compiler may need some help with lambdas and method references: declaring the argument type (as done above) is usually enough.
