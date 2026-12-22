@@ -20,7 +20,7 @@ public final class LookupWindow implements Windowing
     /* Where the items that read are, and where those that are read are */
     private final Gate readers;
     private final Gate read;
-    private final KeptSide kept;
+    private final Kept kept;
     private final Step.Taken taken;
     private final Duration after;
 
@@ -29,7 +29,7 @@ public final class LookupWindow implements Windowing
         this.step = step.id();
         this.readers = readers;
         this.read = read;
-        this.kept = new KeptSide(step.read(), step.span().reversed(), changes);
+        this.kept = new Kept(step.read(), step.span().reversed(), changes);
         this.taken = step.taken();
         this.after = step.span().after();
     }

@@ -19,16 +19,17 @@ public sealed interface Event
 
     /**
      * @param step the slot's step
-     * @return what the scheduler learns from an outcome: how its slot ended, without its value, unless it tells a key
+     * @return what the scheduler learns from an outcome: how its slot ended, without its value, unless it tells a key. Nothing
+     *         if the step failed, which ends the run
      */
-    static Event of(Outcome outcome, Step step)
+    static Optional<Event> of(Outcome outcome, Step step)
     {
-        return switch (outcome) {
+        return Optional.ofNullable(switch (outcome) {
             case Outcome.Completed(var slot, var key) when step instanceof Step.ItemKey -> new Keyed(slot, key);
             case Outcome.Completed(var slot, _) -> new Ended(slot, Ending.COMPLETED);
             case Outcome.Timed(var slot, _, var time) -> new Timed(slot, time);
             case Outcome.Interrupted(var slot) -> new Ended(slot, Ending.INTERRUPTED);
-            case Outcome.Failed(var slot, var error) -> new Aborted(slot, error);
+            case Outcome.Failed _ -> null;
             case Outcome.Generated(var slot, _, var next, var lane) -> new Activated(slot, switch (next) {
                 case Next.Item<?> _ -> Yield.ITEM;
                 case Next.Skip<?> _ -> Yield.SKIP;
@@ -36,7 +37,7 @@ public sealed interface Event
                 case Next.Restart<?> _ -> Yield.RESTART;
                 case Next.End<?> _ -> Yield.END;
             }, lane);
-        };
+        });
     }
 
     /**
@@ -98,21 +99,6 @@ public sealed interface Event
         {
             Objects.requireNonNull(slot, "slot cannot be null");
             Objects.requireNonNull(next, "next cannot be null");
-        }
-    }
-
-    /**
-     * The slot's dispatch ended without an outcome: its actor failed or threw an {@link Error}, or the dispatch was
-     * rejected. It fails the run.
-     *
-     * @param cause what ended it, as is
-     */
-    record Aborted(Slot slot, Throwable cause) implements Event
-    {
-        public Aborted
-        {
-            Objects.requireNonNull(slot, "slot cannot be null");
-            Objects.requireNonNull(cause, "cause cannot be null");
         }
     }
 

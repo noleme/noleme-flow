@@ -68,8 +68,10 @@ final class Groups
         var restarted = new ArrayList<Command>();
         for (StreamGroup group : List.copyOf(this.open))
         {
+            if (!group.isRestarting())
+                continue;
             var streams = group.generators().stream().map(generator -> this.streams.get(StreamKey.ofRoot(generator))).filter(stream -> !stream.isOver()).toList();
-            if (!group.isRestarting() || !streams.stream().allMatch(OpenStream::isDone))
+            if (!streams.stream().allMatch(OpenStream::isDone))
                 continue;
 
             group.finish();

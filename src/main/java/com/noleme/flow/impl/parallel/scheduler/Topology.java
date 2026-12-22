@@ -147,9 +147,6 @@ final class Topology
     }
 
     /**
-     * @return whether some steps wait for other streams than their own
-     */
-    /**
      * @return whether an item may be open and not run: it waits for another stream, or for its turn
      */
     boolean mayHoldItems()
@@ -166,6 +163,9 @@ final class Topology
         return this.telling.contains(step);
     }
 
+    /**
+     * @return whether some steps wait for other streams than their own
+     */
     boolean hasWaits()
     {
         return !this.waits.isEmpty();

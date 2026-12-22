@@ -377,7 +377,7 @@ The `ParallelRuntime` runs any node that can satisfy its input at the same time 
 It isn't always the faster one, as each item has to go back and forth between threads:
 * start with the `PipelineRuntime`, which goes through hundreds of thousands of items per second, or millions if their steps are short
 * switch to the `ParallelRuntime` if the steps wait, e.g. for a database or an API, or if each item takes a few hundred microseconds of computing or more
-* it handles up to 60,000 to 100,000 items per second, whatever the parallelism: beyond that, an item should hold more work, e.g. a batch of lines instead of a single one
+* it handles up to 60,000 to 100,000 items per second, and less with a `maxParallelism` of 1, e.g. 35,000 if they go through 3 steps: beyond that, an item should hold more work, e.g. a batch of lines instead of a single one
 
 ```java
 /* These two sources don't depend on each other, so they will run at the same time */

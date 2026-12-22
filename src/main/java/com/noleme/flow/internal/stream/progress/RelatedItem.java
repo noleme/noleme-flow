@@ -131,6 +131,14 @@ public final class RelatedItem
     }
 
     /**
+     * @return whether one of its steps waits for another stream
+     */
+    public boolean isWaiting()
+    {
+        return this.waits > 0;
+    }
+
+    /**
      * @param step what will read the latest value of that key
      */
     public void setKey(NodeId step, Object key)

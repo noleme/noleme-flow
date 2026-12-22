@@ -19,8 +19,8 @@ public final class MatchWindows implements Windowing
     private final RelatedStream output;
     private final Gate leftGate;
     private final Gate rightGate;
-    private final KeptSide left;
-    private final KeptSide right;
+    private final Kept left;
+    private final Kept right;
     private final Changes changes;
     /* Items that join were dropped before all they could match had come */
     private boolean isCutShort;
@@ -31,8 +31,8 @@ public final class MatchWindows implements Windowing
         this.output = output;
         this.leftGate = leftGate;
         this.rightGate = rightGate;
-        this.left = new KeptSide(step.left(), step.span(), changes);
-        this.right = new KeptSide(step.right(), step.span().reversed(), changes);
+        this.left = new Kept(step.left(), step.span(), changes);
+        this.right = new Kept(step.right(), step.span().reversed(), changes);
         this.changes = changes;
     }
 
@@ -81,7 +81,7 @@ public final class MatchWindows implements Windowing
         {
             entry.matched = true;
             match.matched = true;
-            var made = this.output.openAt(EventTime.max(item.time(), match.time));
+            var made = this.output.openAt(EventTime.max(item.time(), match.item.time()));
             made.setLane((isLeft ? item : match.item).lane());
             this.changes.add(new Change.Matched(
                 made,

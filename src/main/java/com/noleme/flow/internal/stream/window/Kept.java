@@ -1,7 +1,9 @@
 package com.noleme.flow.internal.stream.window;
 
+import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.model.EventTime;
 import com.noleme.flow.internal.model.Step;
+import com.noleme.flow.internal.stream.progress.Changes;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
 
 import java.time.Duration;
@@ -18,34 +20,40 @@ import java.util.Queue;
 import java.util.TreeMap;
 
 /**
- * The items of one stream that a window keeps, by key, for as long as an item of the other stream may need them.
+ * What a window keeps of one of the streams it relates: its items by key, for as long as an item of the other stream may
+ * need them.
  */
 final class Kept
 {
+    private final Step.Side steps;
     /* Around the time of an item it keeps, where those of the other stream that may need it are */
     private final Step.Span span;
     /* By key, then by time */
     private final Map<Object, NavigableMap<Rank, Entry>> byKey = new HashMap<>();
     /* When each can go. One that was replaced comes twice, and the first counts */
     private final Queue<Expiry> expiries = new PriorityQueue<>(Comparator.comparing(Expiry::last));
+    private final Changes changes;
 
     /**
+     * @param steps those of the stream whose items it keeps
      * @param span where the items that may need one it keeps are, around that one's time
      */
-    Kept(Step.Span span)
+    Kept(Step.Side steps, Step.Span span, Changes changes)
     {
+        this.steps = steps;
         this.span = span;
+        this.changes = changes;
     }
 
     /**
      * @return what is kept of the item
      */
-    Entry add(RelatedItem item, Object key, Instant time)
+    Entry add(RelatedItem item, Object key)
     {
-        var entry = new Entry(item, key, time);
+        var entry = new Entry(item, key);
         this.byKey.computeIfAbsent(key, _ -> new TreeMap<>()).put(entry.rank(), entry);
         /* One that is needed for ever would leave its expiry behind once replaced */
-        var last = EventTime.plus(time, this.span.after());
+        var last = EventTime.plus(item.time(), this.span.after());
         if (last.isBefore(EventTime.COMPLETE))
             this.expiries.add(new Expiry(last, entry));
         return entry;
@@ -55,51 +63,84 @@ final class Kept
      * Keeps an item that is preferred to those before it, which are kept for as long as an item too early to need this one
      * may come.
      */
-    void addLatest(RelatedItem item, Object key, Instant time)
+    void addLatest(RelatedItem item, Object key)
     {
-        var entry = this.add(item, key, time);
+        var entry = this.add(item, key);
         var sameKey = this.byKey.get(key);
         Optional.ofNullable(sameKey.lowerEntry(entry.rank())).ifPresent(before -> this.replace(before.getValue(), entry));
         Optional.ofNullable(sameKey.higherEntry(entry.rank())).ifPresent(after -> this.replace(entry, after.getValue()));
     }
 
     /**
-     * @return the entries with that key that an item of the other stream at that time needs, in order of time, then in
-     *         generation order
+     * @param item one of the other stream
+     * @return the entries with that key that it needs, in order of time, then in generation order
      */
-    List<Entry> neededAt(Object key, Instant time)
+    List<Entry> neededBy(RelatedItem item, Object key)
     {
         var sameKey = this.byKey.get(key);
         if (sameKey == null)
             return List.of();
-        return List.copyOf(sameKey.subMap(new Rank(this.firstNeededAt(time), 0), true, Rank.lastAt(this.lastNeededAt(time)), true).values());
+        return List.copyOf(sameKey.subMap(new Rank(this.firstNeededAt(item.time()), 0), true, Rank.lastAt(this.lastNeededAt(item.time())), true).values());
     }
 
     /**
-     * @return the last entry with that key that an item of the other stream at that time needs, if there is one. Among those
-     *         of one time, the last is the one generated last
+     * @param item one of the other stream
+     * @return the last entry with that key that it needs, if there is one. Among those of one time, the last is the one
+     *         generated last
      */
-    Optional<Entry> latestNeededAt(Object key, Instant time)
+    Optional<Entry> latestNeededBy(RelatedItem item, Object key)
     {
         var sameKey = this.byKey.get(key);
         if (sameKey == null)
             return Optional.empty();
-        return Optional.ofNullable(sameKey.floorEntry(Rank.lastAt(this.lastNeededAt(time))))
+        return Optional.ofNullable(sameKey.floorEntry(Rank.lastAt(this.lastNeededAt(item.time()))))
             .map(Map.Entry::getValue)
-            .filter(entry -> !entry.time.isBefore(this.firstNeededAt(time)))
+            .filter(entry -> !entry.item.time().isBefore(this.firstNeededAt(item.time())))
         ;
     }
 
     /**
-     * Stops keeping what no item to come can need.
+     * Lets go of what no item to come can need.
      *
      * @param watermark how far the other stream is
+     * @param isMatched whether an item that goes without having matched is told
+     * @return whether there was anything
      */
-    List<Entry> expire(Instant watermark)
+    boolean expire(Instant watermark, boolean isMatched)
     {
-        if (watermark.equals(EventTime.COMPLETE))
-            return this.clear();
+        var expired = watermark.equals(EventTime.COMPLETE) ? this.clear() : this.expired(watermark);
+        for (var entry : expired)
+        {
+            if (isMatched && !entry.matched)
+                this.changes.unmatched(entry.item, this.steps.key());
+            this.changes.release(this.slot(entry.item), true);
+        }
+        return !expired.isEmpty();
+    }
 
+    /**
+     * Lets go of everything.
+     *
+     * @param isDone whether nothing more was to come of it, or it's cut short
+     * @return whether there was anything
+     */
+    boolean release(boolean isDone)
+    {
+        var entries = this.clear();
+        entries.forEach(entry -> this.changes.release(this.slot(entry.item), isDone));
+        return !entries.isEmpty();
+    }
+
+    /**
+     * @return the slot of the value it keeps of an item
+     */
+    Slot slot(RelatedItem item)
+    {
+        return new Slot(this.steps.value(), item.scope());
+    }
+
+    private List<Entry> expired(Instant watermark)
+    {
         List<Entry> expired = new ArrayList<>();
         while (!this.expiries.isEmpty() && EventTime.isPast(watermark, this.expiries.peek().last(), Duration.ZERO))
         {
@@ -110,10 +151,7 @@ final class Kept
         return expired;
     }
 
-    /**
-     * Stops keeping anything.
-     */
-    List<Entry> clear()
+    private List<Entry> clear()
     {
         var all = this.byKey.values().stream()
             .flatMap(sameKey -> sameKey.values().stream())
@@ -149,7 +187,7 @@ final class Kept
 
     private void replace(Entry older, Entry newer)
     {
-        this.expiries.add(new Expiry(EventTime.minus(EventTime.minus(newer.time, this.span.before()), Duration.ofNanos(1)), older));
+        this.expiries.add(new Expiry(EventTime.minus(EventTime.minus(newer.item.time(), this.span.before()), Duration.ofNanos(1)), older));
     }
 
     private boolean remove(Entry entry)
@@ -189,20 +227,18 @@ final class Kept
     {
         final RelatedItem item;
         final Object key;
-        final Instant time;
         /* It related to an item of the other stream at least once */
         boolean matched;
 
-        private Entry(RelatedItem item, Object key, Instant time)
+        private Entry(RelatedItem item, Object key)
         {
             this.item = item;
             this.key = key;
-            this.time = time;
         }
 
         private Rank rank()
         {
-            return new Rank(this.time, this.item.index());
+            return new Rank(this.item.time(), this.item.index());
         }
     }
 }

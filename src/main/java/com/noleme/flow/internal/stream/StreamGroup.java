@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -48,8 +49,9 @@ public final class StreamGroup
     /* By generator, a stream made from the items of others after those */
     private final Map<NodeId, RelatedStream> streams = new LinkedHashMap<>();
     private final Map<NodeId, Gate> gates = new HashMap<>();
-    /* By the step whose value brings an item to them: the one that tells its key, or the one that is accumulated */
-    private final Map<NodeId, List<Arrival>> arrivals = new HashMap<>();
+    /* By the step whose value brings an item to them: the one that tells its key, or the one that is accumulated. Each takes
+       the item and its key, and tells whether the window keeps the item's value */
+    private final Map<NodeId, List<BiPredicate<RelatedItem, Object>>> arrivals = new HashMap<>();
     private final List<MatchWindows> matches = new ArrayList<>();
     private final List<TumblingWindows> tumblings = new ArrayList<>();
     private final Map<NodeId, LookupWindow> lookups = new LinkedHashMap<>();
@@ -100,18 +102,6 @@ public final class StreamGroup
         });
     }
 
-    /**
-     * Something of an item reached a window.
-     */
-    @FunctionalInterface
-    private interface Arrival
-    {
-        /**
-         * @return whether the window keeps the item's value
-         */
-        boolean isKept(RelatedItem item, Object key);
-    }
-
     private void addWindows(NodeId id, CompiledFlow flow)
     {
         switch (flow.steps().get(id)) {
@@ -144,7 +134,7 @@ public final class StreamGroup
         }
     }
 
-    private void addArrival(NodeId step, Arrival arrival)
+    private void addArrival(NodeId step, BiPredicate<RelatedItem, Object> arrival)
     {
         this.arrivals.computeIfAbsent(step, _ -> new ArrayList<>()).add(arrival);
     }
@@ -315,7 +305,7 @@ public final class StreamGroup
      *
      * @param step the step that completed
      * @param key its value if it tells a key, which is ignored otherwise
-     * @return how many windows keep the item, each until a {@link Change.LetGo} or a {@link Change.Dropped}
+     * @return how many windows keep the item, each until a {@link Change.Released}
      */
     public int arrived(RelatedItem item, NodeId step, Object key)
     {
@@ -324,9 +314,9 @@ public final class StreamGroup
             return 0;
 
         int keeping = 0;
-        for (Arrival arrival : this.arrivals.getOrDefault(step, List.of()))
+        for (var arrival : this.arrivals.getOrDefault(step, List.of()))
         {
-            if (arrival.isKept(item, key))
+            if (arrival.test(item, key))
                 keeping++;
         }
         this.changes.keep(keeping);

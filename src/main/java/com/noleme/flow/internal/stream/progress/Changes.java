@@ -57,13 +57,12 @@ public final class Changes
     public void release(Slot value, boolean isDone)
     {
         this.kept--;
-        if (isDone)
-            this.changes.add(new Change.LetGo(value));
-        else {
+        if (!isDone)
+        {
             this.dropped++;
             logger.debug("The value of {} is dropped: what it was kept for doesn't come in this run", value);
-            this.changes.add(new Change.Dropped(value));
         }
+        this.changes.add(new Change.Released(value, isDone));
     }
 
     /**

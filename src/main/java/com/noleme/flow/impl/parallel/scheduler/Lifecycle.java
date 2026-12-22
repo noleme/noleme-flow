@@ -57,30 +57,13 @@ final class Lifecycle implements Slots.Listener
             return;
         }
         this.slots.hold(slot);
-        var item = this.streams.rootItemOf(slot).orElseThrow();
-        item.slotWaits();
-        this.streams.mayRest(item);
+        this.streams.mayRest(this.streams.rootItemOf(slot).orElseThrow());
     }
 
     /**
-     * What a slot waited for has come from another stream.
+     * Nothing keeps a slot from running any more, another stream included.
      */
-    void resume(Slot slot)
-    {
-        this.streams.rootItemOf(slot).orElseThrow().slotWaited();
-        this.run(slot);
-    }
-
-    /**
-     * What a slot waited for doesn't come from another stream in this run.
-     */
-    void abandon(Slot slot)
-    {
-        this.streams.rootItemOf(slot).orElseThrow().slotWaited();
-        this.slots.end(slot, Ending.ABANDONED);
-    }
-
-    private void run(Slot slot)
+    void run(Slot slot)
     {
         this.slots.release(slot);
         this.streams.rootItemOf(slot).ifPresent(OpenItem::slotReleased);

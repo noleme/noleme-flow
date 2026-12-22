@@ -67,7 +67,7 @@ final class ParallelRun
         this.uses = uses;
         this.input = input;
         this.executor = executor;
-        this.scheduler = new Scheduler(uses.flow(), maxConcurrency, clock, this::holds);
+        this.scheduler = new Scheduler(uses.flow(), clock, this::holds);
         this.heap = heap;
         this.values = new RunValues(uses, heap, generators, output);
         this.generators = generators;
@@ -109,10 +109,13 @@ final class ParallelRun
 
     /**
      * Hands what there is to close, then every slot the scheduler allows, to the executor, each slot with its inputs
-     * read from the heap.
+     * read from the heap. Nothing goes out once the run failed.
      */
     private void dispatch()
     {
+        if (!this.failures.isEmpty())
+            return;
+
         this.dispatchClosings();
         List<Worker> workers = this.scheduler.poll(this.room()).stream()
             .map(this::worker)
@@ -177,9 +180,10 @@ final class ParallelRun
         switch (report) {
             case Report.Ran(var outcome) -> {
                 this.values.record(outcome);
-                this.follow(this.scheduler.apply(Event.of(outcome, this.stepOf(outcome.slot()))));
+                this.follow(Event.of(outcome, this.stepOf(outcome.slot())).map(this.scheduler::apply).orElse(List.of()));
             }
-            case Report.Threw(var slot, var cause) -> this.follow(this.scheduler.apply(new Event.Aborted(slot, cause)));
+            /* Its failure ends the run */
+            case Report.Threw _ -> {}
             case Report.Skipped(var slot) -> throw new IllegalStateException("the worker of " + slot + " skipped its step, but the run didn't stop");
             /* An item whose closing failed isn't done: what it wrote may not be safe */
             case Report.Closed(var holder, var failures) -> {
@@ -228,7 +232,6 @@ final class ParallelRun
                 case Command.ItemAbandoned(var item) -> this.generators.keep(item);
                 case Command.ValueHeld(var value, var windows) -> this.values.held(value, windows);
                 case Command.ValueReleased(var value, var isDone) -> this.values.released(value, isDone);
-                case Command.Dispatch dispatch -> throw new IllegalStateException("dispatches are polled, not commanded: " + dispatch);
             }
         }
     }
