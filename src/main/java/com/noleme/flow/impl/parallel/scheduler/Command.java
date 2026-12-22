@@ -16,11 +16,11 @@ import java.util.Set;
 public sealed interface Command
 {
     /**
-     * Run a slot, with its inputs read from the heap: from its item's parent scope for a generator activation.
+     * Not a command, as it's polled: run a slot, with its inputs read from the heap: from its item's parent scope for a generator activation.
      *
      * @param reads what it reads apart from its step's inputs, to read at once: the commands that come next may let go of it
      */
-    record Dispatch(Slot slot, Reads reads) implements Command
+    record Dispatch(Slot slot, Reads reads)
     {
         public Dispatch
         {

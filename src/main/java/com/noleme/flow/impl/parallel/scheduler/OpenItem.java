@@ -22,8 +22,7 @@ final class OpenItem
     private Optional<Command.Reads> madeFrom;
     /* How many of its slots haven't ended, and of the streams it starts haven't closed */
     private int unfinished;
-    /* If some steps wait for other streams, how many of its slots do, and how many are released, nested ones included */
-    private int waiting;
+    /* If some steps wait for other streams, how many of its slots are released, nested ones included */
     private int running;
     /* Whether it counts against its stream's cap, and what it runs once it does (again) */
     private boolean isPlaced = true;
@@ -74,19 +73,6 @@ final class OpenItem
     }
 
     /**
-     * One of its slots starts, or stops waiting for another stream.
-     */
-    void slotWaits()
-    {
-        this.waiting++;
-    }
-
-    void slotWaited()
-    {
-        this.waiting--;
-    }
-
-    /**
      * One of its slots is released, then has ended.
      */
     void slotReleased()
@@ -104,7 +90,7 @@ final class OpenItem
      */
     boolean isResting()
     {
-        return this.running == 0 && this.waiting > 0;
+        return this.running == 0 && this.related.filter(RelatedItem::isWaiting).isPresent();
     }
 
     boolean isPlaced()

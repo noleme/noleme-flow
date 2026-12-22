@@ -136,6 +136,7 @@ The results have a time as well, and can go through other windows: a match takes
 
 > 🚨 The Java compiler accepts keys of different types, but a `Long` never equals a `String`.
 > If nothing matches, the number of unmatched items at the end of the run in the [log](#what-the-log-says) should give it away.
+> It doesn't count those of `all`, `latest` and `soFar`, whose results would all come without a match.
 
 ### All the Matches of an Item at Once: `all`
 

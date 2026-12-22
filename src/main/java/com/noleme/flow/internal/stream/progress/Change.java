@@ -40,12 +40,9 @@ public sealed interface Change
     record Abandoned(RelatedItem item, NodeId step) implements Change {}
 
     /**
-     * A window has no more use for a value.
+     * A window lets go of a value.
+     *
+     * @param isDone whether it has no more use for it. Otherwise it may have been needed, and its item is never done
      */
-    record LetGo(Slot value) implements Change {}
-
-    /**
-     * A window lets go of a value that may have been needed: its item is never done.
-     */
-    record Dropped(Slot value) implements Change {}
+    record Released(Slot value, boolean isDone) implements Change {}
 }

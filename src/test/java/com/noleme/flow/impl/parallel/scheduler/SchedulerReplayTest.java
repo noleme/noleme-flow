@@ -1107,11 +1107,11 @@ class SchedulerReplayTest
     /**
      * A dispatched slot, executed when it was dispatched, with the event the loop hands back once it's chosen.
      */
-    private record Flight(Slot slot, Optional<Outcome> outcome, Event event)
+    private record Flight(Slot slot, Optional<Outcome> outcome, Optional<Event> event)
     {
         boolean isClosing()
         {
-            return this.event instanceof Event.Closed;
+            return this.event.filter(Event.Closed.class::isInstance).isPresent();
         }
     }
 
@@ -1164,7 +1164,6 @@ class SchedulerReplayTest
         private final List<NodeId> turns = new ArrayList<>();
         private final List<NodeId> signals = new ArrayList<>();
         private boolean failed;
-        private boolean errorDispatched;
         private int restarts;
 
         Replay(Case flow, IntUnaryOperator choose, IntSupplier capacity, String order)
@@ -1182,7 +1181,7 @@ class SchedulerReplayTest
             this.capacity = capacity;
             this.order = order;
             this.generators = new Generators(flow.flow().followers(), Restarts.of(flow.flow()));
-            this.scheduler = new Scheduler(flow.flow(), flow.maxConcurrency(), clock, holds);
+            this.scheduler = new Scheduler(flow.flow(), clock, holds);
             this.windows = flow.flow().windows();
             for (Step step : flow.flow().steps().values())
             {
@@ -1206,7 +1205,8 @@ class SchedulerReplayTest
             try {
                 this.handle(this.scheduler.start());
                 this.dispatch();
-                while (this.scheduler.status() == Scheduler.Status.RUNNING || this.scheduler.status() == Scheduler.Status.DRAINING)
+                /* As the loop, which tells the scheduler nothing more once a step failed */
+                while (!this.failed && this.scheduler.status() == Scheduler.Status.RUNNING)
                 {
                     this.deliver(this.inFlight.remove(this.choose.applyAsInt(this.inFlight.size())));
                     this.dispatch();
@@ -1220,7 +1220,9 @@ class SchedulerReplayTest
 
         private void dispatch()
         {
-            for (Command.Dispatch dispatch : this.scheduler.poll(this.capacity.getAsInt()))
+            if (this.failed)
+                return;
+            for (Command.Dispatch dispatch : this.scheduler.poll(Math.min(this.capacity.getAsInt(), this.flow.maxConcurrency().orElse(Integer.MAX_VALUE) - this.inFlight.size())))
             {
                 this.log.add("dispatch " + dispatch);
                 this.checkDispatch(dispatch);
@@ -1232,8 +1234,7 @@ class SchedulerReplayTest
             /* The loop queues closings, so more may be commanded than the cap */
             Assertions.assertTrue(this.inFlight.stream().filter(f -> !f.isClosing()).count() <= this.flow.maxConcurrency().orElse(Integer.MAX_VALUE), "too many slots in flight");
             Assertions.assertNotEquals(Scheduler.Status.STALLED, status, () -> this.scheduler.stall().orElse(""));
-            Assertions.assertEquals(!this.inFlight.isEmpty(), status == Scheduler.Status.RUNNING || status == Scheduler.Status.DRAINING, "in flight: " + this.inFlight.size() + ", " + status);
-            Assertions.assertEquals(this.failed && !this.inFlight.isEmpty(), status == Scheduler.Status.DRAINING);
+            Assertions.assertEquals(!this.inFlight.isEmpty(), status == Scheduler.Status.RUNNING, "in flight: " + this.inFlight.size() + ", " + status);
             for (var stream : this.openItems.entrySet())
             {
                 long activation = this.inFlight.stream().filter(f -> !f.isClosing() && this.isActivation(f.slot()) && Instance.of(f.slot()).equals(stream.getKey())).count();
@@ -1340,7 +1341,6 @@ class SchedulerReplayTest
         private void checkDispatch(Command.Dispatch dispatch)
         {
             Slot slot = dispatch.slot();
-            Assertions.assertFalse(this.failed, "dispatched after a failure");
             Assertions.assertTrue(this.dispatched.add(slot), "dispatched twice");
             Assertions.assertEquals(Optional.empty(), this.scheduler.ending(slot), "dispatched after it ended");
 
@@ -1545,12 +1545,11 @@ class SchedulerReplayTest
 
                 return new Flight(slot, Optional.of(outcome), Event.of(outcome, step));
             }
-            /* An actor's Error escapes execute: the loop turns it into an event that fails the run */
+            /* An actor's Error escapes execute: the loop learns that its dispatch threw, which ends the run */
             catch (AssertionError e) {
                 if (!"root error".equals(e.getMessage()))
                     throw e;
-                this.errorDispatched = true;
-                return new Flight(slot, Optional.empty(), new Event.Aborted(slot, e));
+                return new Flight(slot, Optional.empty(), Optional.empty());
             }
         }
 
@@ -1626,13 +1625,20 @@ class SchedulerReplayTest
             }
 
             this.log.add("event " + flight.event());
-            this.track(flight.event());
-            var commands = this.scheduler.apply(flight.event());
+            /* It failed, which ends the run */
+            if (flight.event().isEmpty())
+            {
+                this.failed = true;
+                return;
+            }
+            var event = flight.event().get();
+            this.track(event);
+            var commands = this.scheduler.apply(event);
             this.log.add("  -> " + commands);
             this.handle(commands);
             this.mostHeld = Math.max(this.mostHeld, this.heap.size());
             /* Nothing else lets go of an item, apart from windows, whose tests check it */
-            if (!this.failed && this.flow.flow().times().isEmpty() && (!commands.isEmpty() || !this.latest.isEmpty()))
+            if (this.flow.flow().times().isEmpty() && (!commands.isEmpty() || !this.latest.isEmpty()))
                 this.checkDone(false);
         }
 
@@ -1722,12 +1728,10 @@ class SchedulerReplayTest
                         case ITEM -> {
                             Assertions.assertNull(this.applied.put(slot, Ending.COMPLETED));
                             this.items.merge(Instance.of(slot), 1L, Long::sum);
-                            if (!this.failed)
-                                Assertions.assertTrue(this.openItems.computeIfAbsent(Instance.of(slot), _ -> new HashSet<>()).add(((Scope.Item) slot.scope()).index()));
+                            Assertions.assertTrue(this.openItems.computeIfAbsent(Instance.of(slot), _ -> new HashSet<>()).add(((Scope.Item) slot.scope()).index()));
                         }
                     }
                 }
-                case Event.Aborted _ -> this.failed = true;
                 case Event.Closed(var slot) -> this.closings.remove(slot);
             }
         }
@@ -1743,7 +1747,7 @@ class SchedulerReplayTest
                 switch (command) {
                     case Command.Close(var slot) -> {
                         Assertions.assertTrue(this.closings.add(slot), "what " + slot + " holds is closed twice");
-                        this.inFlight.add(new Flight(slot, Optional.empty(), new Event.Closed(slot)));
+                        this.inFlight.add(new Flight(slot, Optional.empty(), Optional.of(new Event.Closed(slot))));
                     }
                     case Command.Restarted(var streams, var ended) -> this.restart(streams, ended);
                     case Command.ItemClosed(var item) -> {
@@ -1793,7 +1797,6 @@ class SchedulerReplayTest
                         if (isDone)
                             this.generators.letGo((Scope.Item) value.scope());
                     }
-                    case Command.Dispatch dispatch -> Assertions.fail("dispatches are pulled, not pushed: " + dispatch);
                 }
             }
         }
@@ -1825,20 +1828,12 @@ class SchedulerReplayTest
          */
         private void checkEnd() throws Exception
         {
+            Assertions.assertEquals(this.flow.failure().isPresent(), this.failed);
+            if (this.failed)
+                return;
+
             Assertions.assertEquals(Scheduler.Status.FINISHED, this.scheduler.status());
             Assertions.assertTrue(this.inFlight.isEmpty());
-
-            if (this.flow.failure().isPresent())
-            {
-                var cause = this.scheduler.failure().orElseThrow().cause();
-                if (this.errorDispatched)
-                    Assertions.assertEquals("root error", cause.getMessage(), "an Error was dispatched, and doesn't win");
-                else
-                    Assertions.assertInstanceOf(Exception.class, cause);
-                return;
-            }
-
-            Assertions.assertEquals(Optional.empty(), this.scheduler.failure());
             Assertions.assertFalse(this.heap.holdsItemValues(), "the heap holds values of an item");
             this.generators.runDone();
             if (this.flow.flow().times().isEmpty())

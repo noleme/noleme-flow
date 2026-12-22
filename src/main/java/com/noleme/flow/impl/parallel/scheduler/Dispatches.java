@@ -8,21 +8,12 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 /**
- * The slots that are ready to run, oldest first, and those in flight, under the run's cap.
+ * The slots that are ready to run, oldest first, and those in flight.
  */
 final class Dispatches
 {
-    private final int maxConcurrency;
     private final Deque<Slot> ready = new ArrayDeque<>();
     private final Set<Slot> inFlight = new LinkedHashSet<>();
-
-    /**
-     * @param maxConcurrency how many slots may be in flight at once
-     */
-    Dispatches(int maxConcurrency)
-    {
-        this.maxConcurrency = maxConcurrency;
-    }
 
     void add(Slot slot)
     {
@@ -38,14 +29,6 @@ final class Dispatches
     }
 
     /**
-     * @return whether a slot is ready, and one more can be in flight
-     */
-    boolean hasNext()
-    {
-        return !this.ready.isEmpty() && this.inFlight.size() < this.maxConcurrency;
-    }
-
-    /**
      * @return the oldest ready slot, which is in flight from here on
      */
     Slot next()
@@ -56,8 +39,7 @@ final class Dispatches
     }
 
     /**
-     * An item or a stream is in flight until what it holds is closed, as any slot that a worker runs. The cap doesn't hold it
-     * back.
+     * An item or a stream is in flight until what it holds is closed, as any slot that a worker runs.
      */
     void close(Slot holder)
     {

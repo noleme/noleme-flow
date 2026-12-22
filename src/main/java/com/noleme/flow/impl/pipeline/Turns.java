@@ -186,12 +186,14 @@ final class Turns
                 case Change.WindowClosed(var item, var start, var values) -> this.derive(item, values, List.of(start, values.stream().map(heap::held).toList()));
                 case Change.Resumed(var item, var step) -> this.resume(item, this.layout.indexOf(step));
                 case Change.Abandoned(var item, var step) -> this.abandon(item, this.layout.indexOf(step));
-                case Change.LetGo(var value) -> {
+                case Change.Released(var value, var isDone) -> {
                     heap.letGo(value);
-                    this.walk.generators().letGo((Scope.Item) value.scope());
-                    this.walk.closeGenerators();
+                    if (isDone)
+                    {
+                        this.walk.generators().letGo((Scope.Item) value.scope());
+                        this.walk.closeGenerators();
+                    }
                 }
-                case Change.Dropped(var value) -> heap.letGo(value);
             }
         }
     }

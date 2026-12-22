@@ -26,7 +26,6 @@ import java.time.InstantSource;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -43,7 +42,7 @@ class SchedulerTest
         var rows = Flow.from(() -> List.of(1)).name("rows").stream(IterableGenerator::new).name("gen");
         var rejects = rows.interruptIf(_ -> true).name("a").pipe(i -> i).name("a-pipe").accumulate(List::copyOf).name("rejects");
         var sales = rows.interruptIf(_ -> false).name("b").join(customers, Integer::sum).name("join").accumulate(List::copyOf).name("sales");
-        var script = new Script(OptionalInt.empty(), rejects, sales);
+        var script = new Script(rejects, sales);
 
         Assertions.assertEquals(Set.of(script.root("customers"), script.root("rows")), script.poll());
         script.complete(script.root("rows"));
@@ -74,7 +73,7 @@ class SchedulerTest
     void testSkipAndEnd() throws Exception
     {
         var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).name("gen").pipe(i -> i).name("pipe").accumulate(List::copyOf).name("acc");
-        var script = new Script(OptionalInt.empty(), acc);
+        var script = new Script(acc);
 
         script.complete(script.poll(script.root("source")));
         Assertions.assertEquals(List.of(), script.activated(script.poll(script.activation("gen", 0)), Event.Yield.SKIP));
@@ -94,7 +93,7 @@ class SchedulerTest
     {
         var other = Flow.from(() -> 1).name("other");
         var acc = Flow.from(() -> List.<Integer>of()).name("source").stream(IterableGenerator::new).name("gen").pipe(i -> i).name("pipe").accumulate(Collection::size).name("acc");
-        var script = new Script(OptionalInt.empty(), acc.join(other, Integer::sum).name("result"));
+        var script = new Script(acc.join(other, Integer::sum).name("result"));
 
         Assertions.assertEquals(Set.of(script.root("source"), script.root("other")), script.poll());
         script.complete(script.root("source"));
@@ -116,7 +115,7 @@ class SchedulerTest
             .pipe(i -> i).name("pipe")
             .accumulate(List::copyOf).name("acc")
         ;
-        var script = new Script(OptionalInt.empty(), acc);
+        var script = new Script(acc);
 
         script.complete(script.poll(script.root("source")));
         Assertions.assertEquals(List.of(script.streamClosed("gen")), script.interrupt(script.poll(script.root("cut"))));
@@ -174,59 +173,12 @@ class SchedulerTest
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
 
-    /* Case 6, B8: a supplier failure is a failure like any other */
-    @Test
-    void testGeneratorSupplierFails() throws Exception
-    {
-        var boom = new IllegalStateException("boom");
-        var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).name("gen").accumulate(List::copyOf).name("acc");
-        var other = Flow.from(() -> 1).name("other");
-        var script = new Script(OptionalInt.empty(), acc, other);
-
-        Assertions.assertEquals(Set.of(script.root("source"), script.root("other")), script.poll());
-        script.complete(script.root("source"));
-        var activation = script.poll(script.activation("gen", 0));
-
-        Assertions.assertEquals(List.of(), script.scheduler.apply(new Event.Aborted(activation, boom)));
-        Assertions.assertEquals(Scheduler.Status.DRAINING, script.scheduler.status());
-        Assertions.assertEquals(Set.of(), script.poll());
-        Assertions.assertEquals(List.of(), script.complete(script.root("other")));
-        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
-        Assertions.assertEquals(Optional.of(new Event.Aborted(activation, boom)), script.scheduler.failure());
-    }
-
-    /* Case 7, B11: after a failure nothing is dispatched, slots in flight drain, and an Error wins over an exception */
-    @Test
-    void testFailureWhileOtherSlotsAreInFlight() throws Exception
-    {
-        var first = new IllegalStateException("first");
-        var error = new AssertionError("error");
-        var a = Flow.from(() -> 1).name("a");
-        var script = new Script(OptionalInt.of(4), a, Flow.from(() -> 2).name("b"), Flow.from(() -> 3).name("c"), Flow.from(() -> 4).name("e"), a.pipe(i -> i).name("d"), Flow.from(() -> 5).name("f"));
-
-        Assertions.assertEquals(Set.of(script.root("a"), script.root("b"), script.root("c"), script.root("e")), script.poll());
-        script.scheduler.apply(new Event.Aborted(script.root("b"), first));
-        Assertions.assertEquals(Scheduler.Status.DRAINING, script.scheduler.status());
-        /* f was ready, and stays out */
-        Assertions.assertEquals(Set.of(), script.poll());
-
-        script.complete(script.root("a"));
-        Assertions.assertEquals(Set.of(), script.poll());
-        Assertions.assertEquals(Optional.empty(), script.scheduler.ending(script.root("a")));
-
-        script.scheduler.apply(new Event.Aborted(script.root("c"), error));
-        script.scheduler.apply(new Event.Aborted(script.root("e"), new IllegalArgumentException("later")));
-        Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
-        Assertions.assertSame(error, script.scheduler.failure().orElseThrow().cause());
-        Assertions.assertThrows(IllegalStateException.class, () -> script.complete(script.root("a")));
-    }
-
     /* Case 8: with a parallelism of 1, items run one after another */
     @Test
     void testMaxParallelismOfOne() throws Exception
     {
         var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).name("gen").pipe(i -> i).name("pipe").accumulate(List::copyOf).name("acc");
-        var script = new Script(OptionalInt.empty(), acc);
+        var script = new Script(acc);
 
         script.complete(script.poll(script.root("source")));
         script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM);
@@ -240,7 +192,7 @@ class SchedulerTest
     void testMaxParallelismOfFour() throws Exception
     {
         var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).setMaxParallelism(4).name("gen").pipe(i -> i).name("pipe").accumulate(List::copyOf).name("acc");
-        var script = new Script(OptionalInt.empty(), acc);
+        var script = new Script(acc);
 
         script.complete(script.poll(script.root("source")));
         script.poll(script.activation("gen", 0));
@@ -260,7 +212,7 @@ class SchedulerTest
     @Test
     void testABusyLaneLeavesPlacesToTheOthers() throws Exception
     {
-        var script = new Script(OptionalInt.empty(), lanes(2));
+        var script = new Script(lanes(2));
 
         script.poll(script.activation("gen", 0));
         script.activated(script.activation("gen", 0), "a");
@@ -283,7 +235,7 @@ class SchedulerTest
     @Test
     void testAnItemWithoutALaneNeverWaits() throws Exception
     {
-        var script = new Script(OptionalInt.empty(), lanes(3));
+        var script = new Script(lanes(3));
 
         script.poll(script.activation("gen", 0));
         script.activated(script.activation("gen", 0), Event.Yield.ITEM);
@@ -296,7 +248,7 @@ class SchedulerTest
     @Test
     void testAnInterruptedItemFreesItsLane() throws Exception
     {
-        var script = new Script(OptionalInt.empty(), lanes(2));
+        var script = new Script(lanes(2));
 
         script.poll(script.activation("gen", 0));
         script.activated(script.activation("gen", 0), "a");
@@ -312,7 +264,7 @@ class SchedulerTest
     void testItemsWaitingForTheirLaneAreBounded() throws Exception
     {
         int most = 2 * OpenStream.WAITING_PER_PLACE;
-        var script = new Script(OptionalInt.empty(), lanes(2));
+        var script = new Script(lanes(2));
 
         script.poll(script.activation("gen", 0));
         script.activated(script.activation("gen", 0), "a");
@@ -334,17 +286,14 @@ class SchedulerTest
         return Flow.stream(() -> Next::<Integer>end).setMaxParallelism(parallelism, i -> i).name("gen").pipe(i -> i).name("pipe");
     }
 
-    /* Case 8: the global cap and the caller's capacity both bound what goes out, oldest first */
+    /* Case 8: the caller's capacity bounds what goes out, oldest first */
     @Test
-    void testMaxConcurrency() throws Exception
+    void testCapacity() throws Exception
     {
-        var script = new Script(OptionalInt.of(2), Flow.from(() -> 1).name("a"), Flow.from(() -> 2).name("b"), Flow.from(() -> 3).name("c"), Flow.from(() -> 4).name("d"));
+        var script = new Script(Flow.from(() -> 1).name("a"), Flow.from(() -> 2).name("b"), Flow.from(() -> 3).name("c"), Flow.from(() -> 4).name("d"));
 
-        Assertions.assertEquals(List.of(script.root("a"), script.root("b")), slots(script.scheduler.poll(Integer.MAX_VALUE)));
-        Assertions.assertEquals(List.of(), script.scheduler.poll(Integer.MAX_VALUE));
-
-        script.complete(script.root("a"));
-        script.complete(script.root("b"));
+        Assertions.assertEquals(List.of(script.root("a"), script.root("b")), slots(script.scheduler.poll(2)));
+        Assertions.assertEquals(List.of(), script.scheduler.poll(0));
         Assertions.assertEquals(List.of(script.root("c")), slots(script.scheduler.poll(1)));
         Assertions.assertEquals(List.of(script.root("d")), slots(script.scheduler.poll(Integer.MAX_VALUE)));
     }
@@ -354,7 +303,7 @@ class SchedulerTest
     void testGeneratorFeedingAnAccumulatorDirectly() throws Exception
     {
         var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).setMaxParallelism(4).name("gen").accumulate(List::copyOf).name("acc");
-        var script = new Script(OptionalInt.empty(), acc);
+        var script = new Script(acc);
 
         script.complete(script.poll(script.root("source")));
         Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM));
@@ -374,7 +323,7 @@ class SchedulerTest
         var join = top.pipe(i -> i + 1).name("left").join(top.pipe(i -> i * 2).name("right"), Integer::sum).name("join");
         var both = Flow.from(() -> 1).name("x").join(Flow.from(() -> 2).name("y"), Integer::sum).name("both");
         var audit = Flow.from(() -> 0).name("audit").waitFor(join).name("audit-wait");
-        var script = new Script(OptionalInt.empty(), join, both, audit);
+        var script = new Script(join, both, audit);
 
         Assertions.assertEquals(Set.of(script.root("top"), script.root("x"), script.root("y"), script.root("audit")), script.poll());
         script.complete(script.root("audit"));
@@ -398,7 +347,7 @@ class SchedulerTest
         var second = Flow.from(() -> List.of(2)).name("source-2").stream(IterableGenerator::new).name("gen-2").waitFor(acc).name("pipe-2");
         var audit = Flow.from(() -> 0).name("audit").waitFor(acc).name("audit-wait");
         var acc2 = second.accumulate(List::copyOf).name("acc-2");
-        var script = new Script(OptionalInt.empty(), acc, audit, acc2);
+        var script = new Script(acc, audit, acc2);
 
         Assertions.assertEquals(Set.of(script.root("source-1"), script.root("source-2"), script.root("audit")), script.poll());
         script.complete(script.root("source-1"));
@@ -420,12 +369,12 @@ class SchedulerTest
     void testEventsThatContradictTheFlow() throws Exception
     {
         var acc = Flow.from(() -> List.of(1)).name("source").stream(IterableGenerator::new).name("gen").accumulate(List::copyOf).name("acc");
-        var script = new Script(OptionalInt.empty(), acc);
+        var script = new Script(acc);
 
         Assertions.assertThrows(IllegalStateException.class, () -> script.complete(script.root("acc")));
         Assertions.assertThrows(IllegalStateException.class, () -> script.activated(script.poll(script.root("source")), Event.Yield.ITEM));
 
-        var fresh = new Script(OptionalInt.empty(), acc);
+        var fresh = new Script(acc);
         fresh.complete(fresh.poll(fresh.root("source")));
         Assertions.assertThrows(IllegalStateException.class, () -> fresh.complete(fresh.poll(fresh.activation("gen", 0))));
         Assertions.assertThrows(IllegalArgumentException.class, () -> new Event.Ended(fresh.root("source"), Ending.BLOCKED));
@@ -440,7 +389,7 @@ class SchedulerTest
             .accumulate(List::copyOf).name("inner-acc")
             .accumulate(List::copyOf).name("acc")
         ;
-        var script = new Script(OptionalInt.empty(), acc);
+        var script = new Script(acc);
         var outer = item(script.id("gen"), 0);
         var inner = script.id("inner");
 
@@ -468,7 +417,7 @@ class SchedulerTest
     @Test
     void testWhatIsHeldClosesFirst() throws Exception
     {
-        var script = new Script(OptionalInt.empty(), _ -> true, Flow.stream(() -> Next::<Integer>end).name("gen").setMaxParallelism(1).pipe(i -> i).name("pipe").accumulate().name("acc"));
+        var script = new Script(_ -> true, Flow.stream(() -> Next::<Integer>end).name("gen").setMaxParallelism(1).pipe(i -> i).name("pipe").accumulate().name("acc"));
 
         script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM);
         var item = script.activation("gen", 0);
@@ -503,7 +452,7 @@ class SchedulerTest
             Map.of(),
             Map.of()
         );
-        var scheduler = new Scheduler(flow, OptionalInt.empty(), InstantSource.system(), _ -> false);
+        var scheduler = new Scheduler(flow, InstantSource.system(), _ -> false);
 
         scheduler.start();
 
@@ -588,7 +537,7 @@ class SchedulerTest
             .join(Window.soFar(status), (i, _) -> i).name("join")
             .accumulate(List::copyOf).name("acc")
         ;
-        var script = new Script(OptionalInt.empty(), acc);
+        var script = new Script(acc);
         script.poll();
         script.activated(script.activation("gen", 0), Event.Yield.ITEM);
         Assertions.assertEquals(Set.of(script.member("join", 0), script.activation("gen", 1)), script.poll());
@@ -608,7 +557,7 @@ class SchedulerTest
         var control = Flow.stream(() -> Next::<Integer>end).name("control");
         var acc = gen.setMaxParallelism(2).until(control, _ -> true).name("gen").pipe(i -> i).name("pipe").accumulate(List::copyOf).name("acc");
         ((FlowOut<?>) gen.getSignals().getFirst()).name("halt");
-        return new Script(OptionalInt.empty(), acc);
+        return new Script(acc);
     }
 
     /* What is late depends on the items before: no step sees a time before theirs are known, or never will be */
@@ -622,7 +571,7 @@ class SchedulerTest
             .waitFor(Window.within(Duration.ZERO, other)).name("wait")
             .sink(_ -> {}).name("sink")
         ;
-        var script = new Script(OptionalInt.empty(), sink);
+        var script = new Script(sink);
         script.poll();
         script.activated(script.activation("other", 0), Event.Yield.END);
         for (int i = 0; i < 3; i++)
@@ -652,7 +601,7 @@ class SchedulerTest
             .waitFor(Window.within(Duration.ofSeconds(1), other)).name("wait")
             .sink(_ -> {}).name("sink")
         ;
-        var script = new Script(OptionalInt.empty(), sink);
+        var script = new Script(sink);
         script.poll();
         script.activated(script.activation("other", 0), Event.Yield.ITEM);
         script.poll(script.member("other-time", "other", 0));
@@ -683,7 +632,7 @@ class SchedulerTest
             .pipe(i -> i).name("pipe")
             .accumulate(List::copyOf).name("acc")
         ;
-        var script = new Script(OptionalInt.empty(), acc);
+        var script = new Script(acc);
         Assertions.assertEquals(Set.of(script.root("factor"), script.root("source")), script.poll());
         return script;
     }
@@ -706,15 +655,15 @@ class SchedulerTest
         final CompiledFlow flow;
         final Scheduler scheduler;
 
-        Script(OptionalInt maxConcurrency, Node... nodes) throws Exception
+        Script(Node... nodes) throws Exception
         {
-            this(maxConcurrency, _ -> false, nodes);
+            this(_ -> false, nodes);
         }
 
-        Script(OptionalInt maxConcurrency, Predicate<Slot> holds, Node... nodes) throws Exception
+        Script(Predicate<Slot> holds, Node... nodes) throws Exception
         {
             this.flow = Compiler.compile(List.of(nodes));
-            this.scheduler = new Scheduler(this.flow, maxConcurrency, InstantSource.system(), holds);
+            this.scheduler = new Scheduler(this.flow, InstantSource.system(), holds);
             this.scheduler.start();
         }
 

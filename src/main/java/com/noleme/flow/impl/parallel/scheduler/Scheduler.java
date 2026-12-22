@@ -14,7 +14,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.function.Predicate;
 
 /**
@@ -35,14 +34,14 @@ import java.util.function.Predicate;
  *     <li>A {@link StreamGroup} says how related streams depend on each other: which ones are over, which one is too far
  *     ahead to be read, what an item waits for, and which items come from those of other streams. An item that only waits
  *     for another stream doesn't count against its own stream's {@code maxParallelism}, until its steps go on.</li>
- *     <li>Ready slots are pulled through {@link #poll(int)}, oldest first, with at most {@code maxConcurrency} in flight.
+ *     <li>Ready slots are pulled through {@link #poll(int)}, oldest first, as many as the loop has room for.
  *     A stream has at most {@code maxParallelism} items at work, its outstanding activation counting as one.</li>
  *     <li>Items of a stream with the same lane run one at a time, in generation order. One that waits for its turn is open,
  *     and doesn't count as being at work.</li>
- *     <li>After a failure, nothing more is dispatched, and events only bring slots back from flight.</li>
  * </ul>
  * Every slot it creates ends exactly once, every item and every stream closes exactly once, and once nothing is in
- * flight, {@link #status()} says whether that held.
+ * flight, {@link #status()} says whether that held. It knows nothing of failures: the first one ends the run, and the loop
+ * then tells it nothing more.
  */
 public final class Scheduler
 {
@@ -54,28 +53,23 @@ public final class Scheduler
     private final Slots slots;
     /* What applying one event produced */
     private final List<Command> commands = new ArrayList<>();
-    private Optional<Event.Aborted> failure = Optional.empty();
     private boolean started;
 
     private static final Command.Reads NOTHING = new Command.Reads.Nothing();
 
     /**
-     * @param maxConcurrency how many slots may be in flight at once; empty for no cap
      * @param clock tells for how long a stream has been quiet
      * @param holds whether an item or a stream that is over holds something to close, both given as in {@link Command.Close}
      */
-    public Scheduler(CompiledFlow flow, OptionalInt maxConcurrency, InstantSource clock, Predicate<Slot> holds)
+    public Scheduler(CompiledFlow flow, InstantSource clock, Predicate<Slot> holds)
     {
         Objects.requireNonNull(holds, "holds cannot be null");
         Objects.requireNonNull(clock, "clock cannot be null");
-        Objects.requireNonNull(maxConcurrency, "maxConcurrency cannot be null");
-        if (maxConcurrency.isPresent() && maxConcurrency.getAsInt() < 1)
-            throw new IllegalArgumentException("maxConcurrency must be at least 1, got " + maxConcurrency.getAsInt());
 
         this.topology = new Topology(flow);
         this.streams = new Streams(this.topology);
         this.groups = new Groups(this.topology, this.streams, clock);
-        this.dispatches = new Dispatches(maxConcurrency.orElse(Integer.MAX_VALUE));
+        this.dispatches = new Dispatches();
         this.lifecycle = new Lifecycle(this.topology, this.streams, this.groups, this.dispatches, holds, this.commands::add);
         this.slots = this.lifecycle.slots();
     }
@@ -107,9 +101,6 @@ public final class Scheduler
             throw new IllegalStateException("no dispatch of " + event.slot() + " is in flight: " + event);
 
         switch (event) {
-            case Event.Aborted aborted -> this.fail(aborted);
-            /* Draining after a failure: slots come back from flight, and nothing else changes */
-            case Event _ when this.failure.isPresent() -> {}
             case Event.Ended(var slot, var ending) when this.topology.isActivation(slot) -> {
                 if (ending == Ending.COMPLETED)
                     throw new IllegalStateException("activation " + slot + " completed without saying what it generated");
@@ -131,18 +122,14 @@ public final class Scheduler
     }
 
     /**
-     * Hands out ready slots, oldest first, within the global cap and the caller's capacity. Each one is in flight until
-     * an event about it is applied. Nothing is handed out after a failure.
+     * Hands out ready slots, oldest first. Each one is in flight until an event about it is applied.
      *
      * @param capacity how many slots the caller can take now
      */
     public List<Command.Dispatch> poll(int capacity)
     {
-        if (this.failure.isPresent())
-            return List.of();
-
         List<Command.Dispatch> polled = new ArrayList<>();
-        while (polled.size() < capacity && this.dispatches.hasNext())
+        while (polled.size() < capacity && this.dispatches.isAnyReady())
         {
             var slot = this.dispatches.next();
             if (this.topology.isActivation(slot))
@@ -164,20 +151,10 @@ public final class Scheduler
 
     public Status status()
     {
-        if (this.failure.isPresent())
-            return this.dispatches.isAnyInFlight() ? Status.DRAINING : Status.FINISHED;
         if (this.dispatches.isAnyInFlight() || this.dispatches.isAnyReady())
             return Status.RUNNING;
         /* The end-of-run check: every stream closing means every item closed too */
         return this.slots.isAllEnded() && this.streams.isAllClosed() ? Status.FINISHED : Status.STALLED;
-    }
-
-    /**
-     * @return the run's failure, if any: the first one applied, unless a later one is an {@link Error}
-     */
-    public Optional<Event.Aborted> failure()
-    {
-        return this.failure;
     }
 
     /**
@@ -200,15 +177,6 @@ public final class Scheduler
     public Optional<Ending> ending(Slot slot)
     {
         return this.slots.ending(slot);
-    }
-
-    private void fail(Event.Aborted aborted)
-    {
-        /* An Error wins over any exception, otherwise the first failure wins */
-        if (this.failure.isEmpty() || (aborted.cause() instanceof Error && !(this.failure.get().cause() instanceof Error)))
-            this.failure = Optional.of(aborted);
-        if (this.topology.isActivation(aborted.slot()))
-            this.streams.get(StreamKey.of(aborted.slot())).activationEnded();
     }
 
     /**
@@ -267,8 +235,7 @@ public final class Scheduler
 
     private List<Command> conclude()
     {
-        if (this.failure.isEmpty())
-            this.settle();
+        this.settle();
         var result = List.copyOf(this.commands);
         this.commands.clear();
         return result;
@@ -341,13 +308,12 @@ public final class Scheduler
         switch (change) {
             case Change.Matched(var item, var left, var right) -> this.queue(item, List.of(left, right), new Command.Reads.Pair(left, right));
             case Change.WindowClosed(var item, var start, var values) -> this.queue(item, values, new Command.Reads.Window(start, values));
-            case Change.Resumed(var item, var step) -> this.lifecycle.resume(new Slot(step, item.scope()));
+            case Change.Resumed(var item, var step) -> this.lifecycle.run(new Slot(step, item.scope()));
             case Change.Abandoned(var item, var step) -> {
                 this.commands.add(new Command.ItemAbandoned(item.scope()));
-                this.lifecycle.abandon(new Slot(step, item.scope()));
+                this.slots.end(new Slot(step, item.scope()), Ending.ABANDONED);
             }
-            case Change.LetGo(var value) -> this.commands.add(new Command.ValueReleased(value, true));
-            case Change.Dropped(var value) -> this.commands.add(new Command.ValueReleased(value, false));
+            case Change.Released(var value, var isDone) -> this.commands.add(new Command.ValueReleased(value, isDone));
         }
     }
 
@@ -359,13 +325,11 @@ public final class Scheduler
 
     public enum Status
     {
-        /** Slots are in flight or ready, and nothing failed. */
+        /** Slots are in flight or ready. */
         RUNNING,
-        /** A slot failed, and others are still in flight: their events change nothing but bring them back. */
-        DRAINING,
-        /** Nothing is in flight: every slot ended and every stream closed, or the run failed, see {@link #failure()}. */
+        /** Every slot ended, and every stream closed. */
         FINISHED,
-        /** Nothing failed, nothing is in flight or ready, and work is left: see {@link #stall()}. */
+        /** Nothing is in flight or ready, and work is left: see {@link #stall()}. */
         STALLED,
     }
 }
