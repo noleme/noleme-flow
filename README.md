@@ -13,7 +13,7 @@ _Note (2025-12): Looking back on this project, I remain convinced that there are
 
 ## I. Installation
 
-Add the following in your `pom.xml`:
+The library requires Java 11+, in order to use it, add the following in your `pom.xml`:
 
 ```xml
 <dependency>
@@ -30,7 +30,7 @@ The core idea behind this library is to structure the program as a DAG of "actio
 These actions can be of three different types, mirroring an ETL process:
 
 * `Extractor` for introducing data into the flow, they would typically be connectors for a variety of data sources 
-* `Transformer` for manipulating data and returning an altered version of it, or new data inferred from the input
+* `Transformer` for manipulating data and returning an altered version of it, or new data inferred from the input (along with its `BiTransformer` variant, for joining two flows)
 * `Loader` for dumping data out of the flow
 
 Additionally, there are two actions related to stream flows:
@@ -45,9 +45,10 @@ At the time of this writing, there are two available implementations:
 * the serial `PipelineRuntime` which will run one node after another, making sure each one can satisfy its input
 * the parallel `ParallelRuntime` which will attempt to run any node that can satisfy its input in a parallel fashion
 
-Once a `FlowRuntime` has been produced, we can simply `run` it.
+Once a `FlowRuntime` has been produced, we can simply `run` it, as many times as needed.
 
-_TODO_
+The `Flow` class provides shorthand methods for doing all of this in one go, which is what we'll be using in the examples below.
+More details on these concepts can be found in the [documentation](#iv-documentation).
 
 ## III. Usage
 
@@ -69,7 +70,7 @@ Below is a flow that will leverage [tablesaw](https://github.com/jtablesaw/table
 ```java
 var flow = Flow
     .from(new FileStreamer(), "data/my.csv")
-    .pipe(new TablesawCSVParser(tableProperties)) //tableProperties is a tablesaw-specific configuration classs, don't mind it
+    .pipe(new TablesawCSVParser(tableProperties)) //tableProperties is a tablesaw-specific configuration class, don't mind it
     .pipe(table -> table.where(t -> t.stringColumn("metadata").isEqualTo("interesting")))
     .pipe(table -> table.where(t -> t.booleanColumn("flag").isFalse()))
     .sink(new TablesawCSVWrite("data/my-filtered.csv"))
@@ -108,11 +109,11 @@ var flow = Flow
     .pipe(i -> i * 2)
 ;
 
-/* We branch the flow in two branchs */
+/* We branch the flow in two branches */
 var branchA = flow.pipe(i -> i * i);
 var branchB = flow.pipe(i -> i * 5);
 
-/* We join the two branchs and collect the end result */
+/* We join the two branches and collect the end result */
 var recipient = branchA
     .join(branchB, Integer::sum)
     .pipe(i -> i * 2)
@@ -124,7 +125,7 @@ var output = Flow.runAsPipeline(flow);
 System.out.println(output.get(recipient));
 ```
 
-Upon running this should print `72` (`2*((2*2)^2)+((2*2)*5)`).
+Upon running this should print `72` (`2*(((2*2)^2)+((2*2)*5))`).
 
 Now a final example with a stream flow going on:
 
@@ -162,9 +163,19 @@ A more thorough look at the library's features can be found in the following doc
 
 * [Design & Composition](doc/01-design-and-composition.md)
 * [Building your Flow DAG](doc/02-dag-building.md)
+  * [Introducing Data](doc/02-dag-building.md#introducing-data)
+  * [Transforming and Dumping Data](doc/02-dag-building.md#transforming-and-dumping-data)
+  * [Branching and Joining](doc/02-dag-building.md#branching-and-joining)
 * [Control-flow & Interruption](doc/03-control-flow-interruption.md)
+  * [Interruption](doc/03-control-flow-interruption.md#interruption)
+  * [Error Handling](doc/03-control-flow-interruption.md#error-handling)
 * [Runtime Management](doc/04-runtime-management.md)
+  * [Running a Flow](doc/04-runtime-management.md#running-a-flow)
+  * [Input](doc/04-runtime-management.md#input)
+  * [Output](doc/04-runtime-management.md#output)
 * [Streams & Parallelism](doc/05-streams-parallelism.md)
+  * [Streams](doc/05-streams-parallelism.md#streams)
+  * [Parallel Runtime](doc/05-streams-parallelism.md#parallel-runtime)
 * [Flow Slices](doc/06-flow-slices.md)
 * [Advanced Features](doc/07-advanced-features.md)
 * [Practical Usage & Connectors](doc/08-practical-usage-and-connectors.md)

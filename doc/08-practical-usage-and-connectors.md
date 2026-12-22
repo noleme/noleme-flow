@@ -1,90 +1,121 @@
 # Practical Usage & Connectors
 
-While `noleme-flow` provides the core DAG and runtime engine, its true power is realized when combined with the `noleme-flow-connectors` ecosystem. This chapter explores how to use these connectors to build real-world ETL pipelines.
+`noleme-flow` only provides the means for building and running a graph, it doesn't come with any actor.
+You can write your own, and for common use cases there is a good chance that [`noleme-flow-connectors`](https://github.com/noleme/noleme-flow-connectors) already has what you need.
 
-## The Connector Ecosystem
+## Connectors
 
-The `noleme-flow-connectors` project is a collection of libraries providing specialized `Extractor`, `Transformer`, and `Loader` implementations.
+The `noleme-flow-connectors` repository is made up of several libraries, which can be added individually:
 
-| Library            | Description                                                                               |
-|--------------------|-------------------------------------------------------------------------------------------|
-| `connect-commons`  | File system access, JSON/YAML parsing, and collection generators.                         |
-| `connect-http`     | HTTP client integrations (based on `java.net.http.HttpClient`).                           |
-| `connect-tablesaw` | Integration with the [Tablesaw](https://github.com/jtablesaw/tablesaw) dataframe library. |
-| `connect-jsoup`    | HTML parsing and web scraping using JSoup.                                                |
-| `connect-kafka`    | Kafka consumers and producers.                                                            |
-| `connect-aws`      | S3 and other AWS service integrations.                                                    |
+| library                              | description                                                                                         |
+|--------------------------------------|-----------------------------------------------------------------------------------------------------|
+| `noleme-flow-connect-commons`        | `Generator` implementations, filesystem access, JSON/YAML parsing                                   |
+| `noleme-flow-connect-http`           | HTTP sources, relying on `java.net.http.HttpClient`                                                 |
+| `noleme-flow-connect-tablesaw`       | reading, writing and manipulating [tablesaw](https://github.com/jtablesaw/tablesaw) dataframes      |
+| `noleme-flow-connect-archive`        | manipulating file archives                                                                          |
+| `noleme-flow-connect-aws`            | manipulating files on AWS S3                                                                        |
+| `noleme-flow-connect-jsoup`          | extracting data from HTML documents with [jsoup](https://jsoup.org)                                 |
+| `noleme-flow-connect-kafka`          | Kafka consumers and producers                                                                       |
+| `noleme-flow-connect-text`           | text manipulation, basic tokenization                                                               |
+| `noleme-flow-connect-bitey-dataframe`| manipulating Bitey dataframes                                                                       |
+| `noleme-flow-connect-etl`            | a base class for packaging a flow along with its compiler                                           |
 
-## Practical Example: A Web-to-CSV ETL
+They stand at various maturity levels and some are still experimental, the repository's [README](https://github.com/noleme/noleme-flow-connectors#ii-notes-on-structure-and-design) has more details on that.
 
-Imagine we need to fetch a JSON report from an HTTP API, filter the data using a dataframe library, and save the result as a CSV file.
+## Example: from an HTTP API to a CSV File
 
-### 1. Setup
+The goal of this example is to have a flow for:
+* fetching a JSON report from an HTTP API
+* filtering its content
+* writing the result as a CSV file
 
-First, ensure you have the necessary dependencies (e.g., `noleme-flow-connect-http` and `noleme-flow-connect-tablesaw`).
+First, we'll need the `http` and `tablesaw` libraries:
 
-### 2. Building the Flow
-
-```java
-var flow = Flow
-    /* 1. Extract: Fetch raw JSON from an API */
-    .from(new HttpGetter())
-    
-    /* 2. Transform: Parse JSON into a Tablesaw Table */
-    .pipe(new TablesawJSONParser())
-    
-    /* 3. Transform: Apply domain logic using Tablesaw's fluent API */
-    .pipe(table -> table.where(table.numberColumn("revenue").isGreaterThan(1000)))
-    
-    /* 4. Load: Write the filtered data to a local CSV file */
-    .sink(new TablesawCSVWriter("output/high_revenue_report.csv"));
-
-Flow.runAsPipeline(flow);
+```xml
+<dependency>
+    <groupId>com.noleme</groupId>
+    <artifactId>noleme-flow-connect-http</artifactId>
+    <version>0.8.3</version>
+</dependency>
+<dependency>
+    <groupId>com.noleme</groupId>
+    <artifactId>noleme-flow-connect-tablesaw</artifactId>
+    <version>0.8.3</version>
+</dependency>
 ```
 
-## Reusability with Flow Fragments
-
-One of the key design goals of `noleme-flow` is the ability to compose larger pipelines from smaller, reusable fragments.
-
-### Defining a Fragment
-
-You can define a reusable sequence of operations as a `PipeSlice`.
+Then, the flow itself is a matter of putting the pieces together:
 
 ```java
-public class AnalyticsSlice extends PipeSlice<Table, Table> {
+var request = Input.key(HttpRequest.class);
+
+var flow = Flow
+    .from(request)
+    .pipe(new BasicHttpStreamer()) // sends the request, and returns the body as an InputStream
+    .pipe(new TablesawJSONParser())
+    .pipe(table -> table.where(table.numberColumn("revenue").isGreaterThan(1000)))
+    .sink(new TablesawCSVWrite("high-revenue.csv"))
+;
+```
+
+Now, we can run it with an actual request:
+
+```java
+var input = Input.of(request, HttpRequest.newBuilder(URI.create("https://my-api.com/report.json")).build());
+
+Flow.runAsPipeline(input, flow);
+```
+
+### Making It Reusable
+
+If several reports share the same processing, we can extract it as a [slice](/doc/06-flow-slices.md):
+
+```java
+public class RevenueByCategory extends PipeSlice<InputStream, Table>
+{
     @Override
-    public CurrentOut<Table> out(CurrentOut<Table> upstream) {
+    public CurrentOut<Table> out(CurrentOut<InputStream> upstream)
+    {
         return upstream
+            .pipe(new TablesawJSONParser())
             .pipe(table -> table.summarize("revenue", sum).by("category"))
-            .pipe(table -> table.sortDescendingOn("sum [revenue]"));
+            .pipe(table -> table.sortDescendingOn("Sum [revenue]"))
+        ;
     }
 }
 ```
 
-### Using the Fragment
+From there, it can be used with any source of `InputStream`, like a local file:
 
 ```java
 var flow = Flow
-    .from(() -> new TablesawCSVReader().extract())
-    .pipe(new AnalyticsSlice()) // Reusable logic
-    .sink(new TablesawCSVWriter("data/summary.csv"));
+    .from(new FileStreamer(), "data/report.json")
+    .pipe(new RevenueByCategory())
+    .sink(new TablesawCSVWrite("revenue-by-category.csv"))
+;
 ```
 
-## Error Handling in Practice
+### Handling Several Sources
 
-In real-world ETLs, external systems (APIs, Databases) can fail. Use `nonFatal` to prevent a single failing record or source from stopping the entire pipeline.
+Now, let us say we have a list of reports to go through, and we don't want an unavailable one to prevent the others from being processed.
+
+This is a good fit for a stream, along with [`nonFatal`](/doc/03-control-flow-interruption.md#nonfatal):
 
 ```java
-var flow = Flow
-    .from(Flow.nonFatal(new HttpGetter(), (exception) -> {
-        logger.error("Failed to fetch data", exception);
-    }))
-    .pipe(...)
-    .sink(...);
+/* Given a list of requests */
+var recipient = Flow
+    .from(() -> requests)
+    .stream(IterableGenerator::new).setMaxParallelism(4)
+    .pipe(Flow.nonFatal(
+        new BasicHttpStreamer(),
+        e -> logger.warn("Could not fetch report: {}", e.getMessage())
+    ))
+    .pipe(new RevenueByCategory()).asStream()
+    .accumulate(tables -> tables.stream().reduce(Table::append).orElseThrow())
+    .collect()
+;
+
+Table table = Flow.runAsParallel(recipient).get(recipient);
 ```
 
-By using `nonFatal`, if the `HttpGetter` fails, the downstream branch for that specific input will be skipped, but the rest of the flow (if it were part of a stream or had other sources) would continue.
-
-## Summary
-
-`noleme-flow` combined with its connectors provides a lightweight yet robust framework for data engineering. Whether you are doing simple file transformations or complex multi-source joins, the composition model ensures your logic remains modular and testable.
+Up to 4 reports will be fetched and processed at the same time, and the ones that couldn't be fetched are left out of the result.

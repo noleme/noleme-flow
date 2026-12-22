@@ -1,102 +1,191 @@
 # Building your Flow DAG
 
-The `Flow` class serves as the entry point for building your data processing graph. This chapter covers the fundamental methods used to structure your DAG.
+The `Flow` class is the entry point for building a graph: it offers methods for creating its first nodes, and each node then offers methods for adding more nodes downstream.
 
-## 1. Introducing Data
+> 💡 Be mindful of the import, `java.util.concurrent` also has a class named `Flow`, the one you want is `com.noleme.flow.Flow`.
 
-You can introduce data into your flow using the `from()` and `stream()` methods.
+## Introducing Data
 
 ### `from`
 
-`from()` is the standard way to start a flow from an `Extractor` or a fixed input.
+A standard flow starts with `Flow.from`, which returns a `Source` node.
+
+It accepts several types of arguments:
 
 ```java
-// From a simple Extractor
-var flow = Flow.from(() -> "Start data");
+/* An Extractor */
+var a = Flow.from(() -> "some data");
 
-// From a Transformer that takes a fixed input
-var flow2 = Flow.from(String::toUpperCase, "hello");
+/* A Transformer along with a static input, effectively using it as an Extractor */
+var b = Flow.from(new FileStreamer(), "data/my.csv");
+
+/* An identifier or a Key, the value will be provided upon running the flow */
+var c = Flow.<String>from("my_input");
+var d = Flow.from(Input.key(String.class));
 ```
+
+The last two are covered in the [runtime input section](/doc/04-runtime-management.md#input).
+`from` also accepts a `SourceSlice`, as described in the [slices section](/doc/06-flow-slices.md).
 
 ### `stream`
 
-`stream()` starts a stream flow from a `Generator`. This is useful for processing data that can be generated or iterated over.
+A stream flow starts with `Flow.stream`, which takes a function supplying a `Generator`:
 
 ```java
-// From a simple list of integers
 var flow = Flow.stream(() -> new IterableGenerator<>(List.of(1, 2, 3)));
 ```
 
-## 2. Transforming and Pushing Data
+A stream can also be initiated from an existing standard flow.
+Streams have [their own documentation section](/doc/05-streams-parallelism.md).
 
-Once data is in the flow, you can process it using `pipe()` and `sink()`.
+> 💡 `noleme-flow` doesn't provide any `Generator` implementation, `IterableGenerator` comes from the [`noleme-flow-connect-commons`](/doc/08-practical-usage-and-connectors.md) library.
+
+## Transforming and Dumping Data
 
 ### `pipe`
 
-`pipe()` is used to apply a `Transformer` to the data coming from an upstream node.
+`pipe` binds a `Transformer` to the current node:
 
 ```java
-var flow = Flow.from(() -> 1)
-    .pipe(i -> i + 1);
+var flow = Flow
+    .from(() -> 1)
+    .pipe(i -> i + 1)
+    .pipe(i -> "value: " + i)
+;
 ```
 
 ### `sink`
 
-`sink()` is used to end a branch of the flow by applying a `Loader`. It doesn't return a value that can be further processed.
+`sink` binds a `Loader` to the current node, and ends the branch: a `Sink` has no output so nothing can be added after it.
 
 ```java
-var flow = Flow.from(() -> 1)
-    .sink(System.out::println);
+var flow = Flow
+    .from(() -> 1)
+    .sink(System.out::println)
+;
 ```
 
-## 3. Advanced Node Operations
+### `driftSink`
+
+`driftSink` also binds a `Loader`, but returns the current node instead of the `Sink`, so you can keep going.
+Typical uses would be logging, or persisting an intermediate result.
+
+```java
+var flow = Flow
+    .from(() -> "data")
+    .driftSink(System.out::println)
+    .pipe(String::toUpperCase) // takes the output of the source, as if the driftSink wasn't there
+;
+```
+
+It should be noted that the `driftSink` is a branch of its own: there is no guarantee that it runs before the nodes that come next.
+
+### `into`
+
+`into` is the generic version of `pipe` and `sink`: given a `Transformer` it behaves like `pipe`, and given a `Loader` it behaves like `sink`.
+
+In practice you will want to stick to `pipe` and `sink`: a method reference, or a lambda made of a single method call (e.g. `s -> doStuff(s)`), could be either a `Transformer` or a `Loader`, and the compiler will refuse to pick one.
+The same goes for the static helpers `Flow.into`, `Flow.pipe`, `Flow.sink` and `Flow.join`, which do the same thing as their node counterparts.
+
+## Branching and Joining
+
+Any node output can be used several times, each use creates a new branch:
+
+```java
+var source = Flow.from(() -> 10);
+
+var branchA = source.pipe(i -> i * 2);
+var branchB = source.pipe(i -> i + 5);
+```
+
+Note that both branches receive the same instance.
+If it is mutable and one of the branches alters it, the other one may see the change.
 
 ### `join`
 
-`join()` allows you to merge two different branches of your DAG by applying a `BiTransformer`.
+`join` merges two branches with a `BiTransformer`:
 
 ```java
 var branchA = Flow.from(() -> 10);
 var branchB = Flow.from(() -> 20);
 
-var flow = branchA.join(branchB, (a, b) -> a + b);
-var result = flow.collect();
+var recipient = branchA
+    .join(branchB, (a, b) -> a + b)
+    .collect()
+;
 
-var output = Flow.runAsPipeline(branchA, branchB);
-Integer value = output.get(result);
+var output = Flow.runAsPipeline(recipient);
+
+System.out.println(output.get(recipient)); // prints 30
 ```
 
-### `into`
-
-`into()` is a more generic alternative to `pipe()` and `sink()`. It allows you to specify a node's connection explicitly.
-
-```java
-var source = Flow.from(() -> "Hello");
-var pipe = Flow.into(source, String::toUpperCase);
-```
-
-### `driftSink`
-
-`driftSink()` is a special method that allows you to attach a `Loader` to a node without ending its branch. The data continues to flow to subsequent nodes as if the `driftSink` weren't there. This is useful for logging or side-effects.
-
-```java
-var flow = Flow.from(() -> "data")
-    .driftSink(System.out::println) // Data still flows to the next pipe
-    .pipe(String::toUpperCase);
-
-var result = flow.collect();
-var output = Flow.runAsPipeline(flow);
-```
+A stream can be joined with a standard flow, see [the relevant section](/doc/05-streams-parallelism.md#joining-with-a-standard-flow).
 
 ### `after`
 
-The `after()` method allows you to specify execution order between nodes that do not have a direct data dependency. This is crucial for ensuring that certain side-effects or initialization steps happen before a node runs.
+`after` declares that a node has to wait for another one, without using its output.
+This can be useful when a node depends on a side effect, e.g. a table that needs to exist before we write in it:
 
 ```java
-var nodeA = Flow.from(() -> { /* perform initialization */ return null; });
-var nodeB = Flow.from(() -> "Main data");
+var init = Flow.from(() -> {
+    System.out.println("creating tables");
+    return true;
+});
+var flow = Flow.from(() -> "some data").pipe(String::toUpperCase);
 
-nodeB.after(nodeA); // nodeB will only run after nodeA has finished
+flow.after(init); // the pipe will only run once init is done
 ```
 
-`after()` must not create a cycle. Declaring that a node runs after its own direct downstream node fails immediately. A longer cycle, such as `a.after(b); b.after(c); c.after(a);` or a node declared after one of its indirect downstream nodes, is detected at compilation, which throws a `CompilationException`.
+There are a few things to keep in mind:
+* the constraint applies to the node you call `after` on, not to its whole branch: in the example above, the `Source` can still run before `init`
+* if the node we're waiting for ends up [interrupted](/doc/03-control-flow-interruption.md#interruption), it is considered done and the waiting node will run
+* it must not create a cycle: calling `after` with a direct downstream node fails immediately, longer cycles are detected at compilation, which throws a `CompilationException`
+
+> 🚨 `after` isn't reliable on stream nodes: a `StreamPipe` ignores it, and a `StreamGenerator` only takes it into account with the `ParallelRuntime`.
+> If a stream has to wait for something, a workaround is to start it from a standard node, and call `after` on that node.
+
+## Collecting Data
+
+### `collect`
+
+`collect` marks the output of a node as something we want to recover once the flow has run, it returns a `Recipient`.
+It is only available on standard flows, streams have to go through an [accumulator](/doc/05-streams-parallelism.md#accumulating) first.
+
+### `sample`
+
+`sample` does the same thing, but returns the current node instead of the `Recipient`.
+
+Both are covered in the [runtime output section](/doc/04-runtime-management.md#output).
+
+## Adapters
+
+### `Flow.aggregate`
+
+`Flow.aggregate` takes an actor working on a single item, and returns one that works on a collection of them:
+
+```java
+var flow = Flow
+    .from(() -> List.of("a", "bb", "ccc"))
+    .pipe(Flow.aggregate((String s) -> s.length())) // outputs a list containing 1, 2 and 3
+;
+```
+
+It accepts `Transformer`, `BiTransformer` and `Loader` actors, and is a simple alternative to a stream when the whole collection already sits in memory.
+
+### `Flow.nonFatal`
+
+`Flow.nonFatal` wraps an actor so that its exceptions don't stop the whole flow, it is covered in the [error handling section](/doc/03-control-flow-interruption.md#nonfatal).
+
+## What Gets Compiled
+
+When you run or compile a flow, you only need to provide one of its nodes: the compiler explores the graph from there, in both directions.
+
+```java
+var source = Flow.from(() -> 1);
+var branchA = source.pipe(i -> i + 1).sink(System.out::println);
+var branchB = source.pipe(i -> i + 2).sink(System.out::println);
+
+Flow.runAsPipeline(branchA); // runs both branches, they are part of the same graph
+```
+
+If you have several graphs that aren't connected to each other, you can provide one node from each: `Flow.runAsPipeline(flowA, flowB)`.

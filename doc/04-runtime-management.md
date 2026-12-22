@@ -1,87 +1,174 @@
 # Runtime Management
 
-A `noleme-flow` DAG is not just a static structure; it interacts with its environment at runtime through input and output management. This chapter explains how to provide data to your flows and how to retrieve results.
+Once a graph is ready, it can be compiled into a `FlowRuntime`, which accepts an `Input` and returns an `Output`.
 
-## Runtime Input
+## Running a Flow
 
-You can provide inputs to a flow at the moment of execution. This is particularly useful for parameterizing your DAGs.
-
-### The `Input` Component
-
-The `Input` component acts as a container for values that can be accessed by the flow's nodes. You can create an `Input` and fill it with values associated with keys or string identifiers.
+The simplest way to run a flow is to use one of the `Flow.runAs` methods, they compile the graph and run it immediately:
 
 ```java
-// Using keys
-var myKey = Input.key(String.class);
-var input = Input.of(myKey, "some value");
+var flow = Flow.from(() -> 1).sink(System.out::println);
 
-// Using identifiers
-var input2 = Input.of("my_id", 42)
-    .and("another_id", "hello");
+/* Runs nodes one after another, on the current thread */
+Flow.runAsPipeline(flow);
+
+/* Runs nodes in parallel, with one thread per available processor */
+Flow.runAsParallel(flow);
+
+/* Runs nodes in parallel, with a pool of 4 threads */
+Flow.runAsParallel(4, flow);
 ```
 
-### Dynamic `from`
+More details on the parallel runtime can be found in [its own section](/doc/05-streams-parallelism.md#parallel-runtime).
 
-You can start a flow branch that expects an input from the `Input` component using `Flow.from()`.
+### Compiling Once, Running Many Times
+
+If a flow has to run several times, you can use the compiler directly and hold on to the resulting runtime:
 
 ```java
-var flow = Flow.from("input_identifier")
-    .pipe(String::toUpperCase);
+var name = Input.key(String.class);
+var flow = Flow
+    .from(name)
+    .pipe(n -> "Hello " + n)
+    .sink(System.out::println)
+;
 
-// At runtime:
-var input = Input.of("input_identifier", "hello");
-var output = Flow.runAsPipeline(input, flow);
+var runtime = new PipelineCompiler().compile(flow);
+
+runtime.run(Input.of(name, "Alice"));
+runtime.run(Input.of(name, "Bob"));
 ```
 
-## Runtime Output
+Each run has its own state, but actors are shared between runs: if you wrote a stateful actor, its state will carry over.
 
-Retrieving data from a running flow is done through the `Output` component and the concept of `Recipient`.
+## Input
 
-### Collecting Results
+The `Input` is a container for values that are only known when running the flow.
 
-To mark a node's output for collection, use the `collect()` method. It returns a `Recipient` which can be used to retrieve the value from the `Output` object after the flow has run.
+### By Key
+
+The preferred way is to use a `Key`, which holds the type of the expected value:
 
 ```java
-var flow = Flow.from(() -> 42);
-var recipient = flow.collect();
+var path = Input.key(String.class);
+
+var flow = Flow
+    .from(path)
+    .pipe(new FileStreamer())
+    .sink(stream -> stream.transferTo(System.out))
+;
+
+Flow.runAsPipeline(Input.of(path, "data/my.csv"), flow);
+```
+
+A key is identified by its instance, so the one used in `from` has to be the one used in the `Input`.
+As a result, a class exposing a flow will typically expose its keys as well.
+
+### By Identifier
+
+You can also use a `String` as identifier, in which case you have to provide the type yourself:
+
+```java
+var flow = Flow
+    .<String>from("my_input")
+    .pipe(String::toUpperCase)
+    .sink(System.out::println)
+;
+
+Flow.runAsPipeline(Input.of("my_input", "hello"), flow);
+```
+
+Nothing checks that the value has the right type here, so a mismatch will only surface as a failed run, caused by a `ClassCastException`.
+
+### Multiple Values
+
+Values can be chained with the `and` method, and both flavours can be mixed:
+
+```java
+var count = Input.key(Integer.class);
+
+var input = Input.of(count, 42)
+    .and("some_id", "some value")
+    .and("other_id", 12.3)
+;
+```
+
+> 🚨 `and` modifies the current `Input` instead of returning a copy, so avoid sharing an instance that is still being altered.
+
+If a flow requires an input that wasn't provided, the run fails with a `RunException`.
+Note that a `null` value is refused when building the `Input`, an `Optional` is a possible alternative if a value can be missing.
+
+## Output
+
+The `Output` is what you get from a run, it aggregates:
+* all values collected via `collect` and `sample`
+* the start and end time of the run
+
+### `collect`
+
+The `collect` method returns a `Recipient`, which can then be used for recovering the value from the `Output`:
+
+```java
+var recipient = Flow
+    .from(() -> 42)
+    .collect()
+;
+
+var output = Flow.runAsPipeline(recipient);
+
+Integer value = output.get(recipient); // the type is inferred from the recipient
+```
+
+You can also provide a name, and use it for retrieving the value:
+
+```java
+var flow = Flow
+    .from(() -> 42)
+    .collect("my_result")
+;
 
 var output = Flow.runAsPipeline(flow);
-Integer value = output.get(recipient); // value is 42
+
+Integer value = output.get("my_result", Integer.class);
+Object untyped = output.get("my_result");
 ```
 
-You can also name your collections for easier retrieval:
+Names have to be unique within a graph, if two nodes are collected under the same name one of them will overwrite the other.
+
+If nothing was collected for a given recipient or name (e.g. because of [an interruption](/doc/03-control-flow-interruption.md#interruption)), `get` returns `null`.
+You can use `has` to distinguish between a missing value and a value that is actually `null`.
+
+### `sample`
+
+`sample` collects the output of a node under a given name, but returns the node itself.
+It is mostly useful for peeking at intermediate values, for debugging or testing purposes:
 
 ```java
-flow.collect("my_result");
-
-var output = Flow.runAsPipeline(flow);
-Integer value = (Integer) output.get("my_result");
-```
-
-### Sampling (Experimental)
-
-Sampling allows you to inspect the data flowing through a node without necessarily making it a final output of the flow. This is often used for debugging or monitoring.
-
-`sample(name)` collects the node's value under `name`, like `collect(name)` does, but returns the node itself, so the flow can go on from it. It is available on `Source`, `Pipe`, `Join` and `StreamAccumulator`.
-
-```java
-var flow = Flow.from(() -> 1)
-    .sample("raw")              // collected as "raw", the flow goes on
+var flow = Flow
+    .from(() -> 1)
+    .sample("raw")
     .pipe(i -> i * 10)
-    .collect("result");
+    .collect("result")
+;
 
 var output = Flow.runAsPipeline(flow);
+
 output.get("raw");    // 1
 output.get("result"); // 10
 ```
 
-### The `Output` Object
+It is available on `Source`, `Pipe`, `Join` and `StreamAccumulator` nodes.
 
-The `Output` object returned by `Flow.runAs...` contains:
-* The collected values (accessible via `Recipient` or identifier).
-* Execution metadata, such as `startTime()`, `endTime()`, and `elapsedTime()`.
+### Execution Time
+
+The `Output` keeps track of when the run started and ended:
 
 ```java
-var output = Flow.runAsPipeline(flow);
-System.out.println("Execution took: " + output.elapsedTimeString());
+var output = Flow.runAsPipeline(Flow.from(() -> 42));
+
+Instant start = output.startTime();
+Instant end = output.endTime();
+Duration elapsed = output.elapsedTime();
+
+System.out.println("Ran in " + output.elapsedTimeString()); // e.g. "Ran in 1min, 12s, 345ms"
 ```

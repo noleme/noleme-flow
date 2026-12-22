@@ -1,56 +1,124 @@
 # Design & Composition
 
-`noleme-flow` is designed around the idea that data processing logic should be expressed as a Directed Acyclic Graph (DAG) of discrete "actions". This approach allows for a clean separation between the definition of the flow and its execution, while enabling high levels of code reuse through a powerful composition model.
+The core idea of `noleme-flow` is to describe a data processing program as a DAG of "actions", and to leave the question of how that graph gets executed to a separate component.
 
-## The Core Concept: Actions as Nodes
+There are three things to know about, each covered in the following sections:
+* actors: the functions holding your business logic
+* nodes: what the graph is made of, each node binds an actor to its upstream and downstream
+* compilers and runtimes: what turns a graph into something that can `run`
 
-At its heart, a flow is a collection of nodes, each representing a specific action in your data pipeline. These actions mirror the standard ETL (Extract, Transform, Load) process:
+## Actors
 
-* **`Extractor`**: Responsible for introducing data into the flow. It typically acts as a connector to external data sources (databases, files, APIs).
-* **`Transformer`**: Manipulates data received from upstream nodes. It can alter the data, filter it, or produce entirely new data based on its input.
-* **`Loader`**: Handles the output of the flow, dumping data into a destination (e.g., writing to a file, updating a database).
+Actors are the functions you provide, they mirror the steps of an ETL process.
+Each of them is an interface with a single method (`Generator` being the exception, with two), so lambdas and method references are perfectly valid actors.
 
-Beyond these core types, `noleme-flow` introduces specialized actions for handling streams:
+| actor                      | role                                                 | signature                                   |
+|----------------------------|------------------------------------------------------|---------------------------------------------|
+| `Extractor<T>`             | introduces data into the flow                        | `T extract()`                               |
+| `Transformer<I, O>`        | alters data, or infers new data from it              | `O transform(I input)`                      |
+| `BiTransformer<I1, I2, O>` | merges data coming from two flows                    | `O transform(I1 input1, I2 input2)`         |
+| `Loader<T>`                | dumps data out of the flow                           | `void load(T input)`                        |
+| `Generator<O>`             | gradually introduces data, one item at a time        | `boolean hasNext()` and `O generate()`      |
+| `Accumulator<I, O>`        | gathers all items from a stream into a single output | `O accumulate(Collection<I> input)`         |
 
-* **`Generator`**: Gradually introduces data into the flow (e.g., iterating through a collection or reading an `InputStream`).
-* **`Accumulator`**: Collects all outputs from a stream flow and transitions back to a standard flow once the stream is exhausted.
+The last two are related to stream flows, they are covered in the [streams section](/doc/05-streams-parallelism.md).
 
-## The Composition Model: Pipelines as Building Blocks
+An actor doesn't know anything about the graph it is used in, it only concerns itself with its input and its output.
+As a result, a given actor can be reused across any number of flows, and can be unit-tested without involving `noleme-flow` at all.
 
-The true power of `noleme-flow` lies in its **composition model**. A pipeline is not just a sequence of steps; it is a node itself that can be reused and integrated into larger, more complex graphs.
-
-### Nodes and Pipelines
-
-Every step you define in a flow results in a node. By chaining these nodes using methods like `.pipe()`, `.join()`, or `.into()`, you are building a graph.
+A typical reusable actor may look like this:
 
 ```java
-var flow = Flow
-    .from(() -> "hello")
-    .pipe(String::toUpperCase)
-    .sink(System.out::println);
+public class Multiplier implements Transformer<Integer, Integer>
+{
+    private final int factor;
+
+    public Multiplier(int factor)
+    {
+        this.factor = factor;
+    }
+
+    @Override
+    public Integer transform(Integer input)
+    {
+        return input * this.factor;
+    }
+}
 ```
 
-In this example, each call adds a node to the graph. But what if you have a complex sequence of transformations that you want to use in multiple places?
+All actors are allowed to throw any `Exception`, see the [error handling section](/doc/03-control-flow-interruption.md#error-handling) for what happens when they do.
 
-### Reusability through Slices
+> 💡 The `ExtractionException`, `TransformationException`, `LoadingException`, `GenerationException` and `AccumulationException` types used to be the only checked exceptions an actor could throw.
+> They are still available, but there is no longer any obligation to use them.
 
-`noleme-flow` provides "Slices" (`SourceSlice`, `PipeSlice`, `SinkSlice`) which allow you to bundle fragments of a DAG. These slices can then be injected into other flows, making your data processing logic highly modular and reusable.
+## Nodes
 
-Think of it as building small, specialized pipelines that can be snapped together to form a larger system. This encourages:
+Binding an actor to a flow creates a node, and this is how the graph gets built:
 
-* **DRY (Don't Repeat Yourself)**: Define common transformation logic once and reuse it across different flows.
-* **Testability**: Small, focused slices are easier to test in isolation.
-* **Readability**: High-level flows become easier to understand when they are composed of well-named, logical components.
+```java
+var source = Flow.from(() -> 2);          // a Source node, holding an Extractor
+var doubled = source.pipe(i -> i * 2);    // a Pipe node, holding a Transformer
+var squared = source.pipe(i -> i * i);    // another Pipe node, source now has two downstream nodes
+var sum = doubled.join(squared, Integer::sum); // a Join node, holding a BiTransformer
+sum.sink(System.out::println);            // a Sink node, holding a Loader
+```
+
+```mermaid
+flowchart LR
+
+SOURCE(source):::source
+DOUBLED(doubled):::pipe
+SQUARED(squared):::pipe
+SUM(sum):::pipe
+SINK(sink):::sink
+
+SOURCE --> DOUBLED --> SUM
+SOURCE --> SQUARED --> SUM
+SUM --> SINK
+
+classDef source stroke:yellow;
+classDef pipe stroke:#0f0;
+classDef sink stroke:#f00;
+```
+
+Nodes come in two families, depending on whether they handle a single value or a stream of values:
+* standard nodes: `Source`, `Pipe`, `Join`, `Sink`
+* stream nodes: `StreamGenerator`, `StreamPipe`, `StreamJoin`, `StreamSink`, with `StreamAccumulator` standing in between, as it takes a stream and outputs a single value
+
+You will rarely need to name these types, `var` does a good job of keeping them out of the way.
+What is worth knowing is the contracts they share:
+* `CurrentOut` is any node which output can be used by another node
+* `FlowOut` is a `CurrentOut` with a single value, this is where you will find `stream` and `collect`
+* `StreamOut` is a `CurrentOut` with a stream of values, this is where you will find `accumulate`
+
+The available methods are covered in the [DAG building section](/doc/02-dag-building.md).
+
+## Composition
+
+Since nodes are regular java objects, a portion of graph can be produced by a method, assigned to a variable, passed around, and expanded upon by another portion of your program.
+
+When a sequence of nodes needs to be reused across flows, `noleme-flow` offers a dedicated construct: slices.
+They are covered in the [slices section](/doc/06-flow-slices.md).
 
 ## Compilation and Runtime
 
-Once you have defined your DAG, it needs to be "compiled" into a runnable instance. This is handled by a `FlowCompiler`.
+A graph doesn't do anything on its own, it has to be compiled into a `FlowRuntime` by a `FlowCompiler`.
 
-The compiler analyzes the graph and produces a `FlowRuntime`. Depending on the compiler used, the runtime can exhibit different execution properties:
+At the time of this writing, there are two available implementations:
+* the `PipelineCompiler` produces a serial `PipelineRuntime`, it runs one node after another on the calling thread
+* the `ParallelCompiler` produces a `ParallelRuntime`, it runs any node that can satisfy its input on a thread pool
 
-* **`PipelineRuntime`**: Executes nodes serially, ensuring each node's input is satisfied before it runs.
-* **`ParallelRuntime`**: Attempts to run nodes in parallel whenever their dependencies are met, leveraging multi-core architectures for better performance.
+The graph has no knowledge of the runtime, so the same flow can be run by either of them:
 
-This separation of definition and execution means you can define your logic once and decide at runtime whether it should run serially or in parallel, simply by choosing a different compiler.
+```java
+var flow = Flow
+    .from(() -> 1)
+    .pipe(i -> i + 1)
+    .sink(System.out::println)
+;
 
-To see how these concepts are applied in the real world with concrete connectors, check the [Practical Usage & Connectors](08-practical-usage-and-connectors.md) chapter.
+Flow.runAsPipeline(flow);
+Flow.runAsParallel(flow);
+```
+
+There is more to be said about running flows, which we'll cover in the [runtime management section](/doc/04-runtime-management.md).
