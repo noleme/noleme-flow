@@ -180,6 +180,8 @@ A more thorough look at the library's features can be found in the following doc
 * [Advanced Features](doc/07-advanced-features.md)
 * [Practical Usage & Connectors](doc/08-practical-usage-and-connectors.md)
 
+The decisions behind the library's design are documented as [Architecture Decision Records](adr/README.md).
+
 ## V. Dev Installation
 
 This project will require you to have the following:
