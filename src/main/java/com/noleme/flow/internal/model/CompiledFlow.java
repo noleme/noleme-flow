@@ -1,5 +1,7 @@
 package com.noleme.flow.internal.model;
 
+import com.noleme.flow.DeadLetter;
+import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.state.FlowFingerprint;
 import com.noleme.flow.state.StepId;
 
@@ -39,6 +41,7 @@ import java.util.stream.Stream;
  *              an accumulation or any other step that nothing takes goes on to its own end, and isn't there
  * @param times for the generator of each stream that is given a time, the {@link Step.ItemTime} step that tells it. A stream
  *              made from the items of others takes its times from theirs, and isn't there
+ * @param letters for each step whose failures don't fail the run, what is told of them
  */
 public record CompiledFlow(
     Map<NodeId, Step> steps,
@@ -50,7 +53,8 @@ public record CompiledFlow(
     Map<NodeId, Integer> consumers,
     Map<NodeId, NodeId> stops,
     Map<NodeId, List<NodeId>> users,
-    Map<NodeId, NodeId> times
+    Map<NodeId, NodeId> times,
+    Map<NodeId, Loader<DeadLetter<Object>>> letters
 )
 {
     public CompiledFlow
@@ -65,6 +69,7 @@ public record CompiledFlow(
         stops = Map.copyOf(stops);
         users = Map.copyOf(users);
         times = Map.copyOf(times);
+        letters = Map.copyOf(letters);
     }
 
     /**

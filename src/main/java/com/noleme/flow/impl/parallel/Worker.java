@@ -1,12 +1,16 @@
 package com.noleme.flow.impl.parallel;
 
+import com.noleme.flow.DeadLetter;
 import com.noleme.flow.actor.generator.Generator;
+import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.execution.StepExecution;
+import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.io.input.Input;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
 
@@ -20,6 +24,7 @@ final class Worker implements Runnable
     private final List<Object> inputs;
     private final Optional<Generator<?>> generator;
     private final Input input;
+    private final Map<NodeId, Loader<DeadLetter<Object>>> letters;
     private final Consumer<Report> reports;
     /* Guarded by this, which is never held while the step runs: the thread running the step, while it does */
     private Thread thread;
@@ -30,14 +35,16 @@ final class Worker implements Runnable
      * @param inputs what the step takes
      * @param generator for a generator activation, the generator, unless the step has to create it
      * @param input the run's
+     * @param letters the flow's
      */
-    Worker(Slot slot, Step step, List<Object> inputs, Optional<Generator<?>> generator, Input input, Consumer<Report> reports)
+    Worker(Slot slot, Step step, List<Object> inputs, Optional<Generator<?>> generator, Input input, Map<NodeId, Loader<DeadLetter<Object>>> letters, Consumer<Report> reports)
     {
         this.slot = slot;
         this.step = step;
         this.inputs = inputs;
         this.generator = generator;
         this.input = input;
+        this.letters = letters;
         this.reports = reports;
     }
 
@@ -52,7 +59,10 @@ final class Worker implements Runnable
         Report report = new Report.Skipped(this.slot);
         try {
             if (this.begin())
-                report = new Report.Ran(StepExecution.execute(this.step, this.slot, this.inputs, this.input, this.generator));
+            {
+                var outcome = StepExecution.execute(this.step, this.slot, this.inputs, this.input, this.generator);
+                report = new Report.Ran(StepExecution.absorb(outcome, this.step, this.inputs, this.letters));
+            }
         }
         catch (Throwable e) {
             report = new Report.Threw(this.slot, e);

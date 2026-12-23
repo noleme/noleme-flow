@@ -1,7 +1,9 @@
 package com.noleme.flow.node;
 
+import com.noleme.flow.DeadLetter;
 import com.noleme.flow.FlowIn;
 import com.noleme.flow.FlowOut;
+import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.slice.SliceApplication;
 
 import java.util.List;
@@ -83,6 +85,13 @@ public sealed interface Node extends Comparable<Node> permits AbstractNode, Flow
      * @return the list of related nodes, read-only
      */
     List<Node> getRelated();
+
+    /**
+     * Returns what is told of the failures of the node's step, if {@code nonFatal(…)} said that they don't fail the run.
+     *
+     * @return empty if they do
+     */
+    Optional<Loader<DeadLetter<Object>>> getLetters();
 
     @Override
     default int compareTo(Node o)

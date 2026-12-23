@@ -363,7 +363,7 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      * The fallback only runs if it's needed. As any actor, it may fail, which fails the run, or interrupt, which skips what
      * follows. A node that returned null wasn't skipped.
      * <p>
-     * This isn't about failures, unless {@link Flow#nonFatal} turns them into interruptions.
+     * This isn't about failures, unless {@link Pipe#nonFatal() nonFatal()} turns them into interruptions.
      *
      * @param fallback gives the value to go on with
      * @return the resulting node, whose value is this node's, or the fallback's

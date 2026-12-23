@@ -190,7 +190,7 @@ class FailureContractTest
         var absorbed = new CopyOnWriteArrayList<Exception>();
         var thrown = new AtomicReference<Exception>();
         var flow = runtime.compile(Flow.from(() -> List.of(1, 2, 3)).stream(IterableGenerator::new)
-            .sink(Flow.nonFatal((Integer i) -> {
+            .sink(i -> {
                 if (i > 1)
                     return;
                 waiting.countDown();
@@ -200,7 +200,7 @@ class FailureContractTest
                 catch (InterruptedException e) {
                     throw thrownWhenInterrupted.apply(e);
                 }
-            }, absorbed::add))
+            }).nonFatal(letter -> absorbed.add(letter.cause()))
         );
         var caller = Thread.ofPlatform().start(() -> {
             try {

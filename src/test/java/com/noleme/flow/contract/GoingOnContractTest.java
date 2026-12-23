@@ -89,8 +89,8 @@ class GoingOnContractTest
         Assertions.assertInstanceOf(IOException.class, error.getCause());
 
         Assertions.assertEquals(Optional.empty(), result(runtime, skipped().orElse(() -> { throw interrupt(); }).pipe(i -> i + 1)));
-        Assertions.assertEquals(Optional.empty(), result(runtime, skipped().orElse(Flow.nonFatal(failing)).pipe(i -> i + 1)));
-        Assertions.assertEquals(Optional.of(9), result(runtime, skipped().orElse(Flow.nonFatal(failing)).orElse(this.fallback(9))));
+        Assertions.assertEquals(Optional.empty(), result(runtime, skipped().orElse(failing).nonFatal().pipe(i -> i + 1)));
+        Assertions.assertEquals(Optional.of(9), result(runtime, skipped().orElse(failing).nonFatal().orElse(this.fallback(9))));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -103,7 +103,7 @@ class GoingOnContractTest
         Assertions.assertThrows(RunException.class, () -> runtime.run(Flow.from(failing).or(Flow.from(() -> 9))));
         Assertions.assertEquals(0, this.fallbacks.get());
 
-        Assertions.assertEquals(Optional.of(9), result(runtime, Flow.from(Flow.nonFatal(failing)).orElse(this.fallback(9))));
+        Assertions.assertEquals(Optional.of(9), result(runtime, Flow.from(failing).nonFatal().orElse(this.fallback(9))));
     }
 
     /* The first one is taken even if the other is there long before */

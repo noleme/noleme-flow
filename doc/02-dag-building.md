@@ -216,10 +216,6 @@ var flow = Flow
 
 It accepts `Transformer` and `BiTransformer` actors, and is a simple alternative to a stream when the whole collection already sits in memory.
 
-### `Flow.nonFatal`
-
-`Flow.nonFatal` wraps an actor so that its exceptions don't stop the whole flow, it is covered in the [error handling section](/doc/03-control-flow-interruption.md#nonfatal).
-
 ## What Gets Compiled
 
 When you run or compile a flow, you only need to provide one of its nodes: the compiler explores the graph from there, in both directions.

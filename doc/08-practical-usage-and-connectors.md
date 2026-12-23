@@ -104,10 +104,7 @@ This is a good fit for a stream, along with [`nonFatal`](/doc/03-control-flow-in
 var recipient = Flow
     .from(() -> addresses)
     .stream(IterableGenerator::new).setMaxParallelism(4)
-    .open(Flow.nonFatal(
-        FlowHttp.get(client),
-        e -> logger.warn("Could not fetch report: {}", e.getMessage())
-    ))
+    .open(FlowHttp.get(client)).nonFatal(letter -> logger.warn("Could not fetch {}: {}", letter.value(), letter.cause().getMessage()))
     .pipe(REVENUE_BY_CATEGORY)
     .accumulate(tables -> tables.stream().reduce(Table::append).orElseThrow())
     .collect()

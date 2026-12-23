@@ -165,11 +165,11 @@ class RandomSkipsTest
             switch (this.random.nextInt(10)) {
                 case 0, 1 -> this.tell(name, step.node.interruptIf(i -> Math.floorMod(i, 3) == rest), step.streams, step.after, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest), step.name + " unless it's " + rest + " modulo 3");
                 case 2 -> {
-                    var node = step.node.pipe(Flow.nonFatal((Integer i) -> {
+                    var node = step.node.pipe(i -> {
                         if (Math.floorMod(i, 3) == rest)
                             throw new IOException("unreachable");
                         return i + 1;
-                    }));
+                    }).nonFatal();
                     this.tell(name, node, step.streams, step.after, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest).map(i -> i + 1), step.name + " + 1, which fails if it's " + rest + " modulo 3");
                 }
                 case 3 -> this.tell(name, step.node.join(other.node, Integer::sum), inner.streams, both, item -> step.of(item).flatMap(left -> other.of(item).map(right -> left + right)), step.name + " + " + other.name);

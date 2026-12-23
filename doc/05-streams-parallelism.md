@@ -233,7 +233,7 @@ For the results of a window it has to be the latter, as [the first one is the co
 There are a few things to keep in mind:
 * a callback has to be quick and thread-safe, as it runs on the runtime's own thread, possibly at the same time as `next` ; in the example above it only records the message, and the generator does the rest from `next` and `close`
 * `close` is called after the last callback, and an exception thrown by a callback makes the run fail
-* an item that always fails would make every run fail in turn, wrapping the actor with [`nonFatal`](/doc/03-control-flow-interruption.md#nonfatal) is a way out: the item is interrupted, hence done
+* an item that always fails would make every run fail in turn, calling [`nonFatal`](/doc/03-control-flow-interruption.md#nonfatal) on the step that fails is a way out: the item is interrupted, hence done
 * accumulating an endless stream keeps all of its items from being done until the run ends, you will want to end it with a `sink` instead
 
 ### Starting Over Within a Run
