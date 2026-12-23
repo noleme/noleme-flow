@@ -118,7 +118,7 @@ class RelatedStreamTest
 
     private static void read(RelatedStream stream, int second)
     {
-        stream.timed(stream.open(), Optional.of(Instant.ofEpochSecond(second)));
+        stream.timed(stream.open(Optional.empty()), Optional.of(Instant.ofEpochSecond(second)));
     }
 
     private RelatedStream stream(String name, Duration lateness)

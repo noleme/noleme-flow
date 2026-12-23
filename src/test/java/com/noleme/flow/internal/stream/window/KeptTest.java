@@ -95,7 +95,7 @@ class KeptTest
     private static List<RelatedItem> items(int... seconds)
     {
         var stream = new RelatedStream(GENERATOR, Optional.empty(), InstantSource.system());
-        return IntStream.of(seconds).mapToObj(second -> stream.openAt(second(second))).toList();
+        return IntStream.of(seconds).mapToObj(second -> stream.openAt(second(second), Optional.empty())).toList();
     }
 
     private static Instant second(long seconds)

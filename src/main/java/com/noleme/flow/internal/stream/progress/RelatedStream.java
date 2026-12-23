@@ -61,6 +61,8 @@ public final class RelatedStream
     /* If it has no life of its own, those that use it: it ends once none that has one can */
     private final List<RelatedStream> users = new ArrayList<>();
     private final List<Gate> gates = new ArrayList<>();
+    /* Of its steps that wait for others */
+    private final List<LaneOrder> orders = new ArrayList<>();
     private final List<Limit> limits = new ArrayList<>();
     /* The streams whose items look into it, and how many items it opened since it's further than those need */
     private final List<Looker> lookers = new ArrayList<>();
@@ -128,6 +130,11 @@ public final class RelatedStream
     public void add(Gate gate)
     {
         this.gates.add(gate);
+    }
+
+    public void add(LaneOrder order)
+    {
+        this.orders.add(order);
     }
 
     /**
@@ -206,11 +213,12 @@ public final class RelatedStream
     /**
      * Opens its next item, whose time isn't known.
      */
-    public RelatedItem open()
+    public RelatedItem open(Optional<Object> lane)
     {
-        var item = new RelatedItem(this, new Scope.Item(Scope.ROOT, this.generator, this.items++));
+        var item = new RelatedItem(this, new Scope.Item(Scope.ROOT, this.generator, this.items++), lane);
         this.running++;
         this.open.put(item.index(), item);
+        this.orders.forEach(order -> order.opened(item));
         this.ahead = this.lookers.stream().anyMatch(looker -> looker.hasEnough(this.watermark)) ? this.ahead + 1 : 0;
         return item;
     }
@@ -218,9 +226,9 @@ public final class RelatedStream
     /**
      * Opens its next item, made from those of others, which tell its time.
      */
-    public RelatedItem openAt(Instant time)
+    public RelatedItem openAt(Instant time, Optional<Object> lane)
     {
-        var item = this.open();
+        var item = this.open(lane);
         item.follows(this.watermark);
         this.told++;
         this.setTime(item, time);

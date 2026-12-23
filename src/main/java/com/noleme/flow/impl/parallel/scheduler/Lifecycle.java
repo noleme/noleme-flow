@@ -51,19 +51,38 @@ final class Lifecycle implements Slots.Listener
     @Override
     public void isMet(Slot slot)
     {
-        if (!this.groups.mustWait(slot))
-        {
+        if (this.mustWait(slot, false))
+            this.slots.hold(slot);
+        else
             this.run(slot);
-            return;
-        }
-        this.slots.hold(slot);
-        this.streams.mayRest(this.streams.rootItemOf(slot).orElseThrow());
+    }
+
+    @Override
+    public boolean mustWaitToSkip(Slot slot)
+    {
+        return this.mustWait(slot, true);
+    }
+
+    private boolean mustWait(Slot slot, boolean isSkipped)
+    {
+        boolean mustWait = this.groups.mustWait(slot, isSkipped);
+        if (mustWait)
+            this.streams.mayRest(this.streams.rootItemOf(slot).orElseThrow());
+        return mustWait;
     }
 
     /**
-     * Nothing keeps a slot from running any more, another stream included.
+     * A slot that waited for another stream, or for its turn, doesn't any more.
      */
-    void run(Slot slot)
+    void resume(Slot slot)
+    {
+        if (this.slots.isSkipped(slot))
+            this.slots.end(slot, Ending.BLOCKED);
+        else
+            this.run(slot);
+    }
+
+    private void run(Slot slot)
     {
         this.slots.release(slot);
         this.streams.rootItemOf(slot).ifPresent(OpenItem::slotReleased);

@@ -21,7 +21,9 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -32,6 +34,7 @@ import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The state of a group of related streams during a run: which ones are over, how far each has got, what windows keep of
@@ -148,7 +151,27 @@ public final class StreamGroup
                 needs.add(new WaitingStep.Need(this.gate(step, flow), distance));
         }
         if (!needs.isEmpty())
-            this.waits.put(id, new WaitingStep(id, this.streamOf(id, flow), needs, this.changes));
+            this.waits.put(id, new WaitingStep(id, this.streamOf(id, flow), needs, goesOnAfter(id, flow), this.changes));
+    }
+
+    /**
+     * @return whether something in an item that skips the step can run after it
+     */
+    private static boolean goesOnAfter(NodeId step, CompiledFlow flow)
+    {
+        Optional<NodeId> stream = flow.generatorOf(step);
+        Set<NodeId> seen = new HashSet<>();
+        Deque<NodeId> left = new ArrayDeque<>(List.of(step));
+        while (!left.isEmpty())
+        {
+            NodeId next = left.poll();
+            if (!seen.add(next) || Stream.iterate(flow.generatorOf(next), Optional::isPresent, inner -> flow.enclosingOf(inner.get())).noneMatch(stream::equals))
+                continue;
+            if (flow.steps().get(next) instanceof Step.FirstOf || flow.steps().get(next) instanceof Step.Accumulate)
+                return true;
+            left.addAll(flow.dependents().getOrDefault(next, List.of()));
+        }
+        return false;
     }
 
     private RelatedStream streamOf(NodeId step, CompiledFlow flow)
@@ -177,10 +200,10 @@ public final class StreamGroup
     /**
      * A generator yielded an item.
      */
-    public RelatedItem generated(NodeId generator)
+    public RelatedItem generated(NodeId generator, Optional<Object> lane)
     {
         this.hadItems = true;
-        var item = this.streams.get(generator).open();
+        var item = this.streams.get(generator).open(lane);
         this.back(generator);
         return item;
     }
@@ -334,11 +357,12 @@ public final class StreamGroup
 
     /**
      * @param step a step that waits for other streams, whose item is there
+     * @param isSkipped whether it won't run, as something before it was skipped: its item only waits for its turn
      * @return whether it has to wait: a {@link Change.Resumed} or a {@link Change.Abandoned} then comes
      */
-    public boolean mustWait(RelatedItem item, NodeId step)
+    public boolean mustWait(RelatedItem item, NodeId step, boolean isSkipped)
     {
-        return item.hasTime() && this.waits.get(step).mustWait(item);
+        return this.waits.get(step).mustWait(item, isSkipped);
     }
 
     /**
@@ -375,6 +399,7 @@ public final class StreamGroup
     public void abandoned(RelatedItem item, NodeId step)
     {
         Optional.ofNullable(this.gates.get(step)).ifPresent(gate -> gate.miss(item.index()));
+        Optional.ofNullable(this.waits.get(step)).ifPresent(wait -> wait.passed(item));
     }
 
     /**
@@ -385,6 +410,10 @@ public final class StreamGroup
     public void abandoned(RelatedItem item, Predicate<NodeId> isAbandoned)
     {
         item.stream().abandoned(item, isAbandoned);
+        this.waits.forEach((step, wait) -> {
+            if (isAbandoned.test(step))
+                wait.passed(item);
+        });
     }
 
     /**

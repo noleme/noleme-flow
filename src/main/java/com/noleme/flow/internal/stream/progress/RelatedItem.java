@@ -24,12 +24,13 @@ public final class RelatedItem
     private final Map<NodeId, Optional<Object>> keys = new HashMap<>();
 
     /* Items of its stream with the same one run one at a time, as do those made from them */
-    private Optional<Object> lane = Optional.empty();
+    private final Optional<Object> lane;
 
-    public RelatedItem(RelatedStream stream, Scope.Item scope)
+    RelatedItem(RelatedStream stream, Scope.Item scope, Optional<Object> lane)
     {
         this.stream = stream;
         this.scope = scope;
+        this.lane = lane;
     }
 
     public Scope.Item scope()
@@ -40,11 +41,6 @@ public final class RelatedItem
     public Optional<Object> lane()
     {
         return this.lane;
-    }
-
-    public void setLane(Optional<Object> lane)
-    {
-        this.lane = lane;
     }
 
     public RelatedStream stream()
