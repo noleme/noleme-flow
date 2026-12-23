@@ -1,6 +1,7 @@
 package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
+import com.noleme.flow.FlowOut;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Next;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BiFunction;
 import java.util.stream.IntStream;
 
 import static com.noleme.flow.interruption.InterruptionException.interrupt;
@@ -72,6 +74,38 @@ class KeyedStreamContractTest
         }
     }
 
+    /* Some items are left out before the step where the others wait, and still go on after it: they don't go around those that wait */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAnItemDoesntGoAroundAWait(Runtimes runtime) throws Exception
+    {
+        /* Each makes items wait, then goes on with all of them */
+        Map<String, BiFunction<FlowOut<Integer>, Window.OfValues<Integer>, FlowOut<Integer>>> flows = Map.of(
+            "or", (items, window) -> items.interruptIf(i -> i % 4 == 1).waitFor(window).or(items),
+            "orElse", (items, window) -> items.interruptIf(i -> i % 4 == 1).waitFor(window).pipe(_ -> 0).orElse(() -> 0).join(items, Integer::sum),
+            "accumulate", (items, window) -> items.interruptIf(i -> i % 4 == 1).waitFor(window).stream(i -> new IterableGenerator<>(List.of(i))).accumulate(_ -> 0).join(items, Integer::sum),
+            "nested", (items, window) -> items.interruptIf(i -> i % 4 == 1).waitFor(window).or(items.stream(i -> new IterableGenerator<>(List.of(i))))
+        );
+        for (var flow : flows.entrySet())
+            assertKeysInOrder(runtime, flow.getKey(), Instant::ofEpochSecond, flow.getValue());
+    }
+
+    /* It relates to nothing, but still comes after those before it */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAnItemWithoutATimeDoesntGoAroundAWait(Runtimes runtime) throws Exception
+    {
+        Transformer<Integer, Instant> time = i -> {
+            if (i % 4 == 1)
+                throw interrupt();
+            return Instant.ofEpochSecond(i);
+        };
+
+        assertKeysInOrder(runtime, "before the wait", time, (items, window) -> items.pipe(_ -> 0).orElse(() -> 0).waitFor(window));
+        /* Times are told out of turn, so it's left out before those that come first get to the wait */
+        assertKeysInOrder(runtime, "after the wait", time, (items, window) -> items.pipe(KeyedStreamContractTest::jitter).waitFor(window).pipe(_ -> 0).orElse(() -> 0));
+    }
+
     /* The first one waits for what this run doesn't bring: it's left to the next run, and doesn't keep the second one */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
@@ -96,6 +130,29 @@ class KeyedStreamContractTest
         runtime.run(sink);
 
         Assertions.assertEquals(List.of(25, 26), done);
+    }
+
+    /* The next ones don't wait for it at the steps it won't get to */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAnItemGoesOnAfterOneLeftToTheNextRun(Runtimes runtime) throws Exception
+    {
+        var written = new CopyOnWriteArrayList<Integer>();
+        int[] next = { 0 };
+        var stopped = Flow.<Integer>stream(() -> () -> next[0] <= 5 ? Next.item(next[0]++) : Next.stop()).timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO));
+        var others = Flow.stream(() -> new IterableGenerator<>(ITEMS)).timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO));
+        var items = Flow.stream(() -> new IterableGenerator<>(ITEMS.subList(0, 20))).setMaxParallelism(4, _ -> "one").timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO));
+        var sink = items
+            .interruptIf(i -> i % 4 == 1)
+            .waitFor(Window.before(Duration.ofSeconds(1), stopped))
+            .or(items)
+            .waitFor(Window.before(Duration.ofSeconds(1), others))
+            .sink(written::add)
+        ;
+
+        runtime.run(sink);
+
+        Assertions.assertEquals(List.of(0, 1, 2, 3, 4, 5, 9, 13, 17), written);
     }
 
     /* Each instance of a stream within another has keys of its own */
@@ -134,6 +191,27 @@ class KeyedStreamContractTest
         assertFails(runtime, i -> new byte[]{ i.byteValue() }, "can't be an array");
         /* From the generator, it would end the stream without a word */
         assertFails(runtime, _ -> { throw interrupt(); }, "can't interrupt");
+    }
+
+    /**
+     * @param flow what the items go through, given a window of a stream that makes them wait
+     */
+    private static void assertKeysInOrder(Runtimes runtime, String name, Transformer<Integer, Instant> time, BiFunction<FlowOut<Integer>, Window.OfValues<Integer>, FlowOut<Integer>> flow) throws Exception
+    {
+        Map<Integer, List<Integer>> written = new ConcurrentHashMap<>();
+        var others = Flow.stream(() -> new IterableGenerator<>(ITEMS)).timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO));
+        var items = Flow.stream(() -> new IterableGenerator<>(ITEMS)).setMaxParallelism(8, i -> i % 3);
+        var timed = items.timed(time, Watermarks.bounded(Duration.ZERO));
+        var sink = flow.apply(timed, Window.after(Duration.ofSeconds(5), others))
+            .join(items, (_, i) -> i)
+            .pipe(KeyedStreamContractTest::jitter)
+            .sink(i -> written.computeIfAbsent(i % 3, _ -> new CopyOnWriteArrayList<>()).add(i))
+        ;
+
+        runtime.run(sink);
+
+        for (int key = 0; key < 3; key++)
+            Assertions.assertEquals(IntStream.iterate(key, i -> i < 200, i -> i + 3).boxed().toList(), written.get(key), name);
     }
 
     private static void assertFails(Runtimes runtime, Transformer<Integer, Object> key, String message)

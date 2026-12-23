@@ -72,7 +72,8 @@ public sealed interface Next<O>
      * another process. It ends as with {@link Stop}, and so do the streams related to it. Once nothing of them is in progress,
      * their generators {@linkplain Rewindable#rewind() rewind}, and are asked again. What windows held is forgotten.
      * <p>
-     * Only a {@link Rewindable} generator may return it.
+     * Only a {@link Rewindable} generator may return it. When streams that are related share their source, any of them has
+     * to return it if it's asked first, even if it gave nothing yet: one that is ahead isn't asked until the others catch up.
      */
     record Restart<O>() implements Next<O> {}
 

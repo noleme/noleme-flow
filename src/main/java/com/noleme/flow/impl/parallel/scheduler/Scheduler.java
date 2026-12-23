@@ -207,8 +207,7 @@ public final class Scheduler
         this.slots.end(slot, Ending.COMPLETED);
         if (next == Event.Yield.ITEM)
         {
-            var item = group.map(related -> related.generated(generator));
-            item.ifPresent(related -> related.setLane(lane));
+            var item = group.map(related -> related.generated(generator, lane));
             this.lifecycle.openItem(stream, scope, item, lane);
         }
     }
@@ -308,7 +307,7 @@ public final class Scheduler
         switch (change) {
             case Change.Matched(var item, var left, var right) -> this.queue(item, List.of(left, right), new Command.Reads.Pair(left, right));
             case Change.WindowClosed(var item, var start, var values) -> this.queue(item, values, new Command.Reads.Window(start, values));
-            case Change.Resumed(var item, var step) -> this.lifecycle.run(new Slot(step, item.scope()));
+            case Change.Resumed(var item, var step) -> this.lifecycle.resume(new Slot(step, item.scope()));
             case Change.Abandoned(var item, var step) -> {
                 this.commands.add(new Command.ItemAbandoned(item.scope()));
                 this.slots.end(new Slot(step, item.scope()), Ending.ABANDONED);

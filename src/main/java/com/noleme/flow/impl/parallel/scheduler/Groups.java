@@ -161,14 +161,15 @@ final class Groups
     }
 
     /**
-     * @return whether the slot, which has everything else it requires, has to wait for another stream
+     * @param isSkipped whether the slot won't run, as something it requires was skipped. Otherwise, it has everything else
+     * @return whether it has to wait for another stream, or for its turn
      */
-    boolean mustWait(Slot slot)
+    boolean mustWait(Slot slot, boolean isSkipped)
     {
         if (!this.topology.waitsForStreams(slot))
             return false;
         var item = this.itemOf(slot).orElseThrow();
-        return this.of(item).mustWait(item, slot.step());
+        return this.of(item).mustWait(item, slot.step(), isSkipped);
     }
 
     /**

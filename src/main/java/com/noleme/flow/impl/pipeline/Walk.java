@@ -104,7 +104,8 @@ final class Walk
 
     private void runStep(int index, Scope scope, int from, int to) throws StepFailure
     {
-        if (this.interruptions.isBlocked(index) || this.layout.after[index] != null && this.turns.mustWait(index))
+        boolean isBlocked = this.interruptions.isBlocked(index);
+        if (this.layout.after[index] != null && this.turns.mustWait(index, isBlocked) || isBlocked)
             return;
 
         var slot = new Slot(this.layout.ids[index], scope);

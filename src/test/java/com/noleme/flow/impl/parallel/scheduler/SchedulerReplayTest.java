@@ -273,6 +273,7 @@ class SchedulerReplayTest
             Case.of("single-lane", OptionalInt.empty(), lanes(4, 1, 2)),
             Case.of("nested-lanes", OptionalInt.of(3), nestedLanes(2, 3)),
             Case.of("lanes-window-join", OptionalInt.of(2), lanesJoin(3, 2)),
+            Case.of("lanes-going-on", OptionalInt.of(2), lanesGoingOn(3, 3)),
             Case.modelled("lanes-latest", OptionalInt.of(2), lanesLatest(3, 2))
         ))
         {
@@ -294,7 +295,7 @@ class SchedulerReplayTest
         for (OptionalInt maxConcurrency : List.of(OptionalInt.empty(), OptionalInt.of(1), OptionalInt.of(3)))
         {
             /* Enough items in a lane for the stream to stop being read */
-            var all = Case.modelled("all", maxConcurrency, lanes(60, 3, 2), lanes(40, 1, 2), nestedLanes(4, 5), lanesJoin(8, 3), lanesLatest(8, 3));
+            var all = Case.modelled("all", maxConcurrency, lanes(60, 3, 2), lanes(40, 1, 2), nestedLanes(4, 5), lanesJoin(8, 3), lanesLatest(8, 3), lanesGoingOn(8, 3));
             for (int seed = 0; seed < SEEDS; seed++)
                 replay(all, seed, "seed " + seed);
         }
@@ -471,6 +472,31 @@ class SchedulerReplayTest
         ;
 
         return new Part(List.of(all), List.of("lanes-all-read"));
+    }
+
+    /**
+     * Items of a single lane that wait for another stream, apart from one, which is left out before and goes on after: each
+     * still comes in its turn.
+     */
+    private static Part lanesGoingOn(int items, int parallelism)
+    {
+        var numbers = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism, _ -> "one").name("lanes-on-gen");
+        int[] next = { 1 };
+        var all = numbers.interruptIf(i -> i == 2).name("lanes-on-cut")
+            .timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name("lanes-on-time")
+            .pipe(i -> i).name("lanes-on-pipe")
+            .waitFor(Window.after(Duration.ofSeconds(1), timed("lanes-on-other", items, 1))).name("lanes-on-wait")
+            .or(numbers).name("lanes-on")
+            .pipe(i -> {
+                Assertions.assertEquals(next[0], i, "out of turn");
+                next[0] = i % items + 1;
+                return i;
+            }).name("lanes-on-check")
+            .accumulate(List::copyOf).name("lanes-on-all")
+            .collect("lanes-on-all")
+        ;
+
+        return new Part(List.of(all), List.of("lanes-on-all"));
     }
 
     /**

@@ -11,6 +11,7 @@ import com.noleme.flow.internal.stream.progress.RelatedStream;
 
 import java.time.Instant;
 import java.util.NavigableMap;
+import java.util.Optional;
 import java.util.TreeMap;
 
 /**
@@ -78,7 +79,7 @@ public final class TumblingWindows implements Windowing
             .map(this::slot)
             .toList()
         ;
-        this.changes.add(new Change.WindowClosed(this.output.openAt(this.endOf(window.getKey())), window.getKey(), values));
+        this.changes.add(new Change.WindowClosed(this.output.openAt(this.endOf(window.getKey()), Optional.empty()), window.getKey(), values));
         values.forEach(value -> this.changes.release(value, true));
     }
 

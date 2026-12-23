@@ -263,8 +263,7 @@ final class Turns
      */
     void generated(NodeId generator, Optional<Object> lane)
     {
-        this.item = this.group.generated(generator);
-        this.item.setLane(lane);
+        this.item = this.group.generated(generator, lane);
         this.hadItem = true;
     }
 
@@ -279,11 +278,12 @@ final class Turns
     /**
      * The item that runs is at a step that waits for another stream.
      *
+     * @param isBlocked whether it won't run the step: it only waits for its turn
      * @return whether it has to, which holds what comes after the step too
      */
-    boolean mustWait(int step)
+    boolean mustWait(int step, boolean isBlocked)
     {
-        if (step == this.resumed || !this.group.mustWait(this.item, this.layout.ids[step]))
+        if (step == this.resumed || !this.group.mustWait(this.item, this.layout.ids[step], isBlocked))
             return false;
         this.skipped.or(this.layout.after[step]);
         this.waiting.add(step);

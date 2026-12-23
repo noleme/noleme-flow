@@ -29,6 +29,7 @@ final class Slots
     private long ended;
 
     private static final State RELEASED = new State.Released();
+    private static final State SKIPPED = new State.Skipped();
 
     Slots(Topology topology, Streams streams, Listener listener)
     {
@@ -49,6 +50,13 @@ final class Slots
         void isMet(Slot slot);
 
         /**
+         * A slot won't run, as something it requires was skipped.
+         *
+         * @return whether it has to wait for its turn before it ends: {@link #end} is then to be called
+         */
+        boolean mustWaitToSkip(Slot slot);
+
+        /**
          * A slot ended. Those that waited for it know.
          *
          * @param wasReleased whether it could run
@@ -63,6 +71,9 @@ final class Slots
 
         /* Ready, in flight, or both as soon as its item has a place */
         record Released() implements State {}
+
+        /* It won't run, and waits for its turn to end */
+        record Skipped() implements State {}
 
         record Ended(Ending ending) implements State {}
     }
@@ -92,7 +103,10 @@ final class Slots
         }
 
         if (lost.isPresent())
-            this.end(slot, lost.get());
+        {
+            if (!this.isHeldBack(slot, lost.get()))
+                this.end(slot, lost.get());
+        }
         else if (unmet == 0)
             this.listener.isMet(slot);
         else
@@ -148,8 +162,32 @@ final class Slots
         /* Once each, even if several of its inputs are lost */
         SequencedSet<Slot> lost = new LinkedHashSet<>();
         this.end(slot, ending, lost);
+        var next = ending == Ending.ABANDONED ? ending : Ending.BLOCKED;
         while (!lost.isEmpty())
-            this.end(lost.removeFirst(), ending == Ending.ABANDONED ? ending : Ending.BLOCKED, lost);
+        {
+            var waiter = lost.removeFirst();
+            if (!this.isHeldBack(waiter, next))
+                this.end(waiter, next, lost);
+        }
+    }
+
+    /**
+     * @return whether a slot that is lost waits for its turn first
+     */
+    private boolean isHeldBack(Slot slot, Ending ending)
+    {
+        boolean isHeldBack = ending == Ending.BLOCKED && this.listener.mustWaitToSkip(slot);
+        if (isHeldBack)
+            this.states.put(slot, SKIPPED);
+        return isHeldBack;
+    }
+
+    /**
+     * @return whether it won't run, and waits for its turn to {@link #end}
+     */
+    boolean isSkipped(Slot slot)
+    {
+        return this.states.get(slot) instanceof State.Skipped;
     }
 
     /**
@@ -253,6 +291,8 @@ final class Slots
         this.states.forEach((slot, state) -> {
             if (state instanceof State.Waiting(var unmet))
                 lines.add(slot + " waits for " + unmet + " of " + this.topology.requirements(slot));
+            else if (state instanceof State.Skipped)
+                lines.add(slot + " waits for its turn to be skipped");
         });
         return lines;
     }

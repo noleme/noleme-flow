@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -104,6 +105,35 @@ class RestartContractTest
             Assertions.assertTrue(reader.topics.get("b").events.stream().skip(reader.topics.get("b").firstUndone()).allMatch(event -> event.time() >= needed), () -> about + reader.undone());
             Assertions.assertEquals(3, reader.closed.get(), about);
         }
+    }
+
+    /* The one that is ahead isn't asked until the other one has caught up, so the latter has to tell for both */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAStreamStartsOverWhileItIsHeldBack(Runtimes runtime) throws Exception
+    {
+        for (String late : List.of("a", "b"))
+        {
+            var reader = new Reader(Map.of("a", events(new Random(1), 'a'), "b", events(new Random(2), 'b'), "c", events(new Random(3), 'c')), 3);
+            Set<String> written = ConcurrentHashMap.newKeySet();
+            /* The others give enough meanwhile to start over */
+            var a = Flow.stream(() -> readLate(reader, "a", late)).timed(event -> Instant.ofEpochMilli(event.time()), Watermarks.bounded(LATENESS));
+            var b = Flow.stream(() -> readLate(reader, "b", late)).timed(event -> Instant.ofEpochMilli(event.time()), Watermarks.bounded(LATENESS));
+            runtime.run(
+                a.waitFor(Window.before(WINDOW, b)).sink(event -> written.add(event.name())),
+                Flow.stream(() -> reader.read("c")).sink(event -> written.add(event.name()))
+            );
+
+            Assertions.assertEquals(3, reader.restarts, late);
+            Assertions.assertEquals(2 * 60, written.size(), late);
+        }
+    }
+
+    private static Generator<Event> readLate(Reader reader, String topic, String late)
+    {
+        if (topic.equals(late))
+            LockSupport.parkNanos(Duration.ofMillis(100).toNanos());
+        return reader.read(topic);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -430,6 +460,8 @@ class RestartContractTest
 
         synchronized Next<Event> next(Topic topic)
         {
+            /* It may be joined with one that has to start over, and isn't asked before it */
+            topic.isStartingOver |= !topic.isStarted && this.topics.values().stream().anyMatch(one -> one.isStartingOver);
             topic.isStarted = true;
             if (topic.isStartingOver)
                 return Next.restart();

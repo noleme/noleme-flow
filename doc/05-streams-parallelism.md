@@ -272,6 +272,9 @@ From there, the runtime does the following:
 * `rewind` is called on each of their generators, and the callbacks of the items that aren't done are forgotten
 * the streams start again, with nothing in their windows
 
+> 🚨 When streams that are joined share their source, any of them has to return `Next.restart()` if it is asked first, even if it gave nothing yet.
+> If it returns `Next.skip()` until the other one has started over, the run can hang: a stream that is ahead isn't asked for anything until the ones it is joined with catch up.
+
 The other streams of the flow aren't affected, and what was [opened](/doc/02-dag-building.md#open) for the run stays open.
 
 This only loses nothing if everything that was dropped comes again, which is why the run fails in the following cases, the first two as soon as the generators are created:
