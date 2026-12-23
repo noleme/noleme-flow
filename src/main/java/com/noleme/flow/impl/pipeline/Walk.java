@@ -108,8 +108,13 @@ final class Walk
         if (this.layout.after[index] != null && this.turns.mustWait(index, isBlocked) || isBlocked)
             return;
 
-        var slot = new Slot(this.layout.ids[index], scope);
-        this.apply(index, StepExecution.execute(this.layout.steps[index], slot, this.inputs(index, scope), this.input, Optional.empty()), from, to);
+        this.apply(index, this.execute(index, new Slot(this.layout.ids[index], scope), this.inputs(index, scope)), from, to);
+    }
+
+    private Outcome execute(int index, Slot slot, List<Object> inputs)
+    {
+        var step = this.layout.steps[index];
+        return StepExecution.absorb(StepExecution.execute(step, slot, inputs, this.input, Optional.empty()), step, inputs, this.layout.flow.letters());
     }
 
     private List<Object> inputs(int index, Scope scope)
@@ -257,8 +262,7 @@ final class Walk
     void derive(int index, Scope.Item scope, List<Object> inputs) throws StepFailure
     {
         this.items[index] = scope.index() + 1;
-        var outcome = StepExecution.execute(this.layout.steps[index], new Slot(scope.generator(), scope), inputs, this.input, Optional.empty());
-        this.apply(index, outcome, index + 1, this.layout.endOf(index));
+        this.apply(index, this.execute(index, new Slot(scope.generator(), scope), inputs), index + 1, this.layout.endOf(index));
         this.runItem(index, scope);
     }
 

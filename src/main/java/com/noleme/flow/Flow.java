@@ -2,7 +2,6 @@ package com.noleme.flow;
 
 import com.noleme.flow.actor.extractor.Extractor;
 import com.noleme.flow.actor.generator.Generator;
-import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
@@ -12,18 +11,14 @@ import com.noleme.flow.impl.parallel.ParallelCompiler;
 import com.noleme.flow.impl.parallel.ParallelRuntime;
 import com.noleme.flow.impl.pipeline.PipelineCompiler;
 import com.noleme.flow.internal.definition.Opening;
-import com.noleme.flow.interruption.InterruptionException;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.input.InputExtractor;
 import com.noleme.flow.io.input.Key;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.slice.Slice;
 import com.noleme.flow.stream.StreamGenerator;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.*;
-import java.util.function.Consumer;
 
 /**
  * A helper class for initiating flows, it also provides a handful of shorthand methods for building and launching flow DAGs.
@@ -33,8 +28,6 @@ import java.util.function.Consumer;
  */
 public final class Flow
 {
-    private static final Logger logger = LoggerFactory.getLogger(Flow.class);
-
     private Flow() {}
 
     /**
@@ -185,131 +178,6 @@ public final class Flow
     public static <O> StreamGenerator<Void, O> stream(Extractor<Generator<O>> generatorSupplier)
     {
         return new StreamGenerator<>(i -> generatorSupplier.extract());
-    }
-
-    /**
-     * @see #nonFatal(Extractor, Consumer)
-     */
-    public static <O> Extractor<O> nonFatal(Extractor<O> extractor)
-    {
-        return nonFatal(extractor, e -> {});
-    }
-
-    /**
-     * An adapter function for absorbing {@link Exception} and replace them with a log line and the control {@link InterruptionException}.
-     *
-     * @param extractor An extractor instance to be wrapped
-     * @param <O> the type of the downstream flow
-     * @return the resulting wrapper Extractor node
-     */
-    public static <O> Extractor<O> nonFatal(Extractor<O> extractor, Consumer<Exception> handler)
-    {
-        return () -> {
-            try {
-                return extractor.extract();
-            }
-            catch (Exception e) {
-                throw absorb(e, handler);
-            }
-        };
-    }
-
-    /**
-     * @see #nonFatal(Transformer, Consumer)
-     */
-    public static <I, O> Transformer<I, O> nonFatal(Transformer<I, O> transformer)
-    {
-        return nonFatal(transformer, e -> {});
-    }
-
-    /**
-     * An adapter function for absorbing {@link Exception} and replace them with a log line and the control {@link InterruptionException}.
-     *
-     * @param transformer A transformer instance to be wrapped
-     * @param <I> the type of the upstream flow
-     * @param <O> the type of the downstream flow
-     * @return the resulting wrapper Transformer node
-     */
-    public static <I, O> Transformer<I, O> nonFatal(Transformer<I, O> transformer, Consumer<Exception> handler)
-    {
-        return input -> {
-            try {
-                return transformer.transform(input);
-            }
-            catch (Exception e) {
-                throw absorb(e, handler);
-            }
-        };
-    }
-
-    /**
-     * @see #nonFatal(BiTransformer, Consumer)
-     */
-    public static <I1, I2, O> BiTransformer<I1, I2, O> nonFatal(BiTransformer<I1, I2, O> transformer)
-    {
-        return nonFatal(transformer, e -> {});
-    }
-
-    /**
-     * An adapter function for absorbing {@link Exception} and replace them with a log line and the control {@link InterruptionException}.
-     *
-     * @param transformer A bi-transformer instance to be wrapped
-     * @param <I1> the type of incoming flow A
-     * @param <I2> the type of incoming flow B
-     * @param <O> the type of the downstream flow
-     * @return the resulting wrapper BiTransformer node
-     */
-    public static <I1, I2, O> BiTransformer<I1, I2, O> nonFatal(BiTransformer<I1, I2, O> transformer, Consumer<Exception> handler)
-    {
-        return (a, b) -> {
-            try {
-                return transformer.transform(a, b);
-            }
-            catch (Exception e) {
-                throw absorb(e, handler);
-            }
-        };
-    }
-
-    /**
-     * @see #nonFatal(Loader, Consumer)
-     */
-    public static <I> Loader<I> nonFatal(Loader<I> extractor)
-    {
-        return nonFatal(extractor, e -> {});
-    }
-
-    /**
-     * An adapter function for absorbing {@link Exception} and replace them with a log line and the control {@link InterruptionException}.
-     *
-     * @param loader A loader instance to be wrapped
-     * @param <I> the type of the upstream flow
-     * @return the resulting wrapper Extractor node
-     */
-    public static <I> Loader<I> nonFatal(Loader<I> loader, Consumer<Exception> handler)
-    {
-        return input -> {
-            try {
-                loader.load(input);
-            }
-            catch (Exception e) {
-                throw absorb(e, handler);
-            }
-        };
-    }
-
-    /**
-     * @return what interrupts the branch of an actor that failed
-     */
-    private static InterruptionException absorb(Exception e, Consumer<Exception> handler) throws Exception
-    {
-        /* The run is being stopped, which isn't a failure of the actor */
-        if (e instanceof InterruptedException || Thread.currentThread().isInterrupted())
-            throw e;
-
-        logger.debug(e.getMessage(), e);
-        handler.accept(e);
-        return InterruptionException.interrupt();
     }
 
     /**

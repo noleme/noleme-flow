@@ -1,6 +1,14 @@
 package com.noleme.flow.node;
 
+import com.noleme.flow.DeadLetter;
+import com.noleme.flow.Join;
+import com.noleme.flow.Pipe;
+import com.noleme.flow.actor.loader.Loader;
+import com.noleme.flow.internal.definition.Either;
 import com.noleme.flow.internal.definition.Location;
+import com.noleme.flow.internal.definition.Marker;
+import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.slice.SliceApplication;
 
 import java.util.*;
@@ -19,6 +27,7 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     final List<Node> requirements;
     final List<Node> requiredBy;
     private final List<Node> related;
+    private Optional<Loader<DeadLetter<Object>>> letters = Optional.empty();
 
     /**
      *
@@ -79,6 +88,44 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     public List<Node> getRelated()
     {
         return Collections.unmodifiableList(this.related);
+    }
+
+    @Override
+    public Optional<Loader<DeadLetter<Object>>> getLetters()
+    {
+        return this.letters;
+    }
+
+    /**
+     * Makes the failures of this node's step not fatal.
+     *
+     * @throws IllegalStateException if it isn't clear which step that is about, or if it never fails
+     */
+    @SuppressWarnings("unchecked")
+    protected void absorb(Loader<? extends DeadLetter<?>> letters)
+    {
+        Objects.requireNonNull(letters, "letters cannot be null");
+        if (!this.canFail())
+            throw new IllegalStateException("nonFatal(…) is about a step that can fail, and " + NodeId.of(this) + " only passes a value on: say it right after the step it's about");
+        /* driftSink(…) returns the node it's called on: what is said next would be about that one */
+        if (!this.downstream.isEmpty())
+            throw new IllegalStateException("nonFatal(…) is about " + NodeId.of(this) + ", which others follow already: say it right after the step it's about, and use sink(…) instead of driftSink(…) if it's about a sink");
+        if (this.letters.isPresent())
+            throw new IllegalStateException("nonFatal(…) was already said of " + NodeId.of(this));
+        this.letters = Optional.of((Loader<DeadLetter<Object>>) letters);
+    }
+
+    private boolean canFail()
+    {
+        return switch (this) {
+            case Recipient<?> _ -> false;
+            case Pipe<?, ?> pipe when pipe.getActor() instanceof Marker<?> marker -> switch (marker) {
+                case Marker.Timed<?> _, Marker.Otherwise<?> _ -> true;
+                case Marker.Waiting<?> _, Marker.Held<?> _ -> false;
+            };
+            case Join<?, ?, ?> join -> !(join.getActor() instanceof Either<?>);
+            default -> true;
+        };
     }
 
     /**

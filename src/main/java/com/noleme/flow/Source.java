@@ -119,6 +119,32 @@ public final class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut
         return this;
     }
 
+    /**
+     * Makes a failure of this step skip what depends on it, as an interruption does, instead of failing the run.
+     * {@link FlowOut#orElse orElse} tells what comes instead. To say right after the step, once at most.
+     * <p>
+     * A step that interrupts isn't a failure, neither is one that ends because the run is being stopped.
+     *
+     * @return this node
+     */
+    public Source<O> nonFatal()
+    {
+        return this.nonFatal(_ -> {});
+    }
+
+    /**
+     * Does the same, and tells of each failure.
+     *
+     * @param letters is given no value, as it takes none, and why the step failed, possibly for several items at once. If it fails, so does the run:
+     *                it can throw the {@linkplain DeadLetter#cause() cause} it's given, if that one has to stop everything
+     * @return this node
+     */
+    public Source<O> nonFatal(Loader<DeadLetter<Void>> letters)
+    {
+        this.absorb(letters);
+        return this;
+    }
+
     @Override
     public List<Node> getUpstream()
     {

@@ -1,16 +1,22 @@
 package com.noleme.flow.internal.execution;
 
+import com.noleme.flow.DeadLetter;
 import com.noleme.flow.actor.extractor.ExtractionException;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.actor.generator.Rewindable;
+import com.noleme.flow.actor.loader.Loader;
+import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.interruption.InterruptionException;
 import com.noleme.flow.io.input.Input;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -19,6 +25,8 @@ import java.util.Optional;
  */
 public final class StepExecution
 {
+    private static final Logger logger = LoggerFactory.getLogger(StepExecution.class);
+
     private StepExecution() {}
 
     /**
@@ -69,6 +77,45 @@ public final class StepExecution
         catch (Exception e) {
             return new Outcome.Failed(slot, e);
         }
+    }
+
+    /**
+     * Turns the failure of a step into an interruption, if it isn't fatal. To call where the step ran, as a part of it: what is
+     * told of the failure may take a while.
+     *
+     * @param inputs what the step was given
+     * @param letters what is told of the failures of each step, for those that aren't fatal
+     * @return the same outcome for any other
+     */
+    public static Outcome absorb(Outcome outcome, Step step, List<Object> inputs, Map<NodeId, Loader<DeadLetter<Object>>> letters)
+    {
+        if (!(outcome instanceof Outcome.Failed(var slot, var error)) || !letters.containsKey(step.id()))
+            return outcome;
+        /* The run is being stopped, which isn't a failure of the step */
+        if (error instanceof InterruptedException || Thread.currentThread().isInterrupted())
+            return outcome;
+
+        logger.debug("{} failed, which isn't fatal", step.id(), error);
+        try {
+            letters.get(step.id()).load(new DeadLetter<>(given(step, inputs), error));
+        }
+        catch (InterruptionException _) {
+            /* What follows is skipped anyway */
+        }
+        catch (Exception e) {
+            if (e != error)
+                e.addSuppressed(error);
+            return new Outcome.Failed(slot, e);
+        }
+        return new Outcome.Interrupted(slot);
+    }
+
+    private static Object given(Step step, List<Object> inputs)
+    {
+        /* The first one is the start of the window */
+        if (step instanceof Step.AccumulateWindow)
+            return inputs.get(1);
+        return inputs.isEmpty() ? null : inputs.getFirst();
     }
 
     /**

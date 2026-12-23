@@ -1,5 +1,7 @@
 package com.noleme.flow.internal.compiler;
 
+import com.noleme.flow.DeadLetter;
+import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.node.Node;
@@ -23,6 +25,7 @@ import java.util.Set;
  * @param requirements for each step, those it waits for
  * @param dependents for each step, those that wait for it
  * @param stops for each step that ends a stream, that stream's generator
+ * @param letters for each step whose failures aren't fatal, what is told of them
  */
 record StepGraph(
     List<NodeId> order,
@@ -30,7 +33,8 @@ record StepGraph(
     Map<NodeId, Step> steps,
     Map<NodeId, List<NodeId>> requirements,
     Map<NodeId, List<NodeId>> dependents,
-    Map<NodeId, NodeId> stops
+    Map<NodeId, NodeId> stops,
+    Map<NodeId, Loader<DeadLetter<Object>>> letters
 )
 {
     /**
@@ -40,7 +44,7 @@ record StepGraph(
     static StepGraph of(Collection<? extends Node> nodes)
     {
         List<Node> discovered = discover(nodes);
-        var graph = new StepGraph(new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(), new HashMap<>());
+        var graph = new StepGraph(new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(), new HashMap<>());
 
         Map<Node, NodeId> ids = new HashMap<>();
         var origins = new Origins(discovered);
@@ -51,6 +55,7 @@ record StepGraph(
         {
             graph.add(Steps.of(node, ids.get(node), ids::get), node.getRequirements().stream().map(ids::get).distinct().toList());
             graph.dependents.get(ids.get(node)).addAll(node.getRequiredBy().stream().map(ids::get).distinct().toList());
+            node.getLetters().ifPresent(letters -> graph.letters.put(ids.get(node), letters));
             if (node instanceof StreamGenerator<?, ?> generator)
                 generator.getSignals().forEach(signal -> graph.stops.put(ids.get(signal), ids.get(generator)));
         }

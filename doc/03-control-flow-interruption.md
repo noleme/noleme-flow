@@ -157,43 +157,54 @@ A few other things make a run fail in the same way:
 
 ### `nonFatal`
 
-`Flow.nonFatal` wraps an actor, and turns its exceptions into interruptions:
+By default, a step that fails stops the whole run.
+Calling `nonFatal` right after a step turns its failures into interruptions instead:
 
 ```java
 var flow = Flow
     .from(() -> List.of("1", "two", "3"))
     .stream(IterableGenerator::new)
-    .pipe(Flow.nonFatal((String s) -> Integer.parseInt(s))) // "two" is dropped, the others go through
+    .pipe(Integer::parseInt).nonFatal() // "two" is dropped, the others go through
     .sink(System.out::println)
 ;
 ```
 
-By default the exception is only logged, at the `DEBUG` level, so it can easily go unnoticed.
-You can provide a handler for doing something about it:
+The exception is only logged, at the `DEBUG` level, so it can easily go unnoticed.
+You can provide a loader for doing something about it, it receives a `DeadLetter` with the value the step was given, and the exception:
 
 ```java
 var flow = Flow
     .from(() -> List.of("1", "two", "3"))
     .stream(IterableGenerator::new)
-    .pipe(Flow.nonFatal(
-        (String s) -> Integer.parseInt(s),
-        e -> logger.warn("Skipping item: {}", e.getMessage())
-    ))
+    .pipe(Integer::parseInt).nonFatal(letter -> logger.warn("Skipping {}: {}", letter.value(), letter.cause().getMessage()))
     .sink(System.out::println)
 ;
 ```
+
+This loader is a part of the step: with the `ParallelRuntime` it can be called for several items at once, and the run fails if it does.
+Throwing `letter.cause()` from there is a way to only let some of the failures go.
 
 Along with [`orElse`](#orelse), this is how you would read from a backup when the main source is unavailable:
 
 ```java
 var prices = Flow
-    .from(Flow.nonFatal(() -> client.fetchPrices()))
+    .from(() -> client.fetchPrices()).nonFatal()
     .orElse(() -> Prices.read(Path.of("prices.json")))
 ;
 ```
 
-`nonFatal` accepts `Extractor`, `Transformer`, `BiTransformer` and `Loader` actors.
-An exception thrown by a `Generator` or an `Accumulator` always stops the run.
-So does interrupting the thread that called `run` while a wrapped actor is waiting for something: stopping a run isn't a failure of that actor, and the handler isn't called.
+`nonFatal` is available on sources, pipes, joins, sinks, and accumulations of a [window](/doc/09-time-and-windows.md):
 
-> 💡 `nonFatal` is overloaded for each type of actor, so the compiler may need some help with lambdas and method references: declaring the argument type (as done above) is usually enough, and `Flow.<String, Integer>nonFatal(Integer::parseInt)` is another way.
+| Step | `letter.value()` |
+|------|------------------|
+| `pipe`, `open`, `sink`, `interruptIf`, `timed` | the value it was given |
+| `join` | the value of the node `join` was called on |
+| `accumulate` with a window | the items of the window |
+| `from`, `orElse` | `null`, these aren't given anything |
+
+An exception thrown by a `Generator` or an `Accumulator` always stops the run.
+So does interrupting the thread that called `run` while a step is waiting for something: stopping a run isn't a failure of that step, and the loader isn't called.
+It isn't called either when an actor interrupts its branch on purpose.
+
+> 🚨 `nonFatal` is about a single step, the one right before it, whereas `orElse` is about everything that comes before.
+> Calling it once other nodes follow the step throws an exception, this includes calling it after `driftSink`, which returns the node it was called on.

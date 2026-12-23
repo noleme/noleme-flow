@@ -157,11 +157,11 @@ final class ParallelRun
         var slot = dispatch.slot();
         var step = this.stepOf(slot);
         if (!(step instanceof Step.Generate))
-            return new Worker(slot, step, this.values.inputs(step, slot.scope(), dispatch.reads()), Optional.empty(), this.input, this.reports::add);
+            return new Worker(slot, step, this.values.inputs(step, slot.scope(), dispatch.reads()), Optional.empty(), this.input, this.uses.flow().letters(), this.reports::add);
 
         var item = (Scope.Item) slot.scope();
         var generator = this.generators.get(Generators.streamOf(item));
-        return new Worker(slot, step, this.values.activation(step, item, generator.isPresent()), generator, this.input, this.reports::add);
+        return new Worker(slot, step, this.values.activation(step, item, generator.isPresent()), generator, this.input, this.uses.flow().letters(), this.reports::add);
     }
 
     private Step stepOf(Slot slot)

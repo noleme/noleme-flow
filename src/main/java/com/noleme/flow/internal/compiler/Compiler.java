@@ -38,6 +38,6 @@ public final class Compiler
         var users = Users.of(graph, scopes, relations);
 
         var order = Order.of(graph, scopes, relations.groups());
-        return new CompiledFlow(graph.steps(), order, requirements, graph.dependents(), scopes.generators(), scopes.enclosing(graph), graph.consumers(), graph.stops(), users, times.byStream());
+        return new CompiledFlow(graph.steps(), order, requirements, graph.dependents(), scopes.generators(), scopes.enclosing(graph), graph.consumers(), graph.stops(), users, times.byStream(), graph.letters());
     }
 }
