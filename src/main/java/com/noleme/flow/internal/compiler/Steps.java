@@ -38,6 +38,12 @@ final class Steps
      */
     static Step of(Node node, NodeId id, Function<Node, NodeId> ids)
     {
+        var step = unwrapped(node, id, ids);
+        return node.getWrapper().map(wrapper -> new Wrapping(wrapper).around(step)).orElse(step);
+    }
+
+    private static Step unwrapped(Node node, NodeId id, Function<Node, NodeId> ids)
+    {
         return switch (node) {
             case Recipient<?> recipient -> new Step.Collect(id, recipient.getIdentifier(), ids.apply(recipient.getSimpleUpstream()));
             case Source<?> source when source.getActor() instanceof InputExtractor<?> input -> new Step.ReadInput(id, input.getKey());
@@ -133,7 +139,7 @@ final class Steps
     }
 
     @SuppressWarnings("unchecked")
-    private static <T> T erase(Object value)
+    static <T> T erase(Object value)
     {
         return (T) value;
     }

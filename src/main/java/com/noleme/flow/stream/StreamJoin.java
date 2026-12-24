@@ -5,6 +5,7 @@ import com.noleme.flow.FlowOut;
 import com.noleme.flow.Pipe;
 import com.noleme.flow.Sink;
 import com.noleme.flow.Window;
+import com.noleme.flow.Wrapper;
 import com.noleme.flow.actor.accumulator.Accumulator;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
@@ -125,6 +126,18 @@ public final class StreamJoin<I1, I2, O> extends BiNode implements FlowOut<O>
     public StreamJoin<I1, I2, O> name(String name)
     {
         this.name = name;
+        return this;
+    }
+
+    /**
+     * Calls this step through a wrapper: several times if it fails, for a limited time, behind a circuit breaker… Each one goes
+     * around those before it, and {@code nonFatal(…)} around all of them. To say right after the step.
+     *
+     * @return this node
+     */
+    public StreamJoin<I1, I2, O> with(Wrapper wrapper)
+    {
+        this.wrap(wrapper);
         return this;
     }
 
