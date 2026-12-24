@@ -6,7 +6,7 @@
 
     <groupId>com.noleme</groupId>
     <artifactId>noleme-flow</artifactId>
-    <version>0.19.0</version>
+    <version>${revision}</version>
     <packaging>jar</packaging>
 
     <name>Noleme Flow</name>
@@ -28,6 +28,8 @@
     </developers>
 
     <properties>
+        <!-- A release takes its version from its tag, see maven-publish.yml -->
+        <revision>0.0.0-SNAPSHOT</revision>
         <slf4j.version>2.0.20</slf4j.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>25</maven.compiler.release>
@@ -36,6 +38,7 @@
         <maven-surefire.version>3.7.0</maven-surefire.version>
         <maven-source.version>3.3.1</maven-source.version>
         <maven-javadoc.version>3.11.2</maven-javadoc.version>
+        <flatten.version>1.10.1</flatten.version>
         <maven-gpg.version>3.2.8</maven-gpg.version>
         <central-publishing.version>0.10.0</central-publishing.version>
         <jacoco.version>0.8.16</jacoco.version>
@@ -158,6 +161,32 @@
                         <id>attach-javadocs</id>
                         <goals>
                             <goal>jar</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <!-- The POM that gets published has the actual version, not the property -->
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>flatten-maven-plugin</artifactId>
+                <version>${flatten.version}</version>
+                <configuration>
+                    <updatePomFile>true</updatePomFile>
+                    <flattenMode>resolveCiFriendliesOnly</flattenMode>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>flatten</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>flatten</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>flatten.clean</id>
+                        <phase>clean</phase>
+                        <goals>
+                            <goal>clean</goal>
                         </goals>
                     </execution>
                 </executions>
