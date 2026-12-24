@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -73,7 +74,10 @@ class ClockContractTest
                 said.put(order.key + " " + payment.isPresent(), Duration.between(order.time, now.get()));
                 return order;
             });
-            timed.compile(now::get, reminders.sink(_ -> {})).run();
+            /* On one thread, neither generator gets more than a call ahead: each call moves the clock, and an order goes on once its stream's is back */
+            try (var worker = Executors.newSingleThreadExecutor()) {
+                timed.compile(now::get, ParallelOptions.of(Concurrency.Strategy.UNBOUNDED, () -> worker), reminders.sink(_ -> {})).run();
+            }
 
             Assertions.assertTrue(said.containsKey("paid true"), said::toString);
             var unpaid = said.get("unpaid false");
@@ -152,9 +156,14 @@ class ClockContractTest
 
         FlowRuntime compile(InstantSource clock, Node... nodes)
         {
+            return this.compile(clock, ParallelOptions.of(Concurrency.Strategy.UNBOUNDED), nodes);
+        }
+
+        FlowRuntime compile(InstantSource clock, ParallelOptions parallel, Node... nodes)
+        {
             return switch (this) {
                 case PIPELINE -> Flow.createPipeline(new PipelineOptions().withClock(clock), nodes);
-                case PARALLEL -> Flow.createParallel(ParallelOptions.of(Concurrency.Strategy.UNBOUNDED).withClock(clock), nodes);
+                case PARALLEL -> Flow.createParallel(parallel.withClock(clock), nodes);
             };
         }
     }
