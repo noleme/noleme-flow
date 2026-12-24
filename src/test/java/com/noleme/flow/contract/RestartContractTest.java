@@ -9,6 +9,7 @@ import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.actor.generator.Rewindable;
 import com.noleme.flow.compiler.RunException;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -37,6 +38,7 @@ import java.util.stream.Stream;
 /**
  * Streams that start over: what wasn't done comes again, and nothing is missing.
  */
+@Timeout(60)
 class RestartContractTest
 {
     private static final Duration WINDOW = Duration.ofMillis(40);
