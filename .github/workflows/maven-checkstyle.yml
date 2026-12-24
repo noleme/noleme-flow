@@ -24,6 +24,7 @@ jobs:
         with:
           java-version: ${{ matrix.java }}
           distribution: 'temurin'
+          cache: maven
       - uses: reviewdog/action-setup@v1
         with:
           reviewdog_version: v0.21.3
