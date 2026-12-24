@@ -65,7 +65,8 @@ import static com.noleme.flow.interruption.InterruptionException.interrupt;
  * related streams compute depends on the order: {@code SerialLoop} then follows the order of the run, when turns can.
  * Small flows are run in every order, larger ones in seeded random orders.
  */
-@Timeout(60)
+/* Only there to stop a hang: the slowest of these takes 20 s on a laptop, and about three times that on a busy CI runner */
+@Timeout(300)
 class SchedulerReplayTest
 {
     private static final int SEEDS = 300;
