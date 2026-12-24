@@ -63,7 +63,10 @@ public sealed interface FlowEvent
         LATE,
         /** It left its window without having matched anything. */
         UNMATCHED,
-        /** The run ended before what it waited for: it isn't done, so the next run gets it again. */
+        /**
+         * What it waited for doesn't come in this run, as a stream stopped before: it isn't done, so the next run gets it
+         * again. A run that fails, or that is interrupted, doesn't tell those it had.
+         */
         DROPPED,
     }
 }

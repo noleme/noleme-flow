@@ -1,12 +1,14 @@
 package com.noleme.flow.internal.watch;
 
+import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.listener.FlowStep;
 import com.noleme.flow.listener.StepState;
 
 import java.time.Instant;
-import java.util.Optional;
+import java.util.Comparator;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The counts of a step. Only the thread that owns the run changes them, so a plain read and an opaque write are enough, and any
@@ -18,7 +20,8 @@ final class StepWatch
     private final AtomicLong open = new AtomicLong();
     private final AtomicLong waiting = new AtomicLong();
     private final AtomicLong values = new AtomicLong();
-    private final AtomicReference<Instant> watermark = new AtomicReference<>();
+    /* Of each stream that isn't over: several nodes may be this step */
+    private final Map<NodeId, Instant> watermarks = new ConcurrentHashMap<>();
 
     StepWatch(FlowStep step)
     {
@@ -45,16 +48,21 @@ final class StepWatch
         add(this.values, values);
     }
 
-    void reached(Instant watermark)
+    void reached(NodeId stream, Instant watermark)
     {
-        this.watermark.setRelease(watermark);
+        this.watermarks.put(stream, watermark);
+    }
+
+    void over(NodeId stream)
+    {
+        this.watermarks.remove(stream);
     }
 
     StepState state()
     {
         long waiting = this.waiting.getOpaque();
         /* The two counts are read one after the other, and may have changed in between */
-        return new StepState(Math.max(0, this.open.getOpaque() - waiting), waiting, this.values.getOpaque(), Optional.ofNullable(this.watermark.getAcquire()));
+        return new StepState(Math.max(0, this.open.getOpaque() - waiting), waiting, this.values.getOpaque(), this.watermarks.values().stream().min(Comparator.naturalOrder()));
     }
 
     private static void add(AtomicLong count, long change)

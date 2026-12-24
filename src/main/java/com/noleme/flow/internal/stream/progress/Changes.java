@@ -60,15 +60,16 @@ public final class Changes
     /**
      * A window stops keeping a value.
      *
+     * @param step the window's, or that of the side the value is on
      * @param isDone whether nothing more was to come of it, or it's cut short
      */
-    public void release(Slot value, boolean isDone)
+    public void release(Slot value, NodeId step, boolean isDone)
     {
         this.kept--;
         if (!isDone)
         {
             this.dropped++;
-            this.watch.missed(value.step(), FlowEvent.Reason.DROPPED);
+            this.watch.missed(step, FlowEvent.Reason.DROPPED);
             logger.debug("The value of {} is dropped: what it was kept for doesn't come in this run", value);
         }
         this.changes.add(new Change.Released(value, isDone));

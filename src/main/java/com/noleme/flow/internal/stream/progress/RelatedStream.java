@@ -257,7 +257,9 @@ public final class RelatedStream
         this.isIdle = false;
         this.setTime(item, time.get());
         this.watermark = EventTime.max(this.watermark, EventTime.minus(time.get(), this.watermarks.orElseThrow().lateness()));
-        this.watch.reached(this.generator, this.watermark);
+        /* The last items may tell theirs once it's over */
+        if (!this.hasEnded)
+            this.watch.reached(this.generator, this.watermark);
     }
 
     private void setTime(RelatedItem item, Instant time)
@@ -304,6 +306,7 @@ public final class RelatedStream
     {
         this.hasEnded = true;
         this.hasNoMore = isComplete;
+        this.watch.over(this.generator);
     }
 
     /**
@@ -322,6 +325,7 @@ public final class RelatedStream
     {
         this.hasEnded = true;
         this.isHalted = true;
+        this.watch.over(this.generator);
     }
 
     /**

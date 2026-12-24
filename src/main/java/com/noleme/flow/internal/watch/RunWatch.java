@@ -211,7 +211,13 @@ public final class RunWatch implements Watch, FlowRun
     @Override
     public void reached(NodeId stream, Instant watermark)
     {
-        this.byId.get(stream).reached(watermark);
+        this.byId.get(stream).reached(stream, watermark);
+    }
+
+    @Override
+    public void over(NodeId stream)
+    {
+        this.byId.get(stream).over(stream);
     }
 
     @Override

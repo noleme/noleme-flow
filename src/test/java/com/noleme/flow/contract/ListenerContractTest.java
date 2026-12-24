@@ -18,7 +18,6 @@ import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.listener.FlowEvent;
-import com.noleme.flow.listener.FlowEvent.Reason;
 import com.noleme.flow.listener.FlowListener;
 import com.noleme.flow.listener.FlowRun;
 import com.noleme.flow.listener.FlowStep;
@@ -241,12 +240,7 @@ class ListenerContractTest
 
         runtime.create(this.events::add, paid).run();
 
-        var missed = this.events.stream()
-            .flatMap(event -> event instanceof FlowEvent.ItemMissed(_, var step, var reason) ? Stream.of(step.name().orElseThrow() + " " + reason) : Stream.empty())
-            .collect(Collectors.groupingBy(miss -> miss, Collectors.counting()))
-        ;
-        Assertions.assertEquals(Map.of("payments LATE", 1L, "paid/key UNMATCHED", 2L, "paid/other key UNMATCHED", 1L), missed);
-        Assertions.assertEquals(Optional.of(Instant.ofEpochSecond(8)), state(this.ended().run(), "payments").watermark());
+        Assertions.assertEquals(Map.of("payments LATE", 1L, "paid/key UNMATCHED", 2L, "paid/other key UNMATCHED", 1L), this.missed());
     }
 
     /* An order waits until the payments are past its time */
@@ -277,8 +271,41 @@ class ListenerContractTest
 
         runtime.create(this.events::add, orders.join(Window.after(Duration.ofSeconds(10), payments).on(at -> at, at -> at), (order, _) -> order).name("paid").sink(_ -> {})).run();
 
-        Assertions.assertTrue(this.count(event -> event instanceof FlowEvent.ItemMissed(_, _, var reason) && reason == Reason.DROPPED) > 0, this.events::toString);
+        /* On the same side of the join as an order without a match */
+        Assertions.assertEquals(Map.of("paid/key DROPPED", 3L), this.missed());
         Assertions.assertEquals(Optional.empty(), this.ended().error());
+    }
+
+    /* A window that isn't complete when its stream stops */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource
+    void testItemsDroppedByAWindow(Watched runtime) throws Exception
+    {
+        var left = new ConcurrentLinkedQueue<>(List.of(1L, 2L, 3L));
+        var hours = Flow.stream(() -> () -> left.isEmpty() ? Next.<Long>stop() : Next.item(left.poll()))
+            .timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO))
+            .accumulate(Window.tumbling(Duration.ofHours(1)), (start, items) -> items.size()).name("hours")
+        ;
+        runtime.create(this.events::add, hours.sink(_ -> {})).run();
+
+        Assertions.assertEquals(Map.of("hours DROPPED", 3L), this.missed());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource
+    void testHowFarAStreamIs(Watched runtime) throws Exception
+    {
+        var seen = new ConcurrentLinkedQueue<Instant>();
+        var orders = seconds("orders", 6, 8);
+
+        runtime.create(event -> {
+            this.events.add(event);
+            state(event.run(), "orders").watermark().ifPresent(seen::add);
+        }, orders.join(Window.within(Duration.ZERO, seconds("payments", 6, 8)).on(at -> at, at -> at), (order, _) -> order).sink(_ -> {})).run();
+
+        Assertions.assertTrue(seen.contains(Instant.ofEpochSecond(6)), seen::toString);
+        /* Over, so it isn't behind anything */
+        Assertions.assertEquals(Optional.empty(), state(this.ended().run(), "orders").watermark());
     }
 
     /* Two steps for one place: the second waits as long as the first runs */
@@ -383,6 +410,17 @@ class ListenerContractTest
             ran -> ran.step().name().orElseThrow() + " " + ran.ending() + ran.error().map(error -> " " + error.getClass().getSimpleName()).orElse(""),
             Collectors.counting()
         ));
+    }
+
+    /**
+     * @return how many items were missed at each step, as "step REASON"
+     */
+    private Map<String, Long> missed()
+    {
+        return this.events.stream()
+            .flatMap(event -> event instanceof FlowEvent.ItemMissed(_, var step, var reason) ? Stream.of(step.name().orElseThrow() + " " + reason) : Stream.empty())
+            .collect(Collectors.groupingBy(miss -> miss, Collectors.counting()))
+        ;
     }
 
     private FlowEvent.RunEnded ended()

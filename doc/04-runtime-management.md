@@ -205,7 +205,7 @@ There are four events:
 |---|---|---|
 | `RunStarted` | before anything else | the run |
 | `StepRan` | each time an actor ran, so once per item in a stream | how long it took, how long it waited for a place or a thread, how it ended, and its error if there was one |
-| `ItemMissed` | an item of a [stream with a time](/doc/09-time-and-windows.md) isn't in a result it could have been in | whether it was late, unmatched, or dropped because the run ended |
+| `ItemMissed` | an item of a [stream with a time](/doc/09-time-and-windows.md) isn't in a result it could have been in | whether it was late, unmatched, or dropped because a stream stopped before |
 | `RunEnded` | after everything else, even if the run failed | how long the run took, and its error if there was one |
 
 There are a few things to know about `StepRan`:
@@ -259,7 +259,7 @@ for (FlowStep step : run.steps())
     state.values();       // how many of its values are held in memory, for another node
     state.runningItems(); // for a stream, how many items are being processed
     state.waitingItems(); // for a stream, how many items wait for another stream, or for one with the same key
-    state.watermark();    // for a stream with a time, how far it is
+    state.watermark();    // for a stream that goes through a window, how far it is, until it's over
 }
 ```
 

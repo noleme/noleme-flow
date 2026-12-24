@@ -113,7 +113,7 @@ final class Kept
         {
             if (isMatched && !entry.matched)
                 this.changes.unmatched(entry.item, this.steps.key());
-            this.changes.release(this.slot(entry.item), true);
+            this.changes.release(this.slot(entry.item), this.steps.key(), true);
         }
         return !expired.isEmpty();
     }
@@ -127,7 +127,7 @@ final class Kept
     boolean release(boolean isDone)
     {
         var entries = this.clear();
-        entries.forEach(entry -> this.changes.release(this.slot(entry.item), isDone));
+        entries.forEach(entry -> this.changes.release(this.slot(entry.item), this.steps.key(), isDone));
         return !entries.isEmpty();
     }
 

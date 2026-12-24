@@ -66,6 +66,11 @@ public interface Watch
 
     default void reached(NodeId stream, Instant watermark) {}
 
+    /**
+     * Nothing more is generated.
+     */
+    default void over(NodeId stream) {}
+
     default void missed(NodeId step, FlowEvent.Reason reason) {}
 
     default void ended(Optional<Throwable> error) {}

@@ -12,6 +12,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -98,6 +100,37 @@ class RelatedStreamTest
             read(this.rates, i);
 
         Assertions.assertFalse(this.rates.isHeldBack());
+    }
+
+    /* Steps run at the same time: the generator may be done before the last items have told their time */
+    @Test
+    void testAWatchIsToldNothingMoreOnceItIsOver()
+    {
+        List<Instant> reached = new ArrayList<>();
+        var watch = new Watch()
+        {
+            @Override
+            public void reached(NodeId stream, Instant watermark)
+            {
+                reached.add(watermark);
+            }
+
+            @Override
+            public void over(NodeId stream)
+            {
+                reached.clear();
+            }
+        };
+        var stream = new RelatedStream(new NodeId("orders", Optional.empty(), "orders"), Optional.of(Watermarks.bounded(Duration.ZERO)), () -> this.now, watch);
+
+        var first = stream.open(Optional.empty());
+        var last = stream.open(Optional.empty());
+        stream.timed(first, Optional.of(Instant.ofEpochSecond(1)));
+        Assertions.assertEquals(List.of(Instant.ofEpochSecond(1)), reached);
+
+        stream.end(true);
+        stream.timed(last, Optional.of(Instant.ofEpochSecond(2)));
+        Assertions.assertEquals(List.of(), reached);
     }
 
     private void lookIntoRates(boolean waits)
