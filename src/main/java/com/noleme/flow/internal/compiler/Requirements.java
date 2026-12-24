@@ -38,8 +38,8 @@ final class Requirements
 
     /**
      * Where the required step runs, seen from the step that waits: in the same scope, once in a scope enclosing the
-     * waiting step, or, for an accumulator's input, once per item of the stream it closes. A step can only wait for a
-     * step of another stream through that stream's accumulator, or through the time of both.
+     * waiting step, or once per item of a stream that is over by the time it runs: the one that an accumulator closes, or one
+     * that is started where the waiting step runs. A step can only wait for a step of any other stream through the time of both.
      */
     private static Requirement of(Step step, NodeId required, Scopes scopes, Times times)
     {
@@ -58,14 +58,14 @@ final class Requirements
             return new Requirement.SameScope(required);
         if (Scopes.startsWith(waitsIn, runsIn))
             return new Requirement.Enclosing(required, runsIn.isEmpty() ? Optional.empty() : Optional.of(runsIn.getLast()));
-        if (step instanceof Step.Accumulate(_, _, var input) && input.equals(required))
-            return new Requirement.StreamClosed(required, runsIn.getLast());
+        if (Scopes.startsWith(runsIn, waitsIn))
+            return new Requirement.StreamClosed(required, runsIn.get(waitsIn.size()));
         if (waitsIn.size() == 1 && runsIn.size() == 1 && times.isKnownBy(step.id()) && times.isKnownBy(required))
             return new Requirement.Passed(required, runsIn.getFirst(), switch (step) {
                 case Step.Transform(_, Marker.Held<?>(var distance), _) -> distance;
                 case Step.CombineWithin combine when combine.read().key().equals(required) -> combine.span().after();
                 default -> Duration.ZERO;
             });
-        throw new CompilationException("Node " + step.id() + " waits for " + required + ", which runs once per item of a stream that doesn't enclose it: wait for that stream's accumulator instead, or give both streams a time");
+        throw new CompilationException("Node " + step.id() + " waits for " + required + ", which runs once per item of another stream, that neither encloses it nor is started where it runs: give both streams a time");
     }
 }

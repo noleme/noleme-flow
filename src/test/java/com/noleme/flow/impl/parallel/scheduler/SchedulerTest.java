@@ -24,11 +24,13 @@ import java.util.Collection;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /**
  * The cases the scheduler design walks through, each fed with scripted events.
@@ -436,6 +438,103 @@ class SchedulerTest
     }
 
     /* A step waits on an input nothing produces: the run reports a stall instead of waiting forever */
+    /* An accumulator that takes items one by one gets those that are over in a row, one batch at a time, and the rest at the end */
+    @Test
+    void testBatches() throws Exception
+    {
+        var adding = new Adding(3, "acc");
+        adding.opens(0, 1, 2);
+
+        /* The first one isn't over */
+        adding.over(1, 2);
+        Assertions.assertEquals(Optional.empty(), adding.batch("acc"));
+        adding.over(0);
+        Assertions.assertEquals(Optional.of(new Command.Reads.Batch(0, 3, false)), adding.batch("acc"));
+
+        /* One at a time, whatever is over meanwhile */
+        adding.opens(3, 4);
+        adding.over(3, 4);
+        Assertions.assertEquals(Optional.of(new Command.Reads.Batch(0, 3, false)), adding.batch("acc"));
+        adding.added("acc");
+        Assertions.assertEquals(Optional.of(new Command.Reads.Batch(3, 5, false)), adding.batch("acc"));
+
+        /* The stream closes once that is added */
+        adding.opens(5);
+        adding.over(5);
+        Assertions.assertEquals(List.of(), adding.script.activated(adding.take(adding.script.activation("gen", 6)), Event.Yield.END));
+        Assertions.assertEquals(List.of(adding.script.streamClosed("gen")), adding.added("acc"));
+        Assertions.assertEquals(Optional.of(new Command.Reads.Batch(5, 6, true)), adding.batch("acc"));
+        adding.script.complete(adding.script.root("acc"));
+        Assertions.assertEquals(Scheduler.Status.FINISHED, adding.script.scheduler.status());
+    }
+
+    /* A stream isn't read much further than what is added, and goes on once it is */
+    @Test
+    void testAnAccumulatorBehindHoldsItsStreamBack() throws Exception
+    {
+        var adding = new Adding(1, "acc");
+        for (int i = 0; i < 5; i++)
+        {
+            Assertions.assertTrue(adding.isReading(i), "item " + i + " isn't read");
+            adding.opens(i);
+            adding.over(i);
+        }
+        Assertions.assertEquals(Optional.of(new Command.Reads.Batch(0, 2, false)), adding.batch("acc"));
+        Assertions.assertFalse(adding.isReading(5), "3 items wait: a batch, and as many as run at once");
+
+        adding.added("acc");
+        Assertions.assertEquals(Optional.of(new Command.Reads.Batch(2, 5, false)), adding.batch("acc"));
+        Assertions.assertTrue(adding.isReading(5));
+    }
+
+    /* Those behind an item that isn't over hold nothing back: it may wait for another stream, which may wait for this one */
+    @Test
+    void testAnItemThatIsNotOverHoldsNothingBack() throws Exception
+    {
+        var adding = new Adding(2, "acc");
+        adding.opens(0);
+        for (int i = 1; i < 50; i++)
+        {
+            adding.opens(i);
+            adding.over(i);
+        }
+        Assertions.assertTrue(adding.isReading(50));
+        Assertions.assertEquals(Optional.empty(), adding.batch("acc"));
+
+        /* Then no more at once than may wait, and nothing is read before the rest is given */
+        adding.opens(50);
+        adding.over(0, 50);
+        Assertions.assertEquals(Optional.of(new Command.Reads.Batch(0, 4, false)), adding.batch("acc"));
+        Assertions.assertFalse(adding.isReading(51));
+        for (int given = 4; given < 48; given += 4)
+        {
+            adding.added("acc");
+            Assertions.assertEquals(Optional.of(new Command.Reads.Batch(given, given + 4, false)), adding.batch("acc"));
+        }
+        adding.added("acc");
+        Assertions.assertEquals(Optional.of(new Command.Reads.Batch(48, 51, false)), adding.batch("acc"));
+        Assertions.assertTrue(adding.isReading(51));
+    }
+
+    /* Each accumulator goes at its own pace, and the slowest one holds the stream back */
+    @Test
+    void testAccumulatorsAtTheirOwnPace() throws Exception
+    {
+        var adding = new Adding(1, "slow", "fast");
+        for (int i = 0; i < 5; i++)
+        {
+            adding.opens(i);
+            adding.over(i);
+            if (adding.batch("fast").isPresent())
+                adding.added("fast");
+        }
+        Assertions.assertEquals(Optional.of(new Command.Reads.Batch(0, 2, false)), adding.batch("slow"));
+        Assertions.assertFalse(adding.isReading(5));
+
+        adding.added("slow");
+        Assertions.assertTrue(adding.isReading(5));
+    }
+
     @Test
     void testStallIsReported()
     {
@@ -650,6 +749,70 @@ class SchedulerTest
     }
 
     /**
+     * A stream whose items run a single step, and are added up in batches of 2. What it dispatches is in flight until told
+     * otherwise.
+     */
+    private static final class Adding
+    {
+        final Script script;
+        private final Map<Slot, Command.Reads> inFlight = new HashMap<>();
+
+        Adding(int maxParallelism, String... accumulators) throws Exception
+        {
+            var numbers = Flow.stream(() -> new IterableGenerator<>(List.of(1))).setMaxParallelism(maxParallelism).name("gen").pipe(i -> i).name("pipe");
+            this.script = new Script(2, _ -> false, Stream.of(accumulators).map(name -> numbers.accumulate(() -> 0, Integer::sum).name(name)).toArray(Node[]::new));
+            this.poll();
+        }
+
+        private void poll()
+        {
+            for (var dispatch : this.script.scheduler.poll(Integer.MAX_VALUE))
+                Assertions.assertNull(this.inFlight.put(dispatch.slot(), dispatch.reads()), dispatch + " is in flight already");
+        }
+
+        Slot take(Slot slot)
+        {
+            Assertions.assertNotNull(this.inFlight.remove(slot), slot + " isn't in flight");
+            return slot;
+        }
+
+        boolean isReading(long index)
+        {
+            return this.inFlight.containsKey(this.script.activation("gen", index));
+        }
+
+        void opens(long... indices)
+        {
+            for (long index : indices)
+            {
+                this.script.activated(this.take(this.script.activation("gen", index)), Event.Yield.ITEM);
+                this.poll();
+            }
+        }
+
+        void over(long... indices)
+        {
+            for (long index : indices)
+            {
+                Assertions.assertEquals(List.of(this.script.itemClosed("gen", index)), this.script.complete(this.take(this.script.member("pipe", index))));
+                this.poll();
+            }
+        }
+
+        Optional<Command.Reads> batch(String accumulator)
+        {
+            return Optional.ofNullable(this.inFlight.get(this.script.root(accumulator)));
+        }
+
+        List<Command> added(String accumulator)
+        {
+            var commands = this.script.scheduler.apply(new Event.Folded(this.take(this.script.root(accumulator))));
+            this.poll();
+            return commands;
+        }
+    }
+
+    /**
      * A compiled flow and its scheduler, driven by step names. Every step of the flow has a distinct name.
      */
     private static final class Script
@@ -664,8 +827,16 @@ class SchedulerTest
 
         Script(Predicate<Slot> holds, Node... nodes) throws Exception
         {
+            this(16, holds, nodes);
+        }
+
+        /**
+         * @param batch how many items make it worth running an accumulator that takes them one by one
+         */
+        Script(int batch, Predicate<Slot> holds, Node... nodes) throws Exception
+        {
             this.flow = Compiler.compile(List.of(nodes));
-            this.scheduler = new Scheduler(this.flow, InstantSource.system(), holds, Watch.NONE);
+            this.scheduler = new Scheduler(this.flow, InstantSource.system(), holds, Watch.NONE, batch);
             this.scheduler.start();
         }
 

@@ -27,6 +27,7 @@ public sealed interface Event
         return Optional.ofNullable(switch (outcome) {
             case Outcome.Completed(var slot, var key) when step instanceof Step.ItemKey -> new Keyed(slot, key);
             case Outcome.Completed(var slot, _) -> new Ended(slot, Ending.COMPLETED);
+            case Outcome.Folded(var slot, _) -> new Folded(slot);
             case Outcome.Timed(var slot, _, var time) -> new Timed(slot, time);
             case Outcome.Interrupted(var slot, _) -> new Ended(slot, Ending.INTERRUPTED);
             case Outcome.Failed _ -> null;
@@ -54,6 +55,17 @@ public sealed interface Event
             Objects.requireNonNull(ending, "ending cannot be null");
             if (ending == Ending.BLOCKED || ending == Ending.ABANDONED)
                 throw new IllegalArgumentException("a slot that ran can't end " + ending + ": " + slot);
+        }
+    }
+
+    /**
+     * An accumulator added a {@link Command.Reads.Batch} that isn't its last one: its slot goes on.
+     */
+    record Folded(Slot slot) implements Event
+    {
+        public Folded
+        {
+            Objects.requireNonNull(slot, "slot cannot be null");
         }
     }
 

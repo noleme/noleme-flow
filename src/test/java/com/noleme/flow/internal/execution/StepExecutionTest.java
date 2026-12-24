@@ -4,6 +4,7 @@ import com.noleme.flow.Watermarks;
 import com.noleme.flow.actor.extractor.ExtractionException;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.io.input.Input;
@@ -49,6 +50,27 @@ class StepExecutionTest
         Assertions.assertEquals(new Outcome.Completed(SLOT, 7), execute(new Step.Combine(A, (x, y) -> (int) x + (int) y, B, B), List.of(3, 4), Input.empty()));
         Assertions.assertEquals(new Outcome.Completed(SLOT, "v"), execute(new Step.Collect(A, "out", B), List.of("v"), Input.empty()));
         Assertions.assertEquals(new Outcome.Completed(SLOT, 3), execute(new Step.Accumulate(A, items -> items.size(), B), List.of(List.of(1, 2, 3)), Input.empty()));
+    }
+
+    /* The runtimes run it item by item, which comes to what it makes of all of them at once */
+    @Test
+    void testAnAccumulationThatAddsUpItsItems() throws Exception
+    {
+        var boom = new IllegalStateException("boom");
+        var folding = new Folding<Object, Object>(() -> 1, (total, item) -> switch ((int) item) {
+            case 0 -> throw interrupt();
+            case -1 -> throw boom;
+            default -> 10 * (int) total + (int) item;
+        });
+        var step = new Step.Accumulate(A, folding, B);
+
+        Assertions.assertEquals(new Outcome.Completed(SLOT, 1), execute(step, List.of(), Input.empty()));
+        Assertions.assertEquals(new Outcome.Completed(SLOT, 12), execute(step, List.of(1, 2), Input.empty()));
+        Assertions.assertEquals(new Outcome.Interrupted(SLOT), execute(step, List.of(12, 0), Input.empty()));
+        Assertions.assertEquals(new Outcome.Failed(SLOT, boom), execute(step, List.of(12, -1), Input.empty()));
+
+        Assertions.assertEquals(123, folding.accumulate(List.of(2, 0, 3)));
+        Assertions.assertSame(boom, Assertions.assertThrows(IllegalStateException.class, () -> folding.accumulate(List.of(2, -1))));
     }
 
     @Test

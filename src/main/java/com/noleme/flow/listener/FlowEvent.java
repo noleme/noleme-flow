@@ -20,10 +20,11 @@ public sealed interface FlowEvent
 
     /**
      * A step ran once: for one item, if it's in a stream. Those that run no actor aren't told, nor an {@code orElse} that had
-     * its value.
+     * its value. An accumulation that adds up its items ran once for each of them.
      *
      * @param waited how long nothing but the runtime kept it from starting: a place among those that {@code Concurrency}
-     *               gives, a thread, or the runtime itself. Empty for a pipeline, where nothing waits
+     *               gives, a thread, or the runtime itself. Empty for a pipeline, where nothing waits. An
+     *               accumulation that adds up its items is given a few of them at once: the time they take to come doesn't count
      * @param took how long its actor ran, and what {@code nonFatal} tells of its failure. For a generator, that's one call to {@code next()}: how long the source took, or had
      *             nothing to give
      * @param error what the actor threw, if it did: it failed the run, or {@code nonFatal} absorbed it, as the ending tells

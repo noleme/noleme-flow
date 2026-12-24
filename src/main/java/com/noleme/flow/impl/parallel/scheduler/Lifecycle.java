@@ -85,8 +85,35 @@ final class Lifecycle implements Slots.Listener
     private void run(Slot slot)
     {
         this.slots.release(slot);
+        this.start(slot);
+    }
+
+    private void start(Slot slot)
+    {
         this.streams.rootItemOf(slot).ifPresent(OpenItem::slotReleased);
         this.dispatch(slot);
+    }
+
+    /**
+     * An accumulator added a batch, and waits for more.
+     */
+    void added(Slot slot)
+    {
+        var stream = this.streams.get(this.topology.accumulatedBy(slot));
+        stream.added(slot);
+        this.hasRun(slot);
+        this.streams.touch(stream.key());
+    }
+
+    /**
+     * Nothing runs in the slot any more.
+     */
+    private void hasRun(Slot slot)
+    {
+        this.streams.rootItemOf(slot).ifPresent(item -> {
+            item.slotEnded();
+            this.streams.mayRest(item);
+        });
     }
 
     /**
@@ -112,10 +139,7 @@ final class Lifecycle implements Slots.Listener
     public void hasEnded(Slot slot, Ending ending, boolean wasReleased)
     {
         if (wasReleased)
-            this.streams.rootItemOf(slot).ifPresent(item -> {
-                item.slotEnded();
-                this.streams.mayRest(item);
-            });
+            this.hasRun(slot);
         if (!(slot.scope() instanceof Scope.Item item))
             return;
         if (this.topology.isActivation(slot))
@@ -221,6 +245,11 @@ final class Lifecycle implements Slots.Listener
             return false;
 
         boolean moved = false;
+        for (Slot fold : stream.giveBatches())
+        {
+            this.start(fold);
+            moved = true;
+        }
         while (stream.hasPlace() && stream.hasReturning())
         {
             stream.placeReturning().forEach(this::dispatch);
@@ -234,7 +263,8 @@ final class Lifecycle implements Slots.Listener
         if (stream.isActivated())
             return moved;
 
-        if (stream.isDone() && this.groups.isRestarting(stream.key()))
+        /* Its accumulators get what is left once it's over: they have to be done with the batch they have */
+        if (stream.isDone() && (stream.isAdding() || this.groups.isRestarting(stream.key())))
             return moved;
         if (stream.isDone() && stream.isStartingOver())
         {

@@ -37,6 +37,9 @@ import java.util.function.Predicate;
  *     for another stream doesn't count against its own stream's {@code maxParallelism}, until its steps go on.</li>
  *     <li>Ready slots are pulled through {@link #poll(int)}, oldest first, as many as the loop has room for.
  *     A stream has at most {@code maxParallelism} items at work, its outstanding activation counting as one.</li>
+ *     <li>An accumulator that takes its items one by one gets them in batches, in generation order, while its stream goes on.
+ *     Its slot runs once per batch, one at a time, and ends with the one that follows the stream's closing. A stream opens no
+ *     item while too many that are over wait for that.</li>
  *     <li>Items of a stream with the same lane run one at a time, in generation order. One that waits for its turn is open,
  *     and doesn't count as being at work.</li>
  * </ul>
@@ -56,6 +59,8 @@ public final class Scheduler
     private final List<Command> commands = new ArrayList<>();
     private boolean started;
 
+    /* A dispatch costs about as much as a whole item of a stream with trivial steps, and what waits is in memory */
+    private static final int BATCH = 16;
     private static final Command.Reads NOTHING = new Command.Reads.Nothing();
 
     /**
@@ -64,11 +69,19 @@ public final class Scheduler
      */
     public Scheduler(CompiledFlow flow, InstantSource clock, Predicate<Slot> holds, Watch watch)
     {
+        this(flow, clock, holds, watch, BATCH);
+    }
+
+    /**
+     * @param batch how many items make it worth running an accumulator that takes them one by one
+     */
+    Scheduler(CompiledFlow flow, InstantSource clock, Predicate<Slot> holds, Watch watch, int batch)
+    {
         Objects.requireNonNull(holds, "holds cannot be null");
         Objects.requireNonNull(clock, "clock cannot be null");
 
         this.topology = new Topology(flow);
-        this.streams = new Streams(this.topology, watch);
+        this.streams = new Streams(this.topology, batch, watch);
         this.groups = new Groups(this.topology, this.streams, clock, watch);
         this.dispatches = new Dispatches();
         this.lifecycle = new Lifecycle(this.topology, this.streams, this.groups, this.dispatches, holds, this.commands::add);
@@ -125,6 +138,7 @@ public final class Scheduler
                 () -> this.complete(slot, null)
             );
             case Event.Activated(var slot, var next, var lane) -> this.activated(slot, next, lane);
+            case Event.Folded(var slot) -> this.lifecycle.added(slot);
             case Event.Closed(var holder) -> this.lifecycle.closed(holder);
         }
         return this.conclude();
@@ -152,7 +166,7 @@ public final class Scheduler
     private Command.Reads reads(Slot slot)
     {
         return switch (this.topology.stepOf(slot)) {
-            case Step.Accumulate accumulate -> new Command.Reads.Items(this.streams.get(this.topology.accumulatedBy(slot, accumulate)).items());
+            case Step.Accumulate _ -> this.streams.get(this.topology.accumulatedBy(slot)).accumulatedBy(slot);
             case Step.CombineWithin combine -> new Command.Reads.Kept(this.groups.readBy(slot), combine.taken());
             case Step.Match _, Step.AccumulateWindow _ -> this.streams.get((Scope.Item) slot.scope()).takeMadeFrom();
             default -> NOTHING;

@@ -1,18 +1,10 @@
 package com.noleme.flow.impl.parallel;
 
-import com.noleme.flow.DeadLetter;
-import com.noleme.flow.actor.generator.Generator;
-import com.noleme.flow.actor.loader.Loader;
+import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Slot;
-import com.noleme.flow.internal.model.NodeId;
-import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.watch.Watch;
-import com.noleme.flow.io.input.Input;
 
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.OptionalLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -21,47 +13,31 @@ import java.util.function.Consumer;
 final class Worker implements Runnable
 {
     private final Slot slot;
-    private final Step step;
-    private final List<Object> inputs;
-    private final Optional<Generator<?>> generator;
-    private final Input input;
-    private final Map<NodeId, Loader<DeadLetter<Object>>> letters;
+    private final Task task;
     private final Consumer<Report> reports;
     private final Watch watch;
-    private final long readyAt;
     /* Guarded by this, which is never held while the step runs: the thread running the step, while it does */
     private Thread thread;
     private boolean stopped;
     private boolean interrupted;
 
-    /**
-     * @param inputs what the step takes
-     * @param generator for a generator activation, the generator, unless the step has to create it
-     * @param input the run's
-     * @param letters the flow's
-     * @param readyAt when it could run, as the watch tells time
-     */
-    Worker(
-        Slot slot,
-        Step step,
-        List<Object> inputs,
-        Optional<Generator<?>> generator,
-        Input input,
-        Map<NodeId, Loader<DeadLetter<Object>>> letters,
-        Consumer<Report> reports,
-        Watch watch,
-        long readyAt
-    )
+    Worker(Slot slot, Task task, Consumer<Report> reports, Watch watch)
     {
-        this.watch = watch;
-        this.readyAt = readyAt;
         this.slot = slot;
-        this.step = step;
-        this.inputs = inputs;
-        this.generator = generator;
-        this.input = input;
-        this.letters = letters;
+        this.task = task;
         this.reports = reports;
+        this.watch = watch;
+    }
+
+    /**
+     * Runs the slot's step.
+     */
+    interface Task
+    {
+        /**
+         * @param isStopped whether the worker was told to stop: a task that runs an actor several times looks at it in between
+         */
+        Outcome run(BooleanSupplier isStopped);
     }
 
     Slot slot()
@@ -75,7 +51,7 @@ final class Worker implements Runnable
         Report report = new Report.Skipped(this.slot, 0);
         try {
             if (this.begin())
-                report = new Report.Ran(this.watch.execute(this.step, this.slot, this.inputs, this.input, this.generator, this.letters, OptionalLong.of(this.readyAt)), this.watch.now());
+                report = new Report.Ran(this.task.run(this::isStopped), this.watch.now());
         }
         catch (Throwable e) {
             report = new Report.Threw(this.slot, e, 0);
@@ -97,6 +73,11 @@ final class Worker implements Runnable
             this.thread.interrupt();
             this.interrupted = true;
         }
+    }
+
+    private synchronized boolean isStopped()
+    {
+        return this.stopped;
     }
 
     private synchronized boolean begin()

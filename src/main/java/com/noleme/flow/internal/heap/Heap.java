@@ -228,16 +228,18 @@ public final class Heap implements AutoCloseable
     }
 
     /**
-     * Provides, to one consumer such as an accumulator, every value a step produced across the first {@code items} items
-     * of a stream, in generation order. Each value counts that consumption, and goes away after its last consumer. Items
+     * Provides, to one consumer such as an accumulator, every value a step produced across some items of a stream, in
+     * generation order. Each value counts that consumption, and goes away after its last consumer. Items
      * whose branch was interrupted have no value, and are left out.
      *
+     * @param from the index of the first item
+     * @param to the index after the last one
      * @throws StorageFailure if some values are in the store, and reading one back fails
      */
-    public List<Object> consumeAll(NodeId step, NodeId generator, Scope parent, long items)
+    public List<Object> consumeAll(NodeId step, NodeId generator, Scope parent, long from, long to)
     {
         List<Object> all = new ArrayList<>();
-        for (long index = 0; index < items; index++)
+        for (long index = from; index < to; index++)
         {
             var slot = new Slot(step, new Scope.Item(parent, generator, index));
             var entry = this.values.get(slot);

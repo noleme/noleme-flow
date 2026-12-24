@@ -139,7 +139,9 @@ There are a few things to keep in mind:
 * it creates a new node: in the example above, the `Source` can still run before `init`, only what comes after `waitFor` waits
 * it accepts any number of nodes, sinks included: `node.waitFor(a, b, c)`
 * if one of the nodes we're waiting for ends up [interrupted](/doc/03-control-flow-interruption.md#interruption), so does the `waitFor`, just like a `join` would
-* the item of a stream can wait for another step of the same item, or for a node outside of the stream ; to wait for a whole stream, wait for its accumulator
+* the item of a stream can wait for another step of the same item, or for a node outside of the stream
+* from outside of a stream, waiting for one of its nodes is waiting for the whole stream: `path.waitFor(lines.sink(file::append))` goes on once every line is written ; as with an accumulator, items that were interrupted on the way don't change that
+* two streams next to each other can't wait for one another, unless they both [have a time](/doc/09-time-and-windows.md)
 * it must not create a cycle: a stream can't wait for its own accumulator, this makes the compilation throw a `CompilationException`
 
 ## Opening Resources

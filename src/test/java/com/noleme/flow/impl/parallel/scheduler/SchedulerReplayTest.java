@@ -29,6 +29,7 @@ import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.OutputMap;
 import com.noleme.flow.node.Node;
+import com.noleme.flow.stream.StreamAccumulator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -48,8 +49,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.IntSupplier;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
@@ -303,6 +306,58 @@ class SchedulerReplayTest
         }
     }
 
+    /* Accumulators that take items one by one get each of them once, in order, whatever happens meanwhile */
+    @Test
+    void testFoldsInEveryOrder() throws Exception
+    {
+        long runs = 0;
+        for (int batch : List.of(1, 2))
+        {
+            for (Case flow : List.of(
+                Case.of("folds", OptionalInt.empty(), folds(4, 2)),
+                Case.of("folds-capped", OptionalInt.of(2), folds(5, 3)),
+                Case.of("bare-folds", OptionalInt.empty(), bareFolds(4, 2)),
+                Case.of("nested-folds", OptionalInt.of(2), nestedFolds(2, 2, 2)),
+                Case.of("nested-folds-one", OptionalInt.empty(), nestedFolds(2, 3, 1)),
+                Case.of("folds-at-rest", OptionalInt.of(2), foldsAtRest(3, 2, 2)),
+                Case.of("folded-join", OptionalInt.of(2), foldedJoin(2, 2)),
+                Case.of("folded-lanes", OptionalInt.empty(), foldedLanes(5, 2, 2)),
+                Case.of("failing-folds", OptionalInt.empty(), failingFolds(3, 2))
+            ))
+            {
+                var orders = new Exhaustive();
+                long before = runs;
+                int batches = 0;
+                do {
+                    var replay = new Replay(flow.inBatchesOf(batch), orders, () -> Integer.MAX_VALUE, "batches of " + batch + ", order " + orders.choices);
+                    replay.run();
+                    batches += replay.batches;
+                    runs++;
+                }
+                while (orders.next() && runs - before < 10_000);
+                Assertions.assertTrue(runs - before > 1, flow.name() + " has a single order");
+                Assertions.assertTrue(batches > 0, flow.name() + " only had last batches");
+            }
+        }
+        Assertions.assertTrue(runs > 50_000, "only " + runs + " orders were run");
+    }
+
+    @Test
+    void testFoldsInSeededOrders() throws Exception
+    {
+        for (int batch : List.of(1, 3, 16))
+        {
+            for (OptionalInt maxConcurrency : List.of(OptionalInt.empty(), OptionalInt.of(1), OptionalInt.of(3)))
+            {
+                var all = Case.of("all", maxConcurrency,
+                    folds(80, 4), bareFolds(60, 3), nestedFolds(4, 40, 3), foldsAtRest(20, 12, 3), foldedJoin(20, 3), foldedLanes(60, 3, 3)
+                ).inBatchesOf(batch);
+                for (int seed = 0; seed < SEEDS / 3; seed++)
+                    replay(all, seed, "batches of " + batch + ", seed " + seed);
+            }
+        }
+    }
+
     /* What starts over loses nothing, and what was given before it doesn't count any more */
     @Test
     void testRestartsInEveryOrder() throws Exception
@@ -499,6 +554,129 @@ class SchedulerReplayTest
         ;
 
         return new Part(List.of(all), List.of("lanes-on-all"));
+    }
+
+    /**
+     * Two accumulators that take the same items one by one, one of which leaves some out, beside one that takes them all at once,
+     * and a step that waits for the stream.
+     */
+    private static Part folds(int items, int parallelism)
+    {
+        var clean = Flow.from(() -> range(items)).name("fold-source")
+            .stream(Skipping::new).setMaxParallelism(parallelism).name("fold-gen")
+            .interruptIf(i -> i % 5 == 0).name("fold-cut")
+        ;
+        var one = folded(clean).name("fold-one");
+        var odds = clean.accumulate(() -> 0, (sum, i) -> {
+            if (i % 2 == 0)
+                throw interrupt();
+            return sum + i;
+        }).name("fold-odds");
+        var whole = clean.accumulate(List::copyOf).name("fold-whole");
+        var after = Flow.from(() -> "after").name("fold-after").waitFor(clean).name("fold-wait");
+
+        return new Part(
+            List.of(one.collect("fold-one"), odds.collect("fold-odds"), whole.collect("fold-whole"), after.collect("fold-after")),
+            List.of("fold-one", "fold-odds", "fold-whole", "fold-after")
+        );
+    }
+
+    /**
+     * A stream that feeds an accumulator directly, one that has no item, and one that never starts, which a step waits for.
+     */
+    private static Part bareFolds(int items, int parallelism)
+    {
+        var direct = folded(Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("bare-gen")).name("bare");
+        var empty = folded(Flow.stream(() -> new IterableGenerator<>(range(0))).name("bare-empty-gen")).name("bare-empty");
+        var never = Flow.from(() -> range(items)).name("bare-never-source").interruptIf(_ -> true).name("bare-never-cut").stream(IterableGenerator::new).name("bare-never-gen");
+        var after = Flow.from(() -> "after").name("bare-after").waitFor(never).name("bare-wait");
+
+        return new Part(
+            List.of(direct.collect("bare"), empty.collect("bare-empty"), folded(never).name("bare-never").collect("bare-never"), after.collect("bare-after")),
+            List.of("bare", "bare-empty", "bare-never", "bare-after")
+        );
+    }
+
+    /**
+     * Accumulators that take the items of each instance of a stream one by one, and what they make too. Each outer item waits for
+     * its inner stream.
+     */
+    private static Part nestedFolds(int outerItems, int innerItems, int parallelism)
+    {
+        var outer = Flow.stream(() -> new IterableGenerator<>(range(outerItems))).setMaxParallelism(parallelism).name("fold-outer");
+        var inner = outer.stream(i -> new IterableGenerator<>(range(innerItems).stream().map(k -> 10 * i + k).toList())).setMaxParallelism(parallelism).name("fold-inner")
+            .pipe(k -> k).name("fold-inner-pipe")
+        ;
+        var all = folded(outer.waitFor(inner).name("fold-outer-wait").join(folded(inner).name("fold-each"), List::of).name("fold-pair")).name("fold-all");
+
+        return new Part(List.of(all.collect("fold-all")), List.of("fold-all"));
+    }
+
+    /**
+     * Items that wait for another stream, while an accumulator takes those of a stream of their own one by one. Those that go on
+     * first are given in order all the same.
+     */
+    private static Part foldsAtRest(int items, int others, int parallelism)
+    {
+        var numbers = timed("rest-gen", items, parallelism);
+        var each = folded(numbers.stream(i -> new IterableGenerator<>(List.of(i, i * 10))).name("rest-inner")).name("rest-each");
+        var all = folded(numbers.interruptIf(i -> i == 2).name("rest-cut")
+            .waitFor(Window.within(Duration.ofSeconds(1), timed("rest-other", others, 1))).name("rest-wait")
+            .or(numbers).name("rest-or")
+            .join(each, List::of).name("rest-pair")
+        ).name("rest-all");
+
+        return new Part(List.of(all.collect("rest-all")), List.of("rest-all"));
+    }
+
+    /**
+     * Two related streams that both have an accumulator taking their items one by one: neither has to wait for the other's.
+     */
+    private static Part foldedJoin(int items, int parallelism)
+    {
+        var left = timed("fold-left", items, parallelism);
+        var right = timed("fold-right", items, parallelism);
+        var joined = left.join(Window.within(Duration.ofSeconds(1), right).on(_ -> 0, _ -> 0), (l, r) -> l * 10 + r).setMaxParallelism(parallelism).name("fold-join");
+        var all = joined.accumulate(TreeSet<Integer>::new, (seen, match) -> {
+            seen.add(match);
+            return seen;
+        }).name("fold-joined");
+
+        return new Part(
+            List.of(all.collect("fold-joined"), folded(left).name("fold-lefts").collect("fold-lefts"), folded(right).name("fold-rights").collect("fold-rights")),
+            List.of("fold-joined", "fold-lefts", "fold-rights")
+        );
+    }
+
+    private static Part foldedLanes(int items, int lanes, int parallelism)
+    {
+        var all = folded(Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism, i -> i % lanes).name("fold-lanes-gen").pipe(i -> i + 1).name("fold-lanes-pipe")).name("fold-lanes");
+
+        return new Part(List.of(all.collect("fold-lanes")), List.of("fold-lanes"));
+    }
+
+    /**
+     * An accumulator that fails on one of its items, and one that can't start.
+     */
+    private static Part failingFolds(int items, int parallelism)
+    {
+        var numbers = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name("fold-failing-gen");
+        var late = numbers.accumulate(() -> 0, (sum, i) -> {
+            if (i == items)
+                throw new IllegalStateException("fold failure");
+            return sum + i;
+        }).name("fold-failing");
+        var atOnce = numbers.accumulate(() -> { throw interrupt(); }, (sum, _) -> sum).name("fold-not-starting");
+
+        return new Part(List.of(late.collect("fold-failing"), atOnce.collect("fold-not-starting")), List.of());
+    }
+
+    private static <T> StreamAccumulator<T, List<T>> folded(FlowOut<T> node)
+    {
+        return node.accumulate(ArrayList::new, (all, item) -> {
+            all.add(item);
+            return all;
+        });
     }
 
     /**
@@ -1167,8 +1345,13 @@ class SchedulerReplayTest
     /**
      * A flow to replay, and what {@code SerialLoop} collects from it, or how it fails.
      */
-    record Case(String name, CompiledFlow flow, OptionalInt maxConcurrency, List<String> collected, Oracle oracle, OutputMap expected, Optional<Throwable> failure)
+    record Case(String name, CompiledFlow flow, OptionalInt maxConcurrency, List<String> collected, Oracle oracle, OutputMap expected, Optional<Throwable> failure, int batch)
     {
+        Case(String name, CompiledFlow flow, OptionalInt maxConcurrency, List<String> collected, Oracle oracle, OutputMap expected, Optional<Throwable> failure)
+        {
+            this(name, flow, maxConcurrency, collected, oracle, expected, failure, 16);
+        }
+
         static Case inTurns(String name, OptionalInt maxConcurrency, Part... parts) throws Exception
         {
             return of(name, maxConcurrency, parts).with(Oracle.TURNS);
@@ -1189,7 +1372,15 @@ class SchedulerReplayTest
 
         private Case with(Oracle oracle)
         {
-            return new Case(this.name, this.flow, this.maxConcurrency, this.collected, oracle, this.expected, this.failure);
+            return new Case(this.name, this.flow, this.maxConcurrency, this.collected, oracle, this.expected, this.failure, this.batch);
+        }
+
+        /**
+         * @param batch how many items make it worth running an accumulator that takes them one by one
+         */
+        Case inBatchesOf(int batch)
+        {
+            return new Case(this.name, this.flow, this.maxConcurrency, this.collected, this.oracle, this.expected, this.failure, batch);
         }
 
         static Case of(String name, OptionalInt maxConcurrency, Part... parts) throws Exception
@@ -1297,6 +1488,11 @@ class SchedulerReplayTest
         /* The turns this run amounts to: signals apart, since an item generated before one may run after it */
         private final List<NodeId> turns = new ArrayList<>();
         private final List<NodeId> signals = new ArrayList<>();
+        /* What accumulators that take items one by one have added up, and how many items they were given. How many batches came
+           before the last ones */
+        private final Map<Slot, Outcome.Folded> folded = new HashMap<>();
+        private final Map<Slot, Long> given = new HashMap<>();
+        int batches;
         private boolean failed;
         private int restarts;
 
@@ -1315,7 +1511,7 @@ class SchedulerReplayTest
             this.capacity = capacity;
             this.order = order;
             this.generators = new Generators(flow.flow().followers(), Restarts.of(flow.flow()));
-            this.scheduler = new Scheduler(flow.flow(), clock, holds, Watch.NONE);
+            this.scheduler = new Scheduler(flow.flow(), clock, holds, Watch.NONE, flow.batch());
             this.windows = flow.flow().windows();
             for (Step step : flow.flow().steps().values())
             {
@@ -1434,7 +1630,8 @@ class SchedulerReplayTest
         private boolean isRunning(Instance stream, long index, Predicate<Slot> isCounted)
         {
             var item = stream.item(index);
-            return this.inFlight.stream().filter(flight -> isCounted.test(flight.slot())).anyMatch(flight -> {
+            /* An item may rest while something is closed in a stream that it started */
+            return this.inFlight.stream().filter(flight -> isCounted.test(flight.slot()) && (!flight.isClosing() || flight.slot().equals(Slot.of(item)))).anyMatch(flight -> {
                 for (Scope scope = flight.slot().scope(); scope instanceof Scope.Item(var parent, _, _); scope = parent)
                 {
                     if (scope.equals(item))
@@ -1475,8 +1672,14 @@ class SchedulerReplayTest
         private void checkDispatch(Command.Dispatch dispatch)
         {
             Slot slot = dispatch.slot();
-            Assertions.assertTrue(this.dispatched.add(slot), "dispatched twice");
             Assertions.assertEquals(Optional.empty(), this.scheduler.ending(slot), "dispatched after it ended");
+            if (dispatch.reads() instanceof Command.Reads.Batch batch)
+            {
+                this.checkBatch(slot, batch);
+                if (!batch.isLast())
+                    return;
+            }
+            Assertions.assertTrue(this.dispatched.add(slot), "dispatched twice");
 
             Scope waitsIn = this.isActivation(slot) ? ((Scope.Item) slot.scope()).parent() : slot.scope();
             for (Requirement requirement : this.requirements(slot))
@@ -1503,8 +1706,38 @@ class SchedulerReplayTest
                 Assertions.assertFalse(this.stopped.contains(slot.step()), "generates after the signal that ends it");
                 Assertions.assertFalse(this.servesNobody(slot.step()), "generates after the streams it serves closed");
             }
-            if (this.flow.flow().steps().get(slot.step()) instanceof Step.Accumulate(_, _, var input))
+            if (dispatch.reads() instanceof Command.Reads.Items && this.flow.flow().steps().get(slot.step()) instanceof Step.Accumulate(_, _, var input))
                 Assertions.assertEquals(this.items.getOrDefault(this.instance(this.flow.flow().generatorOf(input).orElseThrow(), slot.scope()), 0L), ((Command.Reads.Items) dispatch.reads()).count());
+        }
+
+        /**
+         * An accumulator gets each item once, in order, once it is over, and one batch at a time.
+         */
+        private void checkBatch(Slot slot, Command.Reads.Batch batch)
+        {
+            var stream = this.streamOf(slot);
+            Assertions.assertEquals(this.given.getOrDefault(slot, 0L), batch.from(), "items lost, or given twice");
+            Assertions.assertTrue(this.inFlight.stream().noneMatch(flight -> flight.slot().equals(slot)), "two batches at once");
+            for (long index = batch.from(); index < batch.to(); index++)
+                Assertions.assertFalse(this.openItems.get(stream).contains(index), "item " + index + " is given before it's over");
+            if (batch.isLast())
+                Assertions.assertEquals(this.items.getOrDefault(stream, 0L), batch.to(), "items left out");
+            else {
+                Assertions.assertTrue(batch.to() - batch.from() >= this.flow.batch(), "too small a batch");
+                Assertions.assertFalse(this.closedStreams.contains(stream), "a batch after the stream closed");
+                for (var item = slot.scope(); item instanceof Scope.Item inner; item = inner.parent())
+                    this.assertTurn(slot, inner);
+                this.batches++;
+            }
+            this.given.put(slot, batch.to());
+        }
+
+        /**
+         * @return the stream whose items an accumulator takes
+         */
+        private Instance streamOf(Slot accumulator)
+        {
+            return this.instance(this.flow.flow().generatorOf(this.flow.flow().steps().get(accumulator.step()).inputs().getFirst()).orElseThrow(), accumulator.scope());
         }
 
         /**
@@ -1630,21 +1863,13 @@ class SchedulerReplayTest
                     List<Object> inputs = generator.isPresent() ? List.of() : this.consume(step, item.parent());
                     outcome = StepExecution.execute(step, slot, inputs, Input.empty(), generator);
                 }
-                else if (step instanceof Step.Accumulate(_, _, var input))
+                else if (dispatch.reads() instanceof Command.Reads.Items(var items))
+                    outcome = StepExecution.execute(step, slot, List.of(this.accumulated(step, slot, 0, items)), Input.empty(), Optional.empty());
+                else if (dispatch.reads() instanceof Command.Reads.Batch(var from, var to, var isLast))
                 {
-                    NodeId generator = this.flow.flow().generatorOf(input).orElseThrow();
-                    long items = ((Command.Reads.Items) dispatch.reads()).count();
-                    var received = this.heap.consumeAll(input, generator, slot.scope(), items);
-                    /* Invariant 5: exactly the items whose branch completed, in generation order */
-                    List<Object> expected = new ArrayList<>();
-                    for (long k = 0; k < items; k++)
-                    {
-                        var item = new Slot(input, new Scope.Item(slot.scope(), generator, k));
-                        if (this.values.containsKey(item))
-                            expected.add(this.values.get(item));
-                    }
-                    Assertions.assertEquals(expected, received, "accumulator " + slot.step() + " received other items");
-                    outcome = StepExecution.execute(step, slot, List.of(received), Input.empty(), Optional.empty());
+                    outcome = Watch.NONE.fold(step, slot, Optional.ofNullable(this.folded.remove(slot)), this.accumulated(step, slot, from, to), OptionalLong.empty(), () -> false);
+                    if (isLast && outcome instanceof Outcome.Folded(_, var state))
+                        outcome = new Outcome.Completed(slot, state);
                 }
                 else if (step instanceof Step.CombineSoFar(_, _, _, var read))
                 {
@@ -1691,6 +1916,25 @@ class SchedulerReplayTest
                     throw e;
                 return new Flight(slot, Optional.empty(), Optional.empty());
             }
+        }
+
+        /**
+         * Invariant 5: an accumulator receives exactly the items whose branch completed, in generation order.
+         */
+        private List<Object> accumulated(Step step, Slot slot, long from, long to)
+        {
+            NodeId input = step.inputs().getFirst();
+            NodeId generator = this.flow.flow().generatorOf(input).orElseThrow();
+            var received = this.heap.consumeAll(input, generator, slot.scope(), from, to);
+            List<Object> expected = new ArrayList<>();
+            for (long k = from; k < to; k++)
+            {
+                var item = new Slot(input, new Scope.Item(slot.scope(), generator, k));
+                if (this.values.containsKey(item))
+                    expected.add(this.values.get(item));
+            }
+            Assertions.assertEquals(expected, received, "accumulator " + slot.step() + " received other items");
+            return received;
         }
 
         private void open(Scope.Item item)
@@ -1764,6 +2008,7 @@ class SchedulerReplayTest
                     }
                 }
                 case Outcome.Timed(var slot, var value, _) -> this.keep(slot, value);
+                case Outcome.Folded some -> this.folded.put(some.slot(), some);
                 case null, default -> {}
             }
 
@@ -1876,6 +2121,7 @@ class SchedulerReplayTest
                     }
                 }
                 case Event.Closed(var slot) -> this.closings.remove(slot);
+                case Event.Folded _ -> {}
             }
         }
 
@@ -1978,6 +2224,7 @@ class SchedulerReplayTest
             Assertions.assertEquals(Scheduler.Status.FINISHED, this.scheduler.status());
             Assertions.assertTrue(this.inFlight.isEmpty());
             Assertions.assertFalse(this.heap.holdsItemValues(), "the heap holds values of an item");
+            Assertions.assertEquals(Map.of(), this.folded, "an accumulation wasn't given to its last batch");
             this.generators.runDone();
             if (this.flow.flow().times().isEmpty())
                 this.checkDone(true);

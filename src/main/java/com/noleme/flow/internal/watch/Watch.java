@@ -12,15 +12,18 @@ import com.noleme.flow.io.input.Input;
 import com.noleme.flow.listener.FlowEvent;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.function.BooleanSupplier;
 
 /**
  * What the loops tell of a run, for its listener. By default nobody listens, and nothing is measured.
  * <p>
- * Everything is told by the thread that owns the run's state, apart from {@link #execute}, which runs on the step's.
+ * Everything is told by the thread that owns the run's state, apart from {@link #execute} and {@link #fold}, which run on
+ * the step's.
  */
 public interface Watch
 {
@@ -42,6 +45,45 @@ public interface Watch
     )
     {
         return StepExecution.absorb(StepExecution.execute(step, slot, inputs, input, generator), step, inputs, letters);
+    }
+
+    /**
+     * Adds some items to an accumulation that takes them one by one, each as {@link #execute} does.
+     *
+     * @param soFar what it had added up, unless it has yet to start
+     * @param readyAt as {@link #execute} takes it, for all of them
+     * @param isStopped whether the run is over, which makes the rest useless
+     * @return {@link Outcome.Folded}, unless it failed
+     */
+    default Outcome fold(Step step, Slot slot, Optional<Outcome.Folded> soFar, List<Object> items, OptionalLong readyAt, BooleanSupplier isStopped)
+    {
+        Object state;
+        if (soFar.isPresent())
+            state = soFar.get().state();
+        else {
+            var started = this.execute(step, slot, List.of(), readyAt);
+            if (!(started instanceof Outcome.Completed(_, var initial)))
+                return started;
+            state = initial;
+        }
+
+        for (Object item : items)
+        {
+            if (isStopped.getAsBoolean())
+                break;
+            var outcome = this.execute(step, slot, Arrays.asList(state, item), readyAt);
+            if (outcome instanceof Outcome.Failed)
+                return outcome;
+            /* An interruption leaves that item out */
+            if (outcome instanceof Outcome.Completed(_, var added))
+                state = added;
+        }
+        return new Outcome.Folded(slot, state);
+    }
+
+    private Outcome execute(Step step, Slot slot, List<Object> inputs, OptionalLong readyAt)
+    {
+        return this.execute(step, slot, inputs, Input.empty(), Optional.empty(), Map.of(), readyAt);
     }
 
     /**

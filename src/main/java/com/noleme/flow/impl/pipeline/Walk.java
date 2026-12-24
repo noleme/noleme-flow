@@ -2,6 +2,7 @@ package com.noleme.flow.impl.pipeline;
 
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.execution.Closing;
 import com.noleme.flow.internal.execution.Generators;
 import com.noleme.flow.internal.execution.Outcome;
@@ -14,6 +15,7 @@ import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
 import com.noleme.flow.internal.stream.StreamGroup;
+import com.noleme.flow.internal.stream.progress.Prefix;
 import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.WriteableOutput;
@@ -49,6 +51,9 @@ final class Walk
     private final long[] items;
     private final boolean[] ended;
     private final Generator<?>[] instances;
+    /* For each generator whose items are added up one by one, which are over; for each accumulator that does, what it has so far */
+    private final Prefix[] over;
+    private final Outcome.Folded[] folded;
     /* The related streams that run, null outside of a group */
     private Turns turns;
 
@@ -67,6 +72,8 @@ final class Walk
         this.items = new long[layout.steps.length];
         this.ended = new boolean[layout.steps.length];
         this.instances = new Generator<?>[layout.steps.length];
+        this.over = new Prefix[layout.steps.length];
+        this.folded = new Outcome.Folded[layout.steps.length];
     }
 
     void run() throws StepFailure
@@ -111,7 +118,9 @@ final class Walk
         if (this.layout.after[index] != null && this.turns.mustWait(index, isBlocked) || isBlocked)
             return;
 
-        this.apply(index, this.execute(index, new Slot(this.layout.ids[index], scope), this.inputs(index, scope)), from, to);
+        var slot = new Slot(this.layout.ids[index], scope);
+        var outcome = this.layout.steps[index] instanceof Step.Accumulate(_, Folding<?, ?> _, _) ? this.takeFolded(index, slot) : this.execute(index, slot, this.inputs(index, scope));
+        this.apply(index, outcome, from, to);
     }
 
     private Outcome execute(int index, Slot slot, List<Object> inputs)
@@ -128,7 +137,7 @@ final class Walk
         if (step instanceof Step.Accumulate)
         {
             int generator = this.layout.streams[index];
-            inputs.add(this.heap.consumeAll(required[0], this.layout.ids[generator], scope, this.items[generator]));
+            inputs.add(this.heap.consumeAll(required[0], this.layout.ids[generator], scope, 0, this.items[generator]));
             return inputs;
         }
 
@@ -153,6 +162,7 @@ final class Walk
     private void runStream(int generator, Scope parent) throws StepFailure
     {
         this.items[generator] = 0;
+        this.over[generator] = new Prefix();
         this.ended[generator] = this.interruptions.isBlocked(generator);
         while (!this.ended[generator])
         {
@@ -164,6 +174,8 @@ final class Walk
 
     private void runGroup(Unit.Group group, int[] generators) throws StepFailure
     {
+        for (int generator : generators)
+            this.over[generator] = new Prefix();
         this.turns = new Turns(this.layout, this, new StreamGroup(this.layout.flow, group, this.clock, this.watch), generators, this.chosenTurns);
         this.turns.run();
         this.turns = null;
@@ -184,7 +196,7 @@ final class Walk
             case Outcome.Failed(_, var error) -> throw new StepFailure(slot, error);
             /* The supplier itself interrupted: the stream doesn't start */
             case Outcome.Interrupted _ -> this.stopped(index);
-            case Outcome.Completed _, Outcome.Timed _ -> throw new IllegalStateException("A generator step completed without generating: " + id);
+            case Outcome.Completed _, Outcome.Folded _, Outcome.Timed _ -> throw new IllegalStateException("A generator step completed without generating: " + id);
             case Outcome.Generated(_, var created, var next, var lane) -> {
                 if (generator.isEmpty())
                     this.created(index, scope, created);
@@ -298,10 +310,46 @@ final class Walk
         /* A nested stream's values live in its own items, which retained them as they closed */
         for (int i = generator + 1; i < this.layout.endOf(generator); i = this.layout.endOf(i))
             accumulated |= this.heap.retain(new Slot(this.layout.ids[i], scope), this.layout.accumulators[i]);
+        if (this.layout.folds[generator].length > 0)
+            this.addUp(generator, scope);
 
         Closing.runAll(this.resources.closedWith(scope));
         this.generators.itemClosed(scope, accumulated);
         this.closeGenerators();
+    }
+
+    /**
+     * An item is over: the accumulators that take the items of its stream one by one get it, once those before it are over too.
+     */
+    private void addUp(int generator, Scope.Item scope) throws StepFailure
+    {
+        var over = this.over[generator];
+        long from = over.length();
+        over.add(scope.index());
+        for (int accumulator : this.layout.folds[generator])
+        {
+            var items = this.heap.consumeAll(this.layout.inputs[accumulator][0], scope.generator(), scope.parent(), from, over.length());
+            this.fold(accumulator, new Slot(this.layout.ids[accumulator], scope.parent()), items);
+        }
+    }
+
+    private Outcome.Folded fold(int accumulator, Slot slot, List<Object> items) throws StepFailure
+    {
+        return switch (this.watch.fold(this.layout.steps[accumulator], slot, Optional.ofNullable(this.folded[accumulator]), items, OptionalLong.empty(), () -> false)) {
+            case Outcome.Folded folded -> this.folded[accumulator] = folded;
+            case Outcome.Failed(var failed, var error) -> throw new StepFailure(failed, error);
+            case Outcome.Completed _, Outcome.Interrupted _, Outcome.Timed _, Outcome.Generated _ -> throw new IllegalStateException("An accumulation neither added its items nor failed: " + slot);
+        };
+    }
+
+    /**
+     * @return what an accumulator added up, once its stream is over: what it starts with, if there was no item
+     */
+    private Outcome takeFolded(int accumulator, Slot slot) throws StepFailure
+    {
+        var folded = this.fold(accumulator, slot, List.of());
+        this.folded[accumulator] = null;
+        return new Outcome.Completed(slot, folded.state());
     }
 
     /**
@@ -347,6 +395,7 @@ final class Walk
             }
             case Outcome.Interrupted _ -> this.interruptions.block(index, from, to);
             case Outcome.Failed(var slot, var error) -> throw new StepFailure(slot, error);
+            case Outcome.Folded(var slot, _) -> throw new IllegalStateException("An accumulation that has more to come can't run as a step: " + slot);
             case Outcome.Generated(var slot, _, _, _) -> throw new IllegalStateException("Only a generator step generates: " + slot.step());
         }
     }

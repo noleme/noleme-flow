@@ -185,8 +185,13 @@ class RandomSkipsTest
                     this.tell(name, node, step.streams, step.after, item -> step.of(item).or(() -> Optional.of(value).filter(_ -> !isSkipped)), step.name + " or else " + (isSkipped ? "nothing" : value));
                 }
                 case 7 -> {
+                    /* Within a stream that the step doesn't run in: all of it has to be over, whatever it gives */
                     if (!step.isWithin(other))
+                    {
+                        both.add(other.streams.get(step.streams.size()));
+                        this.tell(name, step.node.waitFor(other.node), step.streams, both, step::of, step.name + " waitFor all of " + other.name);
                         return;
+                    }
                     this.tell(name, step.node.waitFor(other.node), step.streams, both, item -> step.of(item).filter(_ -> other.of(item).isPresent()), step.name + " waitFor " + other.name);
                 }
                 case 8 -> {
@@ -205,9 +210,21 @@ class RandomSkipsTest
                 default -> {
                     if (step.streams.isEmpty())
                         return;
-                    var node = step.node.accumulate(values -> values.stream().mapToInt(Integer::intValue).sum());
                     var after = new HashSet<>(step.after);
                     after.add(step.streams.getLast());
+                    /* Depending on where the step comes, so that a seed gives the same flow */
+                    if (this.told.size() % 3 != 0)
+                    {
+                        var added = step.node.accumulate(() -> 1, (total, i) -> {
+                            if (Math.floorMod(i, 3) == rest)
+                                throw interrupt();
+                            return 31 * total + i;
+                        });
+                        this.tell(name, added, step.streams.subList(0, step.streams.size() - 1), after, item -> Optional.of(IntStream.range(0, step.streams.getLast().size(item)).mapToObj(i -> step.of(append(item, i)))
+                            .flatMap(Optional::stream).filter(i -> Math.floorMod(i, 3) != rest).reduce(1, (total, i) -> 31 * total + i)), step.name + " in order, unless it's " + rest + " modulo 3");
+                        return;
+                    }
+                    var node = step.node.accumulate(values -> values.stream().mapToInt(Integer::intValue).sum());
                     this.tell(name, node, step.streams.subList(0, step.streams.size() - 1), after, item -> Optional.of(IntStream.range(0, step.streams.getLast().size(item)).mapToObj(i -> step.of(append(item, i))).mapToInt(value -> value.orElse(0)).sum()), "sum of " + step.name);
                 }
             }

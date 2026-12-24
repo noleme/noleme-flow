@@ -84,6 +84,7 @@ class KeyedStreamContractTest
             "or", (items, window) -> items.interruptIf(i -> i % 4 == 1).waitFor(window).or(items),
             "orElse", (items, window) -> items.interruptIf(i -> i % 4 == 1).waitFor(window).pipe(_ -> 0).orElse(() -> 0).join(items, Integer::sum),
             "accumulate", (items, window) -> items.interruptIf(i -> i % 4 == 1).waitFor(window).stream(i -> new IterableGenerator<>(List.of(i))).accumulate(_ -> 0).join(items, Integer::sum),
+            "waitFor", (items, window) -> items.waitFor(items.interruptIf(i -> i % 4 == 1).waitFor(window).stream(i -> new IterableGenerator<>(List.of(i)))),
             "nested", (items, window) -> items.interruptIf(i -> i % 4 == 1).waitFor(window).or(items.stream(i -> new IterableGenerator<>(List.of(i))))
         );
         for (var flow : flows.entrySet())

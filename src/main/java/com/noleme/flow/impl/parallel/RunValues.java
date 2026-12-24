@@ -14,7 +14,9 @@ import com.noleme.flow.io.output.WriteableOutput;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -26,6 +28,8 @@ final class RunValues
     private final Heap heap;
     private final Generators generators;
     private final WriteableOutput output;
+    /* What accumulators have added up, for those that wait for more items */
+    private final Map<Slot, Outcome.Folded> folded = new HashMap<>();
 
     RunValues(ValueUses uses, Heap heap, Generators generators, WriteableOutput output)
     {
@@ -50,10 +54,8 @@ final class RunValues
     List<Object> inputs(Step step, Scope scope, Command.Reads reads)
     {
         return switch (reads) {
-            case Command.Reads.Items(var count) -> {
-                NodeId input = step.inputs().getFirst();
-                yield List.of(this.heap.consumeAll(input, this.uses.flow().generatorOf(input).orElseThrow(), scope, count));
-            }
+            case Command.Reads.Items(var count) -> List.of(this.items(step, scope, 0, count));
+            case Command.Reads.Batch(var from, var to, _) -> this.items(step, scope, from, to);
             case Command.Reads.Pair(var left, var right) -> Arrays.asList(this.readOnce(left), this.readOnce(right));
             case Command.Reads.Window(var start, var values) -> List.of(start, values.stream().map(this::readOnce).toList());
             case Command.Reads.Kept(var values, var taken) -> {
@@ -69,6 +71,21 @@ final class RunValues
                 yield inputs;
             }
         };
+    }
+
+    private List<Object> items(Step step, Scope scope, long from, long to)
+    {
+        NodeId input = step.inputs().getFirst();
+        return this.heap.consumeAll(input, this.uses.flow().generatorOf(input).orElseThrow(), scope, from, to);
+    }
+
+    /**
+     * Gives an accumulator what it has added up, unless it has yet to start. It's the only one to have it until it's done with a
+     * batch.
+     */
+    Optional<Outcome.Folded> takeFolded(Slot slot)
+    {
+        return Optional.ofNullable(this.folded.remove(slot));
     }
 
     /**
@@ -110,6 +127,7 @@ final class RunValues
                     this.keep(slot, value);
                 }
             }
+            case Outcome.Folded folded -> this.folded.put(folded.slot(), folded);
             case Outcome.Timed(var slot, var value, _) -> this.keep(slot, value);
             case Outcome.Interrupted _, Outcome.Failed _ -> {}
         }

@@ -2,6 +2,7 @@ package com.noleme.flow.internal.compiler;
 
 import com.noleme.flow.Join;
 import com.noleme.flow.internal.definition.Either;
+import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.internal.definition.Opening;
 import com.noleme.flow.interruption.Interruption;
@@ -53,6 +54,7 @@ final class Names
             case Opening.Through<?, ?>(var opens) -> Optional.of(opens);
             case Marker.Timed<?>(var time, _) -> Optional.of(time);
             case Marker.Otherwise<?>(var fallback) -> Optional.of(fallback);
+            case Folding<?, ?>(_, var add) -> Optional.of(add);
             case Marker<?> _, Either<?> _, InputExtractor<?> _, Interruption<?> _ -> Optional.empty();
             default -> Optional.of(actor);
         };

@@ -1,7 +1,5 @@
 package com.noleme.flow.impl.pipeline;
 
-import com.noleme.flow.internal.model.Step;
-
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Queue;
@@ -22,8 +20,7 @@ final class Interruptions
     }
 
     /**
-     * Blocks the steps that wait for one that interrupted, directly or not, apart from those that go on with what there is:
-     * accumulators, and steps that take the first value of several.
+     * Blocks the steps that wait for one that interrupted, directly or not, apart from those that go on with what there is.
      *
      * @param from the first index it may block, the rest of the run being out of its scope
      * @param to the index after the last one it may block
@@ -32,15 +29,15 @@ final class Interruptions
     {
         boolean[] blocked = this.blocked[this.layout.levels[interrupted] + (this.layout.steps[interrupted].startsStream() ? 1 : 0)];
         Queue<Integer> queue = new ArrayDeque<>();
-        for (int waiting : this.layout.waiters[interrupted])
+        for (int waiting : this.layout.blocks[interrupted])
             queue.add(waiting);
         while (!queue.isEmpty())
         {
             int index = queue.poll();
-            if (this.layout.steps[index] instanceof Step.Accumulate || this.layout.steps[index] instanceof Step.FirstOf || index < from || index >= to || blocked[index])
+            if (index < from || index >= to || blocked[index])
                 continue;
             blocked[index] = true;
-            for (int waiting : this.layout.waiters[index])
+            for (int waiting : this.layout.blocks[index])
                 queue.add(waiting);
         }
     }

@@ -26,6 +26,19 @@ public sealed interface Outcome
     }
 
     /**
+     * An accumulation added some of its items, and has more to come: its slot isn't over.
+     *
+     * @param state what it has added up so far, which only the next ones can change
+     */
+    record Folded(Slot slot, Object state) implements Outcome
+    {
+        public Folded
+        {
+            Objects.requireNonNull(slot, "slot cannot be null");
+        }
+    }
+
+    /**
      * The actor asked to interrupt: the slot's dependents in the same scope are blocked, and the rest of the run goes on.
      *
      * @param absorbed what the actor failed with, if it interrupts instead of failing the run
