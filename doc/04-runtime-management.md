@@ -180,6 +180,91 @@ Duration elapsed = output.elapsedTime();
 System.out.println("Ran in " + output.elapsedTimeString()); // e.g. "Ran in 1min, 12s, 345ms"
 ```
 
+## Listening to a Run (Experimental)
+
+Both `PipelineOptions` and `ParallelOptions` accept a `FlowListener`, which is told what each run does, as it does it.
+This is what you need for feeding metrics, logs or traces, without touching the flow:
+
+```java
+FlowListener listener = event -> {
+    switch (event) {
+        case FlowEvent.StepRan(_, var step, _, var took, _, var error) when error.isPresent() ->
+            logger.warn("{} failed after {} ms", step.label(), took.toMillis(), error.get());
+        case FlowEvent.RunEnded(_, var took, _) -> logger.info("Done in {} ms", took.toMillis());
+        default -> {}
+    }
+};
+
+Flow.createPipeline(new PipelineOptions().withListener(listener), flow).run();
+Flow.createParallel(ParallelOptions.of(Concurrency.of(4)).withListener(listener), flow).run();
+```
+
+There are four events:
+
+| Event | When | What it tells |
+|---|---|---|
+| `RunStarted` | before anything else | the run |
+| `StepRan` | each time an actor ran, so once per item in a stream | how long it took, how long it waited for a place or a thread, how it ended, and its error if there was one |
+| `ItemMissed` | an item of a [stream with a time](/doc/09-time-and-windows.md) isn't in a result it could have been in | whether it was late, unmatched, or dropped because the run ended |
+| `RunEnded` | after everything else, even if the run failed | how long the run took, and its error if there was one |
+
+There are a few things to know about `StepRan`:
+* nodes that don't run an actor aren't told, e.g. `waitFor`, `or`, `collect`, or an `orElse` that had its value
+* a failure that was absorbed by [`nonFatal`](/doc/03-control-flow-interruption.md#nonfatal) has the `INTERRUPTED` ending, with its error, whereas an `interruptIf` has no error
+* for a generator, it is one call to `next()`: a long one usually means that the source had nothing to give
+* `waited` is empty for a pipeline, where nothing waits
+
+> 💡 Always have a `default` in the `switch`, as other events may be added later.
+
+> 🚨 A listener is called on the thread that ran the step, and shared by concurrent runs: it must be thread-safe, and it should be quick, as the step's place is held in the meantime.
+> A listener that throws doesn't fail the run, this is logged once per run.
+
+### Naming Steps
+
+A listener typically needs a name that remains the same from one version to the next, for a dashboard or an alert.
+`FlowStep.name()` is:
+* the one given with `name("price")`, if any
+* otherwise the type of the actor, e.g. `PriceTransformer`, if it is a class or a record of its own
+* otherwise empty, for a lambda, a method reference or an anonymous class
+
+A node created by a [slice](/doc/06-flow-slices.md) has the path of the slice before its name, e.g. `quote#2/price`.
+The two sides of a join with a window have a step each, which tells their key, e.g. `paid/key` and `paid/other key`.
+
+A generator is created by a function, usually a lambda, so a stream has no name unless you give it one:
+
+```java
+var orders = Flow
+    .stream(() -> new Orders(file)).name("orders")
+    .pipe(new PriceTransformer())                   // "PriceTransformer"
+    .pipe(order -> order.withTax(0.2)).name("tax")  // "tax", it would have no name otherwise
+;
+```
+
+`FlowStep.label()` is always there: it is what logs and errors call the step, e.g. `Pipe(Orders.java:42)`.
+It changes with the file, so it is best kept for humans.
+
+> 💡 Name what you alert on.
+
+### Looking at a Run
+
+Each event has its `FlowRun`, which tells where each step is at any time, from any thread:
+
+```java
+FlowRun run = event.run();
+
+for (FlowStep step : run.steps())
+{
+    StepState state = run.state(step);
+
+    state.values();       // how many of its values are held in memory, for another node
+    state.runningItems(); // for a stream, how many items are being processed
+    state.waitingItems(); // for a stream, how many items wait for another stream, or for one with the same key
+    state.watermark();    // for a stream with a time, how far it is
+}
+```
+
+The run doesn't wait for whoever asks, so each number is a recent one, on its own.
+
 ## Storing Values Outside of Memory (Experimental)
 
 A run holds each value in memory until the last node that reads it has run.

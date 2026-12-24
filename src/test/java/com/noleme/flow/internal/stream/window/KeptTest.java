@@ -8,6 +8,7 @@ import com.noleme.flow.internal.stream.progress.Change;
 import com.noleme.flow.internal.stream.progress.Changes;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
 import com.noleme.flow.internal.stream.progress.RelatedStream;
+import com.noleme.flow.internal.watch.Watch;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -27,7 +28,7 @@ class KeptTest
 {
     private static final NodeId GENERATOR = new NodeId("generator", Optional.empty(), "generator");
 
-    private final Changes changes = new Changes();
+    private final Changes changes = new Changes(Watch.NONE);
 
     /* A value that never expires is replaced by the next one, and leaves nothing behind */
     @Test
@@ -94,7 +95,7 @@ class KeptTest
     /* The items of a stream, from the first one on, by their times in seconds */
     private static List<RelatedItem> items(int... seconds)
     {
-        var stream = new RelatedStream(GENERATOR, Optional.empty(), InstantSource.system());
+        var stream = new RelatedStream(GENERATOR, Optional.empty(), InstantSource.system(), Watch.NONE);
         return IntStream.of(seconds).mapToObj(second -> stream.openAt(second(second), Optional.empty())).toList();
     }
 

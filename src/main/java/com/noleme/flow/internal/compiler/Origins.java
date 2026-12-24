@@ -1,12 +1,12 @@
 package com.noleme.flow.internal.compiler;
 
+import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.slice.SliceApplication;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Tells which slices created the nodes of a graph, for errors and logs.
@@ -31,11 +31,9 @@ final class Origins
      * as {@code report#1/parse#2, Reports.java:14}. The applications of each slice are numbered in the order their nodes
      * are discovered, so two builds of the same graph give the same paths.
      */
-    Optional<String> of(Node node)
+    NodeId in(NodeId id, Node node)
     {
-        return node.getOrigin().map(origin ->
-            this.paths.get(origin) + outermost(origin).location().map(line -> ", " + line).orElse("")
-        );
+        return node.getOrigin().map(origin -> id.in(this.paths.get(origin), outermost(origin).location())).orElse(id);
     }
 
     private String number(SliceApplication application, Map<String, Integer> counts)

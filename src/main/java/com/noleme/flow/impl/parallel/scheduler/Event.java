@@ -28,7 +28,7 @@ public sealed interface Event
             case Outcome.Completed(var slot, var key) when step instanceof Step.ItemKey -> new Keyed(slot, key);
             case Outcome.Completed(var slot, _) -> new Ended(slot, Ending.COMPLETED);
             case Outcome.Timed(var slot, _, var time) -> new Timed(slot, time);
-            case Outcome.Interrupted(var slot) -> new Ended(slot, Ending.INTERRUPTED);
+            case Outcome.Interrupted(var slot, _) -> new Ended(slot, Ending.INTERRUPTED);
             case Outcome.Failed _ -> null;
             case Outcome.Generated(var slot, _, var next, var lane) -> new Activated(slot, switch (next) {
                 case Next.Item<?> _ -> Yield.ITEM;

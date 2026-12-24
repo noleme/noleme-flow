@@ -87,7 +87,7 @@ final class Steps
 
     private static NodeId keyOf(NodeId join, String side)
     {
-        return new NodeId(join.uid() + "/" + side, join.name().map(name -> name + "/" + side), join.label() + "/" + side);
+        return new NodeId(join.uid() + "/" + side, join.name().map(name -> name + "/" + side), join.label() + "/" + side, join.tag().map(tag -> tag + "/" + side));
     }
 
     private static Step.Generate generate(NodeId id, StreamGenerator<Object, ?> generator, Function<Node, NodeId> ids)

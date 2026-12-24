@@ -3,6 +3,7 @@ package com.noleme.flow.impl.parallel.scheduler;
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
+import com.noleme.flow.internal.watch.Watch;
 
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -23,6 +24,7 @@ final class OpenStream
 {
     private final StreamKey key;
     private final int maxParallelism;
+    private final Watch watch;
     private final Map<Long, OpenItem> openItems = new LinkedHashMap<>();
     private final Lanes lanes = new Lanes();
     /* How many of those count against the cap, and those whose turn it is, that wait to do so */
@@ -52,8 +54,9 @@ final class OpenStream
        busy key that slows the others down, and memory */
     static final int WAITING_PER_PLACE = 16;
 
-    OpenStream(StreamKey key, int maxParallelism)
+    OpenStream(StreamKey key, int maxParallelism, Watch watch)
     {
+        this.watch = watch;
         this.key = key;
         this.maxParallelism = maxParallelism;
     }
@@ -136,10 +139,13 @@ final class OpenStream
     {
         if (this.openItems.putIfAbsent(item.scope().index(), item) != null)
             throw new IllegalStateException("item " + item.scope() + " opened twice");
+        this.watch.itemOpened(this.key.generator());
         if (this.lanes.enter(item))
             this.places++;
-        else
+        else {
             item.leavePlace();
+            this.watch.itemWaits(this.key.generator());
+        }
         return item;
     }
 
@@ -158,6 +164,8 @@ final class OpenStream
         if (this.openItems.remove(item.scope().index()) == null)
             throw new IllegalStateException("item " + item.scope() + " closes, but isn't open");
         this.leavePlace(item);
+        this.watch.itemGoesOn(this.key.generator());
+        this.watch.itemClosed(this.key.generator());
     }
 
     /**
@@ -195,6 +203,7 @@ final class OpenStream
         {
             item.leavePlace();
             this.places--;
+            this.watch.itemWaits(this.key.generator());
         }
         else
             this.returning.remove(item);
@@ -223,6 +232,7 @@ final class OpenStream
     List<Slot> placeReturning()
     {
         this.places++;
+        this.watch.itemGoesOn(this.key.generator());
         return this.returning.removeFirst().takePlace();
     }
 

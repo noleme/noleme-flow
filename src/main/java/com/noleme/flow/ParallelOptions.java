@@ -1,6 +1,7 @@
 package com.noleme.flow;
 
 import com.noleme.flow.annotation.Experimental;
+import com.noleme.flow.listener.FlowListener;
 import com.noleme.flow.state.Codecs;
 import com.noleme.flow.state.FlowFingerprint;
 import com.noleme.flow.state.Storage;
@@ -22,12 +23,14 @@ import java.util.function.Supplier;
  *                 and never shut down by the runtime.
  * @param storage as in {@link PipelineOptions}
  * @param clock as in {@link PipelineOptions}
+ * @param listener told what each run does, if there is one
  */
 public record ParallelOptions(
     Concurrency concurrency,
     Optional<Supplier<ExecutorService>> executor,
     Optional<Storage> storage,
-    InstantSource clock
+    InstantSource clock,
+    Optional<FlowListener> listener
 )
 {
     public ParallelOptions
@@ -36,6 +39,7 @@ public record ParallelOptions(
         Objects.requireNonNull(executor, "executor cannot be null");
         Objects.requireNonNull(storage, "storage cannot be null");
         Objects.requireNonNull(clock, "clock cannot be null");
+        Objects.requireNonNull(listener, "listener cannot be null");
     }
 
     /**
@@ -43,7 +47,7 @@ public record ParallelOptions(
      */
     public static ParallelOptions of(Concurrency concurrency)
     {
-        return new ParallelOptions(concurrency, Optional.empty(), Optional.empty(), InstantSource.system());
+        return new ParallelOptions(concurrency, Optional.empty(), Optional.empty(), InstantSource.system(), Optional.empty());
     }
 
     /**
@@ -51,7 +55,7 @@ public record ParallelOptions(
      */
     public static ParallelOptions of(Concurrency concurrency, Supplier<ExecutorService> executor)
     {
-        return new ParallelOptions(concurrency, Optional.of(Objects.requireNonNull(executor, "executor cannot be null")), Optional.empty(), InstantSource.system());
+        return new ParallelOptions(concurrency, Optional.of(Objects.requireNonNull(executor, "executor cannot be null")), Optional.empty(), InstantSource.system(), Optional.empty());
     }
 
     /**
@@ -63,7 +67,7 @@ public record ParallelOptions(
     @Experimental
     public ParallelOptions withStore(Codecs codecs)
     {
-        return new ParallelOptions(this.concurrency, this.executor, Optional.of(new Storage(codecs)), this.clock);
+        return new ParallelOptions(this.concurrency, this.executor, Optional.of(new Storage(codecs)), this.clock, this.listener);
     }
 
     /**
@@ -75,7 +79,7 @@ public record ParallelOptions(
     @Experimental
     public ParallelOptions withStore(Function<FlowFingerprint, StateStore> store, Codecs codecs)
     {
-        return new ParallelOptions(this.concurrency, this.executor, Optional.of(new Storage(store, codecs)), this.clock);
+        return new ParallelOptions(this.concurrency, this.executor, Optional.of(new Storage(store, codecs)), this.clock, this.listener);
     }
 
     /**
@@ -85,6 +89,15 @@ public record ParallelOptions(
     @Experimental
     public ParallelOptions withClock(InstantSource clock)
     {
-        return new ParallelOptions(this.concurrency, this.executor, this.storage, clock);
+        return new ParallelOptions(this.concurrency, this.executor, this.storage, clock, this.listener);
+    }
+
+    /**
+     * @param listener told what each run does, as it does it
+     */
+    @Experimental
+    public ParallelOptions withListener(FlowListener listener)
+    {
+        return new ParallelOptions(this.concurrency, this.executor, this.storage, this.clock, Optional.of(listener));
     }
 }

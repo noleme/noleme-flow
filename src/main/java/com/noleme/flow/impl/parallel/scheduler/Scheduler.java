@@ -8,6 +8,7 @@ import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.stream.StreamGroup;
 import com.noleme.flow.internal.stream.progress.Change;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
+import com.noleme.flow.internal.watch.Watch;
 
 import java.time.InstantSource;
 import java.util.ArrayList;
@@ -61,17 +62,25 @@ public final class Scheduler
      * @param clock tells for how long a stream has been quiet
      * @param holds whether an item or a stream that is over holds something to close, both given as in {@link Command.Close}
      */
-    public Scheduler(CompiledFlow flow, InstantSource clock, Predicate<Slot> holds)
+    public Scheduler(CompiledFlow flow, InstantSource clock, Predicate<Slot> holds, Watch watch)
     {
         Objects.requireNonNull(holds, "holds cannot be null");
         Objects.requireNonNull(clock, "clock cannot be null");
 
         this.topology = new Topology(flow);
-        this.streams = new Streams(this.topology);
-        this.groups = new Groups(this.topology, this.streams, clock);
+        this.streams = new Streams(this.topology, watch);
+        this.groups = new Groups(this.topology, this.streams, clock, watch);
         this.dispatches = new Dispatches();
         this.lifecycle = new Lifecycle(this.topology, this.streams, this.groups, this.dispatches, holds, this.commands::add);
         this.slots = this.lifecycle.slots();
+    }
+
+    /**
+     * @param now when what comes next happened: the slots that become ready are so since then
+     */
+    public void at(long now)
+    {
+        this.dispatches.at(now);
     }
 
     /**
@@ -131,10 +140,11 @@ public final class Scheduler
         List<Command.Dispatch> polled = new ArrayList<>();
         while (polled.size() < capacity && this.dispatches.isAnyReady())
         {
-            var slot = this.dispatches.next();
+            var next = this.dispatches.next();
+            var slot = next.slot();
             if (this.topology.isActivation(slot))
                 this.groups.of(StreamKey.of(slot)).ifPresent(group -> group.reading(slot.step()));
-            polled.add(new Command.Dispatch(slot, this.reads(slot)));
+            polled.add(new Command.Dispatch(slot, this.reads(slot), next.since()));
         }
         return polled;
     }

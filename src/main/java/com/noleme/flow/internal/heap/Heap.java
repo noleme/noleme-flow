@@ -4,6 +4,7 @@ import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.model.CompiledFlow;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.state.Codec;
 import com.noleme.flow.state.Storage;
 
@@ -27,6 +28,7 @@ public final class Heap implements AutoCloseable
     /* For each step whose last value so far is read, the slot of that value, which it holds */
     private final Map<NodeId, Slot> latest = new HashMap<>();
     private final Optional<EncodedValues> encoded;
+    private Watch watch = Watch.NONE;
 
     private sealed interface Entry
     {
@@ -81,12 +83,24 @@ public final class Heap implements AutoCloseable
     }
 
     /**
+     * @param watch told what is kept from here on
+     */
+    public Heap watchedBy(Watch watch)
+    {
+        this.watch = watch;
+        return this;
+    }
+
+    /**
      * As {@link #push}, for what a step opened: it never goes to the store.
      */
     public void pushOpened(Slot slot, Object resource, int consumers)
     {
-        if (consumers > 0)
-            this.values.put(slot, new Entry.Live(resource, consumers, 0));
+        if (consumers <= 0)
+            return;
+
+        this.values.put(slot, new Entry.Live(resource, consumers, 0));
+        this.watch.valueKept(slot.step());
     }
 
     /**
@@ -101,6 +115,7 @@ public final class Heap implements AutoCloseable
 
         Optional<Codec<Object>> codec = value != null && this.encoded.isPresent() ? this.encoded.get().put(slot, value) : Optional.empty();
         this.values.put(slot, codec.isPresent() ? new Entry.Stored(codec.get(), consumers, 0) : new Entry.Live(value, consumers, 0));
+        this.watch.valueKept(slot.step());
     }
 
     /**
@@ -308,6 +323,7 @@ public final class Heap implements AutoCloseable
         }
 
         this.values.remove(slot);
+        this.watch.valueGone(slot.step());
         if (entry instanceof Entry.Stored)
             this.encoded.orElseThrow().remove(slot);
     }

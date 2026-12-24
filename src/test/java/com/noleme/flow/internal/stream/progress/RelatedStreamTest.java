@@ -2,6 +2,7 @@ package com.noleme.flow.internal.stream.progress;
 
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.watch.Watch;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -123,6 +124,6 @@ class RelatedStreamTest
 
     private RelatedStream stream(String name, Duration lateness)
     {
-        return new RelatedStream(new NodeId(name, Optional.empty(), name), Optional.of(Watermarks.bounded(lateness).idleAfter(IDLE_AFTER)), () -> this.now);
+        return new RelatedStream(new NodeId(name, Optional.empty(), name), Optional.of(Watermarks.bounded(lateness).idleAfter(IDLE_AFTER)), () -> this.now, Watch.NONE);
     }
 }

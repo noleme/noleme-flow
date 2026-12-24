@@ -49,7 +49,7 @@ record StepGraph(
         Map<Node, NodeId> ids = new HashMap<>();
         var origins = new Origins(discovered);
         for (Node node : discovered)
-            ids.put(node, origins.of(node).map(NodeId.of(node)::in).orElse(NodeId.of(node)));
+            ids.put(node, origins.in(NodeId.of(node, Names.of(node)), node));
 
         for (Node node : discovered)
         {

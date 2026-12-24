@@ -5,6 +5,8 @@ import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.model.CompiledFlow;
+import com.noleme.flow.internal.watch.RunWatch;
+import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.Output;
 import com.noleme.flow.io.output.OutputMap;
@@ -12,8 +14,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 /**
  * Runs a compiled flow with its independent steps at the same time, on virtual threads or on a provided executor. Its
@@ -28,6 +32,7 @@ import java.util.concurrent.Executors;
 public final class ParallelRuntime implements FlowRuntime
 {
     private final ParallelLoop loop;
+    private final Supplier<Watch> watches;
     private final ParallelOptions options;
     /* The provided executor, once provided; guarded by this */
     private ExecutorService executor;
@@ -37,6 +42,7 @@ public final class ParallelRuntime implements FlowRuntime
     ParallelRuntime(CompiledFlow flow, ParallelOptions options)
     {
         this.loop = new ParallelLoop(flow, Heap.factory(flow, options.storage()), options.clock());
+        this.watches = RunWatch.factory(flow, options.listener());
         this.options = options;
     }
 
@@ -47,14 +53,7 @@ public final class ParallelRuntime implements FlowRuntime
         output.setStartTime(Instant.now());
 
         try {
-            if (this.options.executor().isEmpty())
-            {
-                try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-                    this.loop.run(input, output, executor, this.options.concurrency().cap());
-                }
-            }
-            else
-                this.loop.run(input, output, this.executor(), this.options.concurrency().cap());
+            this.watched(input, output, this.watches.get());
             output.setEndTime(Instant.now());
             logger.info("Ran pipeline in {}", output.elapsedTimeString());
             return output;
@@ -65,6 +64,25 @@ public final class ParallelRuntime implements FlowRuntime
             for (Throwable suppressed : e.getSuppressed())
                 failure.addSuppressed(suppressed);
             throw failure;
+        }
+    }
+
+    private void watched(Input input, OutputMap output, Watch watch) throws RunException
+    {
+        try {
+            if (this.options.executor().isEmpty())
+            {
+                try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                    this.loop.run(input, output, executor, this.options.concurrency().cap(), watch);
+                }
+            }
+            else
+                this.loop.run(input, output, this.executor(), this.options.concurrency().cap(), watch);
+            watch.ended(Optional.empty());
+        }
+        catch (Throwable e) {
+            watch.ended(Optional.of(e instanceof RunException && e.getCause() != null ? e.getCause() : e));
+            throw e;
         }
     }
 

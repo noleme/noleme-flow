@@ -8,6 +8,7 @@ import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.heap.StorageFailure;
 import com.noleme.flow.internal.model.CompiledFlow;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.WriteableOutput;
 
@@ -80,8 +81,13 @@ final class ParallelLoop
      */
     void run(Input input, WriteableOutput output, Executor executor, OptionalInt maxConcurrency) throws RunException
     {
-        try (var heap = this.heaps.get()) {
-            new ParallelRun(this.uses, input, output, executor, heap, new Generators(this.followers, this.restarts), maxConcurrency, this.clock).run();
+        this.run(input, output, executor, maxConcurrency, Watch.NONE);
+    }
+
+    void run(Input input, WriteableOutput output, Executor executor, OptionalInt maxConcurrency, Watch watch) throws RunException
+    {
+        try (var heap = this.heaps.get().watchedBy(watch)) {
+            new ParallelRun(this.uses, input, output, executor, heap, new Generators(this.followers, this.restarts), maxConcurrency, this.clock, watch).run();
         }
         /* The store failed as it was created or closed: during the run, it is one of the run's failures */
         catch (StorageFailure e) {

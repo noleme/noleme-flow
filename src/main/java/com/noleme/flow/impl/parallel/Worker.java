@@ -4,14 +4,15 @@ import com.noleme.flow.DeadLetter;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.internal.execution.Slot;
-import com.noleme.flow.internal.execution.StepExecution;
 import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
+import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.io.input.Input;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.function.Consumer;
 
 /**
@@ -26,6 +27,8 @@ final class Worker implements Runnable
     private final Input input;
     private final Map<NodeId, Loader<DeadLetter<Object>>> letters;
     private final Consumer<Report> reports;
+    private final Watch watch;
+    private final long readyAt;
     /* Guarded by this, which is never held while the step runs: the thread running the step, while it does */
     private Thread thread;
     private boolean stopped;
@@ -36,9 +39,22 @@ final class Worker implements Runnable
      * @param generator for a generator activation, the generator, unless the step has to create it
      * @param input the run's
      * @param letters the flow's
+     * @param readyAt when it could run, as the watch tells time
      */
-    Worker(Slot slot, Step step, List<Object> inputs, Optional<Generator<?>> generator, Input input, Map<NodeId, Loader<DeadLetter<Object>>> letters, Consumer<Report> reports)
+    Worker(
+        Slot slot,
+        Step step,
+        List<Object> inputs,
+        Optional<Generator<?>> generator,
+        Input input,
+        Map<NodeId, Loader<DeadLetter<Object>>> letters,
+        Consumer<Report> reports,
+        Watch watch,
+        long readyAt
+    )
     {
+        this.watch = watch;
+        this.readyAt = readyAt;
         this.slot = slot;
         this.step = step;
         this.inputs = inputs;
@@ -56,16 +72,13 @@ final class Worker implements Runnable
     @Override
     public void run()
     {
-        Report report = new Report.Skipped(this.slot);
+        Report report = new Report.Skipped(this.slot, 0);
         try {
             if (this.begin())
-            {
-                var outcome = StepExecution.execute(this.step, this.slot, this.inputs, this.input, this.generator);
-                report = new Report.Ran(StepExecution.absorb(outcome, this.step, this.inputs, this.letters));
-            }
+                report = new Report.Ran(this.watch.execute(this.step, this.slot, this.inputs, this.input, this.generator, this.letters, OptionalLong.of(this.readyAt)), this.watch.now());
         }
         catch (Throwable e) {
-            report = new Report.Threw(this.slot, e);
+            report = new Report.Threw(this.slot, e, 0);
         }
         finally {
             this.end();

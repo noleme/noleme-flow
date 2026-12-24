@@ -7,6 +7,7 @@ import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
 import com.noleme.flow.internal.stream.StreamGroup;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
+import com.noleme.flow.internal.watch.Watch;
 
 import java.time.InstantSource;
 import java.util.ArrayList;
@@ -27,12 +28,14 @@ final class Groups
     private final Streams streams;
     /* Tells for how long a stream has been quiet */
     private final InstantSource clock;
+    private final Watch watch;
     /* By generator, the group of each related stream, once it started */
     private final Map<NodeId, StreamGroup> groups = new HashMap<>();
     private final Set<StreamGroup> open = new LinkedHashSet<>();
 
-    Groups(Topology topology, Streams streams, InstantSource clock)
+    Groups(Topology topology, Streams streams, InstantSource clock, Watch watch)
     {
+        this.watch = watch;
         this.topology = topology;
         this.streams = streams;
         this.clock = clock;
@@ -40,7 +43,7 @@ final class Groups
 
     void open(Unit.Group group)
     {
-        var related = new StreamGroup(this.topology.flow(), group, this.clock);
+        var related = new StreamGroup(this.topology.flow(), group, this.clock, this.watch);
         this.open.add(related);
         group.segments().forEach(segment -> this.groups.put(segment.generator(), related));
     }

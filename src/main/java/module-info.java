@@ -21,6 +21,7 @@ module com.noleme.flow
     exports com.noleme.flow.interruption;
     exports com.noleme.flow.io.input;
     exports com.noleme.flow.io.output;
+    exports com.noleme.flow.listener;
     exports com.noleme.flow.node;
     exports com.noleme.flow.slice;
     exports com.noleme.flow.state;

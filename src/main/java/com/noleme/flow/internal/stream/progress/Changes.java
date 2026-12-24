@@ -3,6 +3,8 @@ package com.noleme.flow.internal.stream.progress;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.stream.StreamGroup;
+import com.noleme.flow.internal.watch.Watch;
+import com.noleme.flow.listener.FlowEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -16,6 +18,7 @@ import java.util.Queue;
 public final class Changes
 {
     private final Queue<Change> changes = new ArrayDeque<>();
+    private final Watch watch;
     /* What the run did, for its log */
     private long unmatched;
     private long dropped;
@@ -24,6 +27,11 @@ public final class Changes
 
     /* The group's, which is what a log's configuration names */
     private static final Logger logger = LoggerFactory.getLogger(StreamGroup.class);
+
+    public Changes(Watch watch)
+    {
+        this.watch = watch;
+    }
 
     public void add(Change change)
     {
@@ -60,6 +68,7 @@ public final class Changes
         if (!isDone)
         {
             this.dropped++;
+            this.watch.missed(value.step(), FlowEvent.Reason.DROPPED);
             logger.debug("The value of {} is dropped: what it was kept for doesn't come in this run", value);
         }
         this.changes.add(new Change.Released(value, isDone));
@@ -71,6 +80,7 @@ public final class Changes
     public void abandon(RelatedItem item, NodeId step)
     {
         this.dropped++;
+        this.watch.missed(step, FlowEvent.Reason.DROPPED);
         logger.debug("Item {} waits at {} for what this run doesn't bring: it goes no further", item.scope(), step);
         this.changes.add(new Change.Abandoned(item, step));
     }
@@ -81,6 +91,7 @@ public final class Changes
     public void unmatched(RelatedItem item, NodeId step)
     {
         this.unmatched++;
+        this.watch.missed(step, FlowEvent.Reason.UNMATCHED);
         logger.debug("Item {} matched nothing at {}", item.scope(), step);
     }
 

@@ -25,6 +25,7 @@ import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Requirement;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
+import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.OutputMap;
 import com.noleme.flow.node.Node;
@@ -1314,7 +1315,7 @@ class SchedulerReplayTest
             this.capacity = capacity;
             this.order = order;
             this.generators = new Generators(flow.flow().followers(), Restarts.of(flow.flow()));
-            this.scheduler = new Scheduler(flow.flow(), clock, holds);
+            this.scheduler = new Scheduler(flow.flow(), clock, holds, Watch.NONE);
             this.windows = flow.flow().windows();
             for (Step step : flow.flow().steps().values())
             {

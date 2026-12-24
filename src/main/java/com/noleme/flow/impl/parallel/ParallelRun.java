@@ -13,6 +13,7 @@ import com.noleme.flow.internal.execution.StepFailure;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.heap.StorageFailure;
 import com.noleme.flow.internal.model.Step;
+import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.WriteableOutput;
 
@@ -49,6 +50,7 @@ final class ParallelRun
     /* Whether the calling thread was interrupted: its flag is set again on the way out */
     private boolean interrupted;
     private final Failures failures = new Failures();
+    private final Watch watch;
 
     /**
      * @param maxConcurrency how many slots may run at once; empty for no cap
@@ -61,23 +63,26 @@ final class ParallelRun
         Heap heap,
         Generators generators,
         OptionalInt maxConcurrency,
-        InstantSource clock
+        InstantSource clock,
+        Watch watch
     )
     {
+        this.watch = watch;
         this.uses = uses;
         this.input = input;
         this.executor = executor;
-        this.scheduler = new Scheduler(uses.flow(), clock, this::holds);
+        this.scheduler = new Scheduler(uses.flow(), clock, this::holds, watch);
         this.heap = heap;
         this.values = new RunValues(uses, heap, generators, output);
         this.generators = generators;
-        this.closings = new Closings(executor, this.reports::add);
+        this.closings = new Closings(executor, this.reports::add, watch);
         this.maxConcurrency = maxConcurrency.orElse(Integer.MAX_VALUE);
     }
 
     void run() throws RunException
     {
         try {
+            this.scheduler.at(this.watch.now());
             this.follow(this.scheduler.start());
             this.dispatch();
             while (this.failures.isEmpty() && (!this.inFlight.isEmpty() || this.closings.running() > 0))
@@ -132,7 +137,7 @@ final class ParallelRun
                 for (Worker rejected : workers.subList(i, workers.size()))
                 {
                     this.inFlight.put(rejected.slot(), rejected);
-                    this.reports.add(new Report.Threw(rejected.slot(), e));
+                    this.reports.add(new Report.Threw(rejected.slot(), e, 0));
                 }
                 return;
             }
@@ -157,11 +162,11 @@ final class ParallelRun
         var slot = dispatch.slot();
         var step = this.stepOf(slot);
         if (!(step instanceof Step.Generate))
-            return new Worker(slot, step, this.values.inputs(step, slot.scope(), dispatch.reads()), Optional.empty(), this.input, this.uses.flow().letters(), this.reports::add);
+            return new Worker(slot, step, this.values.inputs(step, slot.scope(), dispatch.reads()), Optional.empty(), this.input, this.uses.flow().letters(), this.reports::add, this.watch, dispatch.readyAt());
 
         var item = (Scope.Item) slot.scope();
         var generator = this.generators.get(Generators.streamOf(item));
-        return new Worker(slot, step, this.values.activation(step, item, generator.isPresent()), generator, this.input, this.uses.flow().letters(), this.reports::add);
+        return new Worker(slot, step, this.values.activation(step, item, generator.isPresent()), generator, this.input, this.uses.flow().letters(), this.reports::add, this.watch, dispatch.readyAt());
     }
 
     private Step stepOf(Slot slot)
@@ -177,16 +182,17 @@ final class ParallelRun
     {
         this.receive(report);
         this.generators.check();
+        this.scheduler.at(report.at());
         switch (report) {
-            case Report.Ran(var outcome) -> {
+            case Report.Ran(var outcome, _) -> {
                 this.values.record(outcome);
                 this.follow(Event.of(outcome, this.stepOf(outcome.slot())).map(this.scheduler::apply).orElse(List.of()));
             }
             /* Its failure ends the run */
             case Report.Threw _ -> {}
-            case Report.Skipped(var slot) -> throw new IllegalStateException("the worker of " + slot + " skipped its step, but the run didn't stop");
+            case Report.Skipped(var slot, _) -> throw new IllegalStateException("the worker of " + slot + " skipped its step, but the run didn't stop");
             /* An item whose closing failed isn't done: what it wrote may not be safe */
-            case Report.Closed(var holder, var failures) -> {
+            case Report.Closed(var holder, var failures, _) -> {
                 if (failures.isEmpty() && this.closings.isOver(holder))
                     this.follow(this.scheduler.apply(new Event.Closed(holder)));
             }
@@ -203,9 +209,9 @@ final class ParallelRun
         else
             this.inFlight.remove(report.slot());
         this.failures.addAll(report.failures());
-        if (report instanceof Report.Ran(Outcome.Generated(var slot, var generator, _, _)))
+        if (report instanceof Report.Ran(Outcome.Generated(var slot, var generator, _, _), _))
             this.generators.created(Generators.streamOf((Scope.Item) slot.scope()), generator);
-        if (report instanceof Report.Ran(Outcome.Completed(var slot, var value)) && this.uses.isOpened(slot.step()))
+        if (report instanceof Report.Ran(Outcome.Completed(var slot, var value), _) && this.uses.isOpened(slot.step()))
             this.resources.opened(slot, value);
     }
 

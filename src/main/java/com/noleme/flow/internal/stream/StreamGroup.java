@@ -16,6 +16,7 @@ import com.noleme.flow.internal.stream.window.LookupWindow;
 import com.noleme.flow.internal.stream.window.MatchWindows;
 import com.noleme.flow.internal.stream.window.TumblingWindows;
 import com.noleme.flow.internal.stream.window.Windowing;
+import com.noleme.flow.internal.watch.Watch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -59,7 +60,8 @@ public final class StreamGroup
     private final List<TumblingWindows> tumblings = new ArrayList<>();
     private final Map<NodeId, LookupWindow> lookups = new LinkedHashMap<>();
     private final Map<NodeId, WaitingStep> waits = new LinkedHashMap<>();
-    private final Changes changes = new Changes();
+    private final Changes changes;
+    private final Watch watch;
     /* Only tells how long a stream has been quiet, or held back */
     private final InstantSource clock;
 
@@ -77,15 +79,17 @@ public final class StreamGroup
 
     private static final Logger logger = LoggerFactory.getLogger(StreamGroup.class);
 
-    public StreamGroup(CompiledFlow flow, Unit.Group group, InstantSource clock)
+    public StreamGroup(CompiledFlow flow, Unit.Group group, InstantSource clock, Watch watch)
     {
+        this.watch = watch;
+        this.changes = new Changes(watch);
         this.flow = flow;
         this.group = group;
         this.clock = clock;
         for (Unit.Segment segment : group.segments())
         {
             var watermarks = Optional.ofNullable(flow.times().get(segment.generator())).map(time -> ((Step.ItemTime) flow.steps().get(time)).watermarks());
-            this.streams.put(segment.generator(), new RelatedStream(segment.generator(), watermarks, clock));
+            this.streams.put(segment.generator(), new RelatedStream(segment.generator(), watermarks, clock, watch));
         }
         Unit.steps(group.segments()).forEach(id -> {
             this.addWindows(id, flow);
@@ -280,7 +284,7 @@ public final class StreamGroup
      */
     public StreamGroup restarted()
     {
-        var next = new StreamGroup(this.flow, this.group, this.clock);
+        var next = new StreamGroup(this.flow, this.group, this.clock, this.watch);
         this.streams.forEach((id, previous) -> {
             var stream = next.streams.get(id);
             stream.startAfter(previous);

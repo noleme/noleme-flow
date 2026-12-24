@@ -3,6 +3,7 @@ package com.noleme.flow.impl.parallel;
 import com.noleme.flow.internal.execution.Closing;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.execution.StepFailure;
+import com.noleme.flow.internal.watch.Watch;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
@@ -22,6 +23,7 @@ final class Closings
 {
     private final Executor executor;
     private final Consumer<Report> reports;
+    private final Watch watch;
     /* What to close, and how much of it is being closed */
     private final Queue<Held> held = new ArrayDeque<>();
     private int running;
@@ -29,8 +31,9 @@ final class Closings
     private final Set<Slot> awaited = new HashSet<>();
     private final Queue<Slot> released = new ArrayDeque<>();
 
-    Closings(Executor executor, Consumer<Report> reports)
+    Closings(Executor executor, Consumer<Report> reports, Watch watch)
     {
+        this.watch = watch;
         this.executor = executor;
         this.reports = reports;
     }
@@ -57,7 +60,7 @@ final class Closings
     {
         var next = this.held.remove();
         this.running++;
-        Runnable task = () -> this.reports.accept(close(next));
+        Runnable task = () -> this.reports.accept(this.close(next));
         try {
             this.executor.execute(task);
         }
@@ -67,11 +70,11 @@ final class Closings
         }
     }
 
-    private static Report.Closed close(Held held)
+    private Report.Closed close(Held held)
     {
         try {
             Closing.runAll(held.closings());
-            return new Report.Closed(held.holder(), List.of());
+            return new Report.Closed(held.holder(), List.of(), this.watch.now());
         }
         catch (StepFailure | Error e) {
             var failures = Stream.concat(Stream.of(e), Arrays.stream(e.getSuppressed()))
@@ -81,7 +84,7 @@ final class Closings
                 )
                 .toList()
             ;
-            return new Report.Closed(held.holder(), failures);
+            return new Report.Closed(held.holder(), failures, this.watch.now());
         }
     }
 
