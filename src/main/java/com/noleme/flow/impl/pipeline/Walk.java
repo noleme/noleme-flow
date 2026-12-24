@@ -8,13 +8,13 @@ import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Resources;
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
-import com.noleme.flow.internal.execution.StepExecution;
 import com.noleme.flow.internal.execution.StepFailure;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
 import com.noleme.flow.internal.stream.StreamGroup;
+import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.WriteableOutput;
 
@@ -22,6 +22,7 @@ import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -40,6 +41,7 @@ final class Walk
     private final Optional<Predicate<NodeId>> chosenTurns;
     private final InstantSource clock;
     private final Interruptions interruptions;
+    private final Watch watch;
     /*
      * For each generator, how many items its latest stream generated, whether it won't generate more, and its instance: the
      * run's Generators only know those to close, since most have nothing to
@@ -50,8 +52,9 @@ final class Walk
     /* The related streams that run, null outside of a group */
     private Turns turns;
 
-    Walk(Layout layout, Input input, WriteableOutput output, Heap heap, Resources resources, Generators generators, Optional<Predicate<NodeId>> chosenTurns, InstantSource clock)
+    Walk(Layout layout, Input input, WriteableOutput output, Heap heap, Resources resources, Generators generators, Optional<Predicate<NodeId>> chosenTurns, InstantSource clock, Watch watch)
     {
+        this.watch = watch;
         this.layout = layout;
         this.input = input;
         this.output = output;
@@ -114,7 +117,7 @@ final class Walk
     private Outcome execute(int index, Slot slot, List<Object> inputs)
     {
         var step = this.layout.steps[index];
-        return StepExecution.absorb(StepExecution.execute(step, slot, inputs, this.input, Optional.empty()), step, inputs, this.layout.flow.letters());
+        return this.watch.execute(step, slot, inputs, this.input, Optional.empty(), this.layout.flow.letters(), OptionalLong.empty());
     }
 
     private List<Object> inputs(int index, Scope scope)
@@ -161,7 +164,7 @@ final class Walk
 
     private void runGroup(Unit.Group group, int[] generators) throws StepFailure
     {
-        this.turns = new Turns(this.layout, this, new StreamGroup(this.layout.flow, group, this.clock), generators, this.chosenTurns);
+        this.turns = new Turns(this.layout, this, new StreamGroup(this.layout.flow, group, this.clock, this.watch), generators, this.chosenTurns);
         this.turns.run();
         this.turns = null;
     }
@@ -177,7 +180,7 @@ final class Walk
 
         var scope = new Scope.Item(parent, id, this.items[index]);
         var slot = new Slot(id, scope);
-        switch (StepExecution.execute(this.layout.steps[index], slot, inputs, this.input, generator)) {
+        switch (this.watch.execute(this.layout.steps[index], slot, inputs, this.input, generator, this.layout.flow.letters(), OptionalLong.empty())) {
             case Outcome.Failed(_, var error) -> throw new StepFailure(slot, error);
             /* The supplier itself interrupted: the stream doesn't start */
             case Outcome.Interrupted _ -> this.stopped(index);
@@ -188,6 +191,7 @@ final class Walk
                 switch (next) {
                     case Next.Item<?>(var value, var onDone) -> {
                         this.items[index]++;
+                        this.watch.itemOpened(id);
                         onDone.ifPresent(callback -> this.generators.generated(scope, callback));
                         if (this.isRelated(index))
                             this.turns.generated(id, lane);
@@ -262,6 +266,7 @@ final class Walk
     void derive(int index, Scope.Item scope, List<Object> inputs) throws StepFailure
     {
         this.items[index] = scope.index() + 1;
+        this.watch.itemOpened(scope.generator());
         this.apply(index, this.execute(index, new Slot(scope.generator(), scope), inputs), index + 1, this.layout.endOf(index));
         this.runItem(index, scope);
     }
@@ -286,6 +291,7 @@ final class Walk
     void closeItem(int generator, Scope.Item scope) throws StepFailure
     {
         this.interruptions.clear(generator);
+        this.watch.itemClosed(scope.generator());
 
         /* Values left in the item are inputs of blocked steps: only those its accumulators read are kept */
         boolean accumulated = this.heap.retain(new Slot(this.layout.ids[generator], scope), this.layout.accumulators[generator]);
@@ -372,6 +378,11 @@ final class Walk
     Generators generators()
     {
         return this.generators;
+    }
+
+    Watch watch()
+    {
+        return this.watch;
     }
 
     Interruptions interruptions()

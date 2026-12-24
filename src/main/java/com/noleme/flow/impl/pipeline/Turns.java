@@ -217,6 +217,7 @@ final class Turns
     private void resume(RelatedItem item, int step) throws StepFailure
     {
         var paused = this.paused.remove(item);
+        this.walk.watch().itemGoesOn(item.scope().generator());
         int generator = this.generatorOf(item);
 
         this.item = item;
@@ -247,6 +248,7 @@ final class Turns
         if (paused.waiting().isEmpty())
         {
             this.paused.remove(item);
+            this.walk.watch().itemGoesOn(item.scope().generator());
             this.item = item;
             this.walk.closeItem(this.generatorOf(item), item.scope());
             this.group.closed(item);
@@ -337,8 +339,10 @@ final class Turns
             this.walk.closeItem(generator, this.item.scope());
             this.group.closed(this.item);
         }
-        else
+        else {
             this.paused.put(this.item, new Paused(new TreeSet<>(this.waiting), (BitSet) this.abandoned.clone(), this.walk.interruptions().take(generator)));
+            this.walk.watch().itemWaits(this.item.scope().generator());
+        }
         this.skipped.clear();
         this.abandoned.clear();
         this.waiting.clear();

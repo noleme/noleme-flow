@@ -1,11 +1,11 @@
 package com.noleme.flow.internal.execution;
 
-import java.util.Optional;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 
 import java.time.Instant;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * How one execution of a step ended.
@@ -27,12 +27,20 @@ public sealed interface Outcome
 
     /**
      * The actor asked to interrupt: the slot's dependents in the same scope are blocked, and the rest of the run goes on.
+     *
+     * @param absorbed what the actor failed with, if it interrupts instead of failing the run
      */
-    record Interrupted(Slot slot) implements Outcome
+    record Interrupted(Slot slot, Optional<Throwable> absorbed) implements Outcome
     {
         public Interrupted
         {
             Objects.requireNonNull(slot, "slot cannot be null");
+            Objects.requireNonNull(absorbed, "absorbed cannot be null");
+        }
+
+        public Interrupted(Slot slot)
+        {
+            this(slot, Optional.empty());
         }
     }
 

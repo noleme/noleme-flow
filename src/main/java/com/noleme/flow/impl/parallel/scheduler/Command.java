@@ -19,9 +19,15 @@ public sealed interface Command
      * Not a command, as it's polled: run a slot, with its inputs read from the heap: from its item's parent scope for a generator activation.
      *
      * @param reads what it reads apart from its step's inputs, to read at once: the commands that come next may let go of it
+     * @param readyAt as {@link Scheduler#at} gave it
      */
-    record Dispatch(Slot slot, Reads reads)
+    record Dispatch(Slot slot, Reads reads, long readyAt)
     {
+        public Dispatch(Slot slot, Reads reads)
+        {
+            this(slot, reads, 0);
+        }
+
         public Dispatch
         {
             Objects.requireNonNull(slot, "slot cannot be null");

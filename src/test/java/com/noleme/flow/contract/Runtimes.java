@@ -37,6 +37,9 @@ enum Runtimes
     /* The same, in the stores the library ships: small values don't leave the heap by default */
     CODED_DEFAULT(nodes -> Flow.createPipeline(new PipelineOptions().withStore(Codecs.of(Object.class, new SerializedCodec())), nodes)),
     CODED_OFF_HEAP(nodes -> Flow.createParallel(ParallelOptions.of(Concurrency.Strategy.UNBOUNDED).withStore(_ -> new OffHeapStore(), Codecs.of(Object.class, new SerializedCodec())), nodes)),
+    /* A listener that checks what each run tells */
+    WATCHED_PIPELINE(nodes -> CheckingListener.watching(false, listener -> Flow.createPipeline(new PipelineOptions().withListener(listener), nodes))),
+    WATCHED_PARALLEL(nodes -> CheckingListener.watching(true, listener -> Flow.createParallel(ParallelOptions.of(Concurrency.Strategy.UNBOUNDED).withListener(listener), nodes))),
     ;
 
     private final Factory factory;
@@ -63,7 +66,7 @@ enum Runtimes
 
     public boolean isParallel()
     {
-        return this != PIPELINE && this != CREATE_PIPELINE && this != CODED_PIPELINE && this != CODED_DEFAULT;
+        return this != PIPELINE && this != CREATE_PIPELINE && this != CODED_PIPELINE && this != CODED_DEFAULT && this != WATCHED_PIPELINE;
     }
 
     private interface Factory

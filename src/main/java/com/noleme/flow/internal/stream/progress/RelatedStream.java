@@ -5,6 +5,8 @@ import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.model.EventTime;
 import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.stream.StreamGroup;
+import com.noleme.flow.internal.watch.Watch;
+import com.noleme.flow.listener.FlowEvent;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -56,6 +58,7 @@ public final class RelatedStream
     /* Only tells how long it has been quiet */
     private final InstantSource clock;
     private final StreamLog log;
+    private final Watch watch;
     /* The streams whose items make its own, empty for a stream that is read */
     private final SequencedSet<RelatedStream> sources = new LinkedHashSet<>();
     /* If it has no life of its own, those that use it: it ends once none that has one can */
@@ -104,8 +107,9 @@ public final class RelatedStream
        shortcut: the same for any size of items, until somebody needs an option */
     private static final int AHEAD_AT_MOST = 10_000;
 
-    public RelatedStream(NodeId generator, Optional<Watermarks> watermarks, InstantSource clock)
+    public RelatedStream(NodeId generator, Optional<Watermarks> watermarks, InstantSource clock, Watch watch)
     {
+        this.watch = watch;
         this.generator = generator;
         this.watermarks = watermarks;
         this.clock = clock;
@@ -253,13 +257,18 @@ public final class RelatedStream
         this.isIdle = false;
         this.setTime(item, time.get());
         this.watermark = EventTime.max(this.watermark, EventTime.minus(time.get(), this.watermarks.orElseThrow().lateness()));
+        /* The last items may tell theirs once it's over */
+        if (!this.hasEnded)
+            this.watch.reached(this.generator, this.watermark);
     }
 
     private void setTime(RelatedItem item, Instant time)
     {
         item.setTime(time);
-        if (item.isLate())
-            this.log.late(item);
+        if (!item.isLate())
+            return;
+        this.log.late(item);
+        this.watch.missed(this.generator, FlowEvent.Reason.LATE);
     }
 
     /**
@@ -297,6 +306,7 @@ public final class RelatedStream
     {
         this.hasEnded = true;
         this.hasNoMore = isComplete;
+        this.watch.over(this.generator);
     }
 
     /**
@@ -315,6 +325,7 @@ public final class RelatedStream
     {
         this.hasEnded = true;
         this.isHalted = true;
+        this.watch.over(this.generator);
     }
 
     /**

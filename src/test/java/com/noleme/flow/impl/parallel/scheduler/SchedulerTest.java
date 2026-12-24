@@ -14,6 +14,7 @@ import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Requirement;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
+import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.stream.StreamGenerator;
 import org.junit.jupiter.api.Assertions;
@@ -453,7 +454,7 @@ class SchedulerTest
             Map.of(),
             Map.of()
         );
-        var scheduler = new Scheduler(flow, InstantSource.system(), _ -> false);
+        var scheduler = new Scheduler(flow, InstantSource.system(), _ -> false, Watch.NONE);
 
         scheduler.start();
 
@@ -664,7 +665,7 @@ class SchedulerTest
         Script(Predicate<Slot> holds, Node... nodes) throws Exception
         {
             this.flow = Compiler.compile(List.of(nodes));
-            this.scheduler = new Scheduler(this.flow, InstantSource.system(), holds);
+            this.scheduler = new Scheduler(this.flow, InstantSource.system(), holds, Watch.NONE);
             this.scheduler.start();
         }
 

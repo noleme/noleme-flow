@@ -80,7 +80,7 @@ public final class TumblingWindows implements Windowing
             .toList()
         ;
         this.changes.add(new Change.WindowClosed(this.output.openAt(this.endOf(window.getKey()), Optional.empty()), window.getKey(), values));
-        values.forEach(value -> this.changes.release(value, true));
+        values.forEach(value -> this.changes.release(value, this.step.id(), true));
     }
 
     /**
@@ -90,7 +90,7 @@ public final class TumblingWindows implements Windowing
     private boolean release(boolean isDone)
     {
         boolean isAny = !this.open.isEmpty();
-        this.open.values().forEach(window -> window.values().forEach(item -> this.changes.release(this.slot(item), isDone)));
+        this.open.values().forEach(window -> window.values().forEach(item -> this.changes.release(this.slot(item), this.step.id(), isDone)));
         this.open.clear();
         return isAny;
     }

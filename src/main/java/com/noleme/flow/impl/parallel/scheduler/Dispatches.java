@@ -12,12 +12,24 @@ import java.util.Set;
  */
 final class Dispatches
 {
-    private final Deque<Slot> ready = new ArrayDeque<>();
+    private final Deque<Ready> ready = new ArrayDeque<>();
+    /* When what is applied happened, for the slots that it makes ready */
+    private long now;
     private final Set<Slot> inFlight = new LinkedHashSet<>();
+
+    /**
+     * @param since when nothing but the runtime kept it from running
+     */
+    record Ready(Slot slot, long since) {}
+
+    void at(long now)
+    {
+        this.now = now;
+    }
 
     void add(Slot slot)
     {
-        this.ready.add(slot);
+        this.ready.add(new Ready(slot, this.now));
     }
 
     /**
@@ -25,17 +37,17 @@ final class Dispatches
      */
     void cancel(Slot slot)
     {
-        this.ready.remove(slot);
+        this.ready.removeIf(ready -> ready.slot().equals(slot));
     }
 
     /**
      * @return the oldest ready slot, which is in flight from here on
      */
-    Slot next()
+    Ready next()
     {
-        var slot = this.ready.remove();
-        this.inFlight.add(slot);
-        return slot;
+        var next = this.ready.remove();
+        this.inFlight.add(next.slot());
+        return next;
     }
 
     /**

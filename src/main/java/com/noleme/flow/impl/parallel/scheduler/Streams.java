@@ -3,6 +3,7 @@ package com.noleme.flow.impl.parallel.scheduler;
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
+import com.noleme.flow.internal.watch.Watch;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -20,19 +21,21 @@ import java.util.Set;
 final class Streams
 {
     private final Topology topology;
+    private final Watch watch;
     private final Map<StreamKey, OpenStream> streams = new LinkedHashMap<>();
     /* Those to go on with, and the items that may only wait for other streams */
     private final SequencedSet<StreamKey> touched = new LinkedHashSet<>();
     private final Set<OpenItem> resting = new LinkedHashSet<>();
 
-    Streams(Topology topology)
+    Streams(Topology topology, Watch watch)
     {
+        this.watch = watch;
         this.topology = topology;
     }
 
     OpenStream open(StreamKey key)
     {
-        var stream = new OpenStream(key, this.topology.maxParallelism(key.generator()));
+        var stream = new OpenStream(key, this.topology.maxParallelism(key.generator()), this.watch);
         if (this.streams.putIfAbsent(key, stream) != null)
             throw new IllegalStateException(key + " started twice");
         return stream;

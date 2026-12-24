@@ -107,7 +107,7 @@ public final class StepExecution
                 e.addSuppressed(error);
             return new Outcome.Failed(slot, e);
         }
-        return new Outcome.Interrupted(slot);
+        return new Outcome.Interrupted(slot, Optional.of(error));
     }
 
     private static Object given(Step step, List<Object> inputs)

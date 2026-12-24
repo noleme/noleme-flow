@@ -7,6 +7,8 @@ import com.noleme.flow.internal.execution.StepFailure;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.heap.StorageFailure;
 import com.noleme.flow.internal.model.CompiledFlow;
+import com.noleme.flow.internal.watch.RunWatch;
+import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.Output;
 import com.noleme.flow.io.output.OutputMap;
@@ -14,6 +16,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
+import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Runs a compiled flow on the calling thread, one step at a time and one stream item at a time.
@@ -24,12 +28,14 @@ import java.time.Instant;
 public final class PipelineRuntime implements FlowRuntime
 {
     private final SerialLoop loop;
+    private final Supplier<Watch> watches;
 
     private static final Logger logger = LoggerFactory.getLogger(PipelineRuntime.class);
 
     PipelineRuntime(CompiledFlow flow, PipelineOptions options)
     {
         this.loop = new SerialLoop(flow, Heap.factory(flow, options.storage()), options.clock());
+        this.watches = RunWatch.factory(flow, options.listener());
     }
 
     @Override
@@ -38,8 +44,9 @@ public final class PipelineRuntime implements FlowRuntime
         var output = new OutputMap();
         output.setStartTime(Instant.now());
 
+        var watch = this.watches.get();
         try {
-            this.loop.run(input, output);
+            this.watched(input, output, watch);
             output.setEndTime(Instant.now());
             logger.info("Ran pipeline in {}", output.elapsedTimeString());
             return output;
@@ -51,6 +58,18 @@ public final class PipelineRuntime implements FlowRuntime
         catch (StorageFailure e) {
             logger.error("Flow run has failed: {}", e.getMessage());
             throw failure(e);
+        }
+    }
+
+    private void watched(Input input, OutputMap output, Watch watch) throws StepFailure
+    {
+        try {
+            this.loop.run(input, output, watch);
+            watch.ended(Optional.empty());
+        }
+        catch (Throwable e) {
+            watch.ended(Optional.of(e instanceof StepFailure || e instanceof StorageFailure ? e.getCause() : e));
+            throw e;
         }
     }
 
