@@ -208,3 +208,57 @@ It isn't called either when an actor interrupts its branch on purpose.
 
 > 🚨 `nonFatal` is about a single step, the one right before it, whereas `orElse` is about everything that comes before.
 > Calling it once other nodes follow the step throws an exception, this includes calling it after `driftSink`, which returns the node it was called on.
+
+### `with`
+
+Some failures are worth another attempt, and some calls should not last forever.
+Calling `with` right after a step runs it through a `Wrapper`, which decides when and how many times the step is called:
+
+```java
+@FunctionalInterface
+public interface Wrapper
+{
+    Object call(Callable<Object> step) throws Exception;
+}
+```
+
+We don't provide any implementation, this is a job for a library such as [resilience4j](https://resilience4j.readme.io), most of which fits as is:
+
+```java
+var retry = Retry.of("prices", RetryConfig.custom()
+    .maxAttempts(3)
+    .ignoreExceptions(InterruptedException.class) // the run is being stopped
+    .build()
+);
+
+var flow = Flow
+    .stream(() -> new IterableGenerator<>(orders)).setMaxParallelism(8)
+    .pipe(client::fetchPrice).with(breaker::executeCallable).with(retry::executeCallable).nonFatal()
+    .sink(new PriceLoader()).with(retry::executeCallable)
+;
+```
+
+Wrappers stack up, each one goes around the ones before it: here, every attempt of the `retry` goes through the `breaker`.
+`nonFatal` goes around all of them, it only hears about a failure once the wrappers have given up.
+
+If several steps share the same stack, `andThen` makes a single `Wrapper` of it:
+
+```java
+Wrapper guarded = breaker::executeCallable;
+Wrapper resilient = guarded.andThen(retry::executeCallable);
+```
+
+There are a few things to keep in mind:
+* what the wrapper returns or throws is what the step gives, we don't look at what happens in between
+* the same wrapper is used for all items and all runs, possibly at the same time, so it has to be thread-safe
+* a step that waits for its next attempt keeps its place in the [`Concurrency`](/doc/04-runtime-management.md) of the run
+* an interruption isn't a failure: the wrapper gets an object that stands for it instead of an exception, and should return it as is
+* stopping a run interrupts the step, so a retry has to ignore `InterruptedException` as above, otherwise it tries again and the run goes on ; the same goes for a circuit breaker, which would count it as a failure
+* a time limit can only interrupt an actor: one that ignores it is left running, possibly alongside its next attempt or after the end of the run
+
+`with` is available on sources, pipes, joins and sinks.
+As for generators and accumulators, what they do for an item can't be done twice: the call that may fail has to be in a step of its own, or be wrapped within the actor.
+
+> 🚨 Only the step itself is called again, with the same input, and an input that was partially consumed stays that way.
+> In `.open(FlowHttp.get(client)).pipe(this::readAll).with(retry::executeCallable)`, the second attempt would silently read what the first one left.
+> Opening and reading have to be a single step for this to work.

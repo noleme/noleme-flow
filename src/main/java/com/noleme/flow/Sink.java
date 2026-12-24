@@ -34,6 +34,18 @@ public sealed class Sink<I> extends SimpleNode<Loader<I>> implements FlowIn<I> p
     }
 
     /**
+     * Calls this step through a wrapper: several times if it fails, for a limited time, behind a circuit breaker… Each one goes
+     * around those before it, and {@code nonFatal(…)} around all of them. To say right after the step.
+     *
+     * @return this node
+     */
+    public Sink<I> with(Wrapper wrapper)
+    {
+        this.wrap(wrapper);
+        return this;
+    }
+
+    /**
      * Makes a failure of this step skip what depends on it, as an interruption does, instead of failing the run.
      * {@link FlowOut#orElse orElse} tells what comes instead. To say right after the step, once at most.
      * <p>

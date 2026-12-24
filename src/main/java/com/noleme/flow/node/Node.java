@@ -1,6 +1,7 @@
 package com.noleme.flow.node;
 
 import com.noleme.flow.DeadLetter;
+import com.noleme.flow.Wrapper;
 import com.noleme.flow.FlowIn;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.actor.loader.Loader;
@@ -92,6 +93,11 @@ public sealed interface Node extends Comparable<Node> permits AbstractNode, Flow
      * @return empty if they do
      */
     Optional<Loader<DeadLetter<Object>>> getLetters();
+
+    /**
+     * Returns what the node's step is called through, if {@code with(…)} said so.
+     */
+    Optional<Wrapper> getWrapper();
 
     @Override
     default int compareTo(Node o)

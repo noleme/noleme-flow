@@ -2,13 +2,16 @@ package com.noleme.flow;
 
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.actor.generator.IntegerGenerator;
+import com.noleme.flow.io.input.Input;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 
 /**
  * @author Pierre LECERF (pierre@noleme.com)
@@ -32,6 +35,24 @@ public class FlowTest
         refusal(() -> pipe.pipe(i -> i).nonFatal(_ -> {}).nonFatal());
         Assertions.assertThrows(NullPointerException.class, () -> pipe.pipe(i -> i).nonFatal(null));
         Assertions.assertDoesNotThrow(() -> pipe.pipe(i -> i).nonFatal().name("named").pipe(Integer::toUnsignedString).nonFatal());
+    }
+
+    @Test
+    void testWithIsSaidRightAfterItsStep()
+    {
+        Wrapper wrapper = Callable::call;
+        var pipe = Flow.from(() -> 1).pipe(i -> i + 1);
+
+        Assertions.assertTrue(refusal(() -> pipe.driftSink(_ -> {}).with(wrapper)).contains("Pipe(FlowTest.java:"));
+        refusal(() -> Flow.from(() -> 1).driftSink(_ -> {}).with(wrapper));
+        refusal(() -> Flow.from(Input.key(Integer.class)).with(wrapper));
+        refusal(() -> pipe.waitFor(pipe).with(wrapper));
+        refusal(() -> pipe.timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).with(wrapper));
+        refusal(() -> pipe.or(pipe).with(wrapper));
+        refusal(() -> pipe.collect().with(wrapper));
+        Assertions.assertThrows(NullPointerException.class, () -> pipe.pipe(i -> i).with(null));
+        Assertions.assertThrows(NullPointerException.class, () -> wrapper.andThen(null));
+        Assertions.assertDoesNotThrow(() -> pipe.pipe(i -> i).with(wrapper).nonFatal().with(wrapper).name("named").pipe(i -> i).with(wrapper));
     }
 
     private static String refusal(Executable said)
