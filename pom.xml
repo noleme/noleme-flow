@@ -31,7 +31,7 @@
         <slf4j.version>2.0.20</slf4j.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>25</maven.compiler.release>
-        <maven-compiler.version>3.15.0</maven-compiler.version>
+        <maven-compiler.version>3.16.0</maven-compiler.version>
         <!-- At least 3.6: older versions can't read a Java 25 module-info.class and silently run the tests on the classpath -->
         <maven-surefire.version>3.6.1</maven-surefire.version>
         <maven-source.version>3.3.1</maven-source.version>
