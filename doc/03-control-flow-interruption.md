@@ -225,6 +225,12 @@ public interface Wrapper
 We don't provide any implementation, this is a job for a library such as [resilience4j](https://resilience4j.readme.io), most of which fits as is:
 
 ```java
+var retry = Retry.of("prices", RetryConfig.custom()
+    .maxAttempts(3)
+    .ignoreExceptions(InterruptedException.class) // the run is being stopped
+    .build()
+);
+
 var flow = Flow
     .stream(() -> new IterableGenerator<>(orders)).setMaxParallelism(8)
     .pipe(client::fetchPrice).with(breaker::executeCallable).with(retry::executeCallable).nonFatal()
@@ -247,7 +253,7 @@ There are a few things to keep in mind:
 * the same wrapper is used for all items and all runs, possibly at the same time, so it has to be thread-safe
 * a step that waits for its next attempt keeps its place in the [`Concurrency`](/doc/04-runtime-management.md) of the run
 * an interruption isn't a failure: the wrapper gets an object that stands for it instead of an exception, and should return it as is
-* stopping a run interrupts the step, so a retry should leave `InterruptedException` out of what it tries again, otherwise the run goes on
+* stopping a run interrupts the step, so a retry has to ignore `InterruptedException` as above, otherwise it tries again and the run goes on ; the same goes for a circuit breaker, which would count it as a failure
 * a time limit can only interrupt an actor: one that ignores it is left running, possibly alongside its next attempt or after the end of the run
 
 `with` is available on sources, pipes, joins and sinks.

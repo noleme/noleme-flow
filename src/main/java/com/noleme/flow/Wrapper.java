@@ -6,7 +6,7 @@ import java.util.concurrent.Callable;
 /**
  * Calls a step on the flow's behalf: again after a failure, for a limited time, not at all for a while, or while measuring it.
  * A node is given one by {@code with(…)}. It's typically a method of a library made for that, such as resilience4j's
- * {@code retry::executeCallable}.
+ * {@code retry::executeCallable}. A retry has to ignore {@link InterruptedException}, which is how a run is stopped.
  * <p>
  * What it returns or throws is the result of the step, and how it gets there is up to it: the flow doesn't look at its attempts.
  * One that gives up on an attempt should interrupt it, and may leave it running.
