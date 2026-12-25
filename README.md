@@ -17,7 +17,7 @@ The library requires Java 25+, in order to use it, add the following in your `po
 <dependency>
     <groupId>com.noleme</groupId>
     <artifactId>noleme-flow</artifactId>
-    <version>0.19.0</version>
+    <version>0.20</version>
 </dependency>
 ```
 
