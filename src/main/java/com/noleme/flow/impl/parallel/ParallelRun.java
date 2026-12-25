@@ -111,7 +111,7 @@ final class ParallelRun
         }
         /* The scheduler or the heap found the run inconsistent: it fails as if an actor had */
         catch (RuntimeException | Error e) {
-            this.failures.add(new Failure("Internal error: " + e.getMessage(), e));
+            this.failures.add(new Failure("Internal error: " + StepFailure.messageOf(e), e));
         }
 
         this.stop();
@@ -143,7 +143,7 @@ final class ParallelRun
             }
             /* It may have kept the worker all the same, which stays in flight until the run stops it */
             catch (RuntimeException | Error e) {
-                this.failures.add(new Failure("The executor refused to run node " + worker.slot().step() + " (" + e.getClass().getName() + "): " + e.getMessage(), e));
+                this.failures.add(new Failure("The executor refused to run node " + worker.slot().step() + " (" + e.getClass().getName() + "): " + StepFailure.messageOf(e), e));
                 return;
             }
         }

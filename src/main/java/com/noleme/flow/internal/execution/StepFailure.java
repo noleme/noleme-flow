@@ -21,7 +21,20 @@ public final class StepFailure extends Exception
      */
     public static String message(Slot slot, Throwable cause)
     {
-        return "Node " + slot.step() + " has thrown an exception (" + cause.getClass().getName() + "): " + cause.getMessage();
+        return "Node " + slot.step() + " has thrown an exception (" + cause.getClass().getName() + "): " + messageOf(cause);
+    }
+
+    /**
+     * @return its message, unless it fails to give it: the run still has to end, and to tell what failed
+     */
+    public static String messageOf(Throwable cause)
+    {
+        try {
+            return cause.getMessage();
+        }
+        catch (Throwable _) {
+            return "its message can't be read";
+        }
     }
 
     public Slot slot()

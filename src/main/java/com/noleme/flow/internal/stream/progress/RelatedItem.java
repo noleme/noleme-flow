@@ -89,7 +89,7 @@ public final class RelatedItem
      */
     public Instant time()
     {
-        return this.time.orElseThrow(() -> new IllegalStateException("Internal error: the time of " + this.scope + " isn't known"));
+        return this.time.orElseThrow(() -> new IllegalStateException("the time of " + this.scope + " isn't known"));
     }
 
     /**

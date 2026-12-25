@@ -147,7 +147,7 @@ final class Turns
             }
         }
         if (isAnyOpen && !isAnyOffered)
-            throw new IllegalStateException("Internal error: each stream is held back by another among " + Arrays.stream(this.generators).mapToObj(generator -> this.layout.ids[generator]).toList());
+            throw new IllegalStateException("each stream is held back by another among " + Arrays.stream(this.generators).mapToObj(generator -> this.layout.ids[generator]).toList());
         /* Those that rest are the only ones that may have something */
         if (!hadAnyItem)
             Arrays.fill(this.rests, 0);

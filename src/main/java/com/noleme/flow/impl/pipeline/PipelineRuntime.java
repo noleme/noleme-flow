@@ -51,14 +51,11 @@ public final class PipelineRuntime implements FlowRuntime
             logger.info("Ran pipeline in {}", output.elapsedTimeString());
             return output;
         }
-        catch (StepFailure e) {
-            logger.error("Flow node {} has thrown an error: {}", e.slot().step(), e.getCause().getMessage());
-            throw failure(e);
-        }
-        /* Of the store, or of what isn't run as a step, such as the hashCode of a key */
-        catch (RuntimeException e) {
-            logger.error("Flow run has failed: {}", e.getMessage());
-            throw failure(e);
+        /* Of a step, of the store, or of what isn't run as a step, such as the hashCode of a key */
+        catch (StepFailure | RuntimeException e) {
+            var failure = failure(e);
+            logger.error("Flow run has failed: {}", failure.getMessage());
+            throw failure;
         }
     }
 
@@ -78,7 +75,7 @@ public final class PipelineRuntime implements FlowRuntime
     {
         var failure = e instanceof StepFailure || e instanceof StorageFailure
             ? new PipelineRunException(e.getMessage(), e.getCause())
-            : new PipelineRunException("Internal error: " + e.getMessage(), e)
+            : new PipelineRunException("Internal error: " + StepFailure.messageOf(e), e)
         ;
         suppress(e, failure);
         return failure;

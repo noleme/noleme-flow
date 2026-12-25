@@ -524,7 +524,7 @@ public final class StreamGroup
         for (RelatedStream stream : this.streams.values())
         {
             if (!stream.isOver() || stream.running() > 0)
-                throw new IllegalStateException("Internal error: the stream of " + stream.generator() + " didn't end, with " + stream.running() + " items running");
+                throw new IllegalStateException("the stream of " + stream.generator() + " didn't end, with " + stream.running() + " items running");
         }
         if ((this.hadItems || !this.isRestarting()) && this.streams.values().stream().anyMatch(stream -> stream.watermarks().isPresent()))
             logger.info("Streams {} are over: {} late items, {}", this.streams.keySet(), this.streams.values().stream().mapToLong(stream -> stream.log().lateItems()).sum(), this.changes.summary());

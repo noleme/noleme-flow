@@ -101,7 +101,8 @@ final class Closings
             Closing.runAll(held.closings());
             return new Report.Closed(held.holder(), List.of(), this.watch.now());
         }
-        catch (StepFailure | Error e) {
+        /* Whatever it is: the loop waits for a report */
+        catch (Throwable e) {
             var failures = Stream.concat(Stream.of(e), Arrays.stream(e.getSuppressed()))
                 .map(failure -> failure instanceof StepFailure
                     ? new Failure(failure.getMessage(), failure.getCause())

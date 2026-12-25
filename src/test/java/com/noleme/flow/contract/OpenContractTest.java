@@ -310,6 +310,21 @@ class OpenContractTest
         Assertions.assertEquals(0, this.desk.left());
     }
 
+    /* The JVM throws the same OutOfMemoryError again and again once memory ran out a few times, and an exception can't suppress itself */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testTheSameErrorAgainWhileClosing(Runtimes runtime)
+    {
+        var error = new StackOverflowError("again");
+        Supplier<FlowOut<File>> files = () -> Flow.open(() -> this.desk.open("a", error)).open(_ -> this.desk.open("b", error));
+
+        for (FlowOut<String> read : List.of(files.get().pipe(File::read), files.get().<String>pipe(_ -> { throw error; })))
+        {
+            Assertions.assertSame(error, Assertions.assertThrows(StackOverflowError.class, () -> runtime.run(read)));
+            Assertions.assertEquals(0, this.desk.left());
+        }
+    }
+
     /* The node that opened nothing is the one at fault, rather than the one that would read it. What was open is closed */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
