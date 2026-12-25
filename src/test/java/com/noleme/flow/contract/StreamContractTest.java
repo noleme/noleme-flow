@@ -8,6 +8,7 @@ import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
@@ -56,6 +57,24 @@ class StreamContractTest
         ;
 
         Assertions.assertEquals(List.of(10, 20, 40, 50), runtime.run(result).get(result));
+    }
+
+    /* As good as no limit */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAHugeMaxParallelism(Runtimes runtime) throws Exception
+    {
+        for (int parallelism : new int[] { 1 << 27, Integer.MAX_VALUE })
+        {
+            var numbers = Flow.stream(() -> new IterableGenerator<>(List.of(1, 2, 3))).setMaxParallelism(parallelism);
+            var all = numbers.accumulate(StreamContractTest::sorted).collect();
+            var sum = numbers.accumulate(() -> 0, Integer::sum).collect();
+
+            var output = runtime.run(all, sum);
+
+            Assertions.assertEquals(List.of(1, 2, 3), output.get(all));
+            Assertions.assertEquals(6, output.get(sum));
+        }
     }
 
     /* An interruption from next() ends the stream after the items already generated */

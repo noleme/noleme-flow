@@ -366,6 +366,7 @@ class SchedulerReplayTest
         for (Supplier<Restarted> flow : List.<Supplier<Restarted>>of(
             () -> restartedAlone(OptionalInt.empty(), 3, 2),
             () -> restartedAlone(OptionalInt.of(2), 4, 3),
+            () -> restartedThenEnded(OptionalInt.empty(), 3),
             () -> restartedNested(OptionalInt.of(2), 2, 2),
             () -> restartedJoin(OptionalInt.of(2), 2, 1, 1),
             () -> restartedJoin(OptionalInt.empty(), 2, 1, 1),
@@ -394,6 +395,7 @@ class SchedulerReplayTest
             {
                 for (Restarted flow : List.of(
                     restartedAlone(maxConcurrency, 12, 4),
+                    restartedThenEnded(maxConcurrency, 4),
                     restartedNested(maxConcurrency, 3, 6),
                     restartedJoin(maxConcurrency, 8, 8, 3),
                     restartedLatest(maxConcurrency, 8, 8, 3),
@@ -412,6 +414,15 @@ class SchedulerReplayTest
         var all = Flow.stream(() -> new Sharing(2).of(items, items / 2)).setMaxParallelism(parallelism).pipe(i -> i).sink(i -> written.add("" + i));
         /* Each once: none is left in progress when it starts over */
         return new Restarted(Case.checkedApart(maxConcurrency, all), () -> Assertions.assertEquals(IntStream.range(0, items).mapToObj(String::valueOf).toList(), written.stream().sorted(Comparator.comparing(Integer::valueOf)).toList()));
+    }
+
+    /* The third item ends the stream, as its generator is about to say to start over again */
+    private static Restarted restartedThenEnded(OptionalInt maxConcurrency, int parallelism)
+    {
+        var written = new ArrayList<Integer>();
+        var all = Flow.stream(() -> new Sharing(2).of(5, 1, 3)).setMaxParallelism(parallelism);
+        all.until(all, i -> i == 2).sink(written::add);
+        return new Restarted(Case.checkedApart(maxConcurrency, all), () -> Assertions.assertEquals(List.of(0, 1, 2), written.stream().sorted().toList()));
     }
 
     private static Restarted restartedNested(OptionalInt maxConcurrency, int streams, int items)

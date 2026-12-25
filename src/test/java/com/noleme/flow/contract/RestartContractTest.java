@@ -234,6 +234,25 @@ class RestartContractTest
         assertRefused("isn't Rewindable", () -> runtime.run(Flow.stream(() -> Next::restart).sink(_ -> {})));
     }
 
+    /* The first item ends the stream while the generator says to start over */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAStreamThatWasEndedDoesntStartOver(Runtimes runtime) throws Exception
+    {
+        for (int i = 0; i < 50; i++)
+        {
+            var calls = new AtomicInteger();
+            var stream = Flow.stream(() -> new Rewinding(() -> switch (calls.incrementAndGet()) {
+                case 1 -> Next.item(new Event("a0", "k", 0));
+                case 2, 3, 4, 5 -> Next.restart();
+                default -> Next.end();
+            })).setMaxParallelism(2);
+            runtime.run(stream.until(stream, _ -> true));
+
+            Assertions.assertTrue(calls.get() <= 2, () -> "called " + calls + " times");
+        }
+    }
+
     /* The end of one can't wait for the other here, so its items would be missing */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
