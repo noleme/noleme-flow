@@ -145,14 +145,14 @@ final class OpenStream
     boolean canOpen()
     {
         return this.hasPlace()
-            && this.lanes.waiting() < this.maxParallelism * WAITING_PER_PLACE
+            && this.lanes.waiting() < (long) this.maxParallelism * WAITING_PER_PLACE
             && this.folds.stream().allMatch(fold -> fold.waiting(this.over.length()) < this.mostWaiting())
         ;
     }
 
-    private int mostWaiting()
+    private long mostWaiting()
     {
-        return this.batch + this.maxParallelism;
+        return (long) this.batch + this.maxParallelism;
     }
 
     /**
@@ -322,20 +322,21 @@ final class OpenStream
     }
 
     /**
-     * Nothing more is generated.
+     * Nothing more is generated, even if it was about to start over.
      */
     void exhaust()
     {
         this.isExhausted = true;
+        this.isStartingOver = false;
     }
 
     /**
-     * Once it's done, it starts over instead of closing.
+     * Once it's done, it starts over instead of closing, unless something ended it while its generator was being called.
      */
     void startOver()
     {
+        this.isStartingOver = !this.isExhausted;
         this.isExhausted = true;
-        this.isStartingOver = true;
     }
 
     boolean isStartingOver()

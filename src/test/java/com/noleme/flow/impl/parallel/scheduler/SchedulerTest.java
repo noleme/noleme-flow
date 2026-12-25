@@ -629,6 +629,32 @@ class SchedulerTest
         Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
     }
 
+    /* Whichever comes first: the item that ends the stream, or the call that says to start over */
+    @Test
+    void testAStreamThatWasEndedDoesntStartOver() throws Exception
+    {
+        for (boolean isEndedFirst : List.of(true, false))
+        {
+            var gen = Flow.stream(() -> Next::<Integer>end).setMaxParallelism(2).name("gen");
+            gen.until(gen, _ -> true);
+            ((FlowOut<?>) gen.getSignals().getFirst()).name("halt");
+            var script = new Script(gen);
+            script.activated(script.poll(script.activation("gen", 0)), Event.Yield.ITEM);
+            Assertions.assertEquals(Set.of(script.member("halt", 0), script.activation("gen", 1)), script.poll());
+
+            if (isEndedFirst)
+            {
+                Assertions.assertEquals(List.of(script.itemClosed("gen", 0)), script.complete(script.member("halt", 0)));
+                Assertions.assertEquals(List.of(script.streamClosed("gen")), script.activated(script.activation("gen", 1), Event.Yield.RESTART));
+            }
+            else {
+                Assertions.assertEquals(List.of(), script.activated(script.activation("gen", 1), Event.Yield.RESTART));
+                Assertions.assertEquals(List.of(script.itemClosed("gen", 0), script.streamClosed("gen")), script.complete(script.member("halt", 0)));
+            }
+            Assertions.assertEquals(Scheduler.Status.FINISHED, script.scheduler.status());
+        }
+    }
+
     /* The open items of a stream that generates nothing more may still read the other one's latest value */
     @Test
     void testASideOnlyStreamGoesOnUntilTheStreamItServesCloses() throws Exception
