@@ -8,7 +8,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * Runs one dispatched slot on a thread of the executor, and posts exactly one report for it, whatever happens.
+ * Runs one dispatched slot on a thread of the executor. Once it has begun, it posts exactly one report, whatever happens.
  */
 final class Worker implements Runnable
 {
@@ -18,6 +18,7 @@ final class Worker implements Runnable
     private final Watch watch;
     /* Guarded by this, which is never held while the step runs: the thread running the step, while it does */
     private Thread thread;
+    private boolean begun;
     private boolean stopped;
     private boolean interrupted;
 
@@ -48,24 +49,28 @@ final class Worker implements Runnable
     @Override
     public void run()
     {
-        Report report = new Report.Skipped(this.slot, 0);
+        if (!this.begin())
+            return;
+
+        Report report;
         try {
-            if (this.begin())
-                report = new Report.Ran(this.task.run(this::isStopped), this.watch.now());
+            report = new Report.Ran(this.task.run(this::isStopped), this.watch.now());
         }
         catch (Throwable e) {
             report = new Report.Threw(this.slot, e, 0);
         }
         finally {
             this.end();
-            this.reports.accept(report);
         }
+        this.reports.accept(report);
     }
 
     /**
      * Interrupts the step if it runs, and keeps it from running if it hasn't begun.
+     *
+     * @return whether it has begun: no report comes otherwise
      */
-    synchronized void stop()
+    synchronized boolean stop()
     {
         this.stopped = true;
         if (this.thread != null)
@@ -73,6 +78,7 @@ final class Worker implements Runnable
             this.thread.interrupt();
             this.interrupted = true;
         }
+        return this.begun;
     }
 
     private synchronized boolean isStopped()
@@ -84,6 +90,7 @@ final class Worker implements Runnable
     {
         if (this.stopped)
             return false;
+        this.begun = true;
         this.thread = Thread.currentThread();
         return true;
     }

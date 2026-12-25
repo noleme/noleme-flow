@@ -21,7 +21,7 @@ sealed interface Report
     {
         return switch (this) {
             case Ran(Outcome.Failed(var slot, var error), _) -> List.of(Failure.of(slot, error));
-            case Ran _, Skipped _ -> List.of();
+            case Ran _ -> List.of();
             case Threw(var slot, var cause, _) -> List.of(Failure.of(slot, cause));
             case Closed(_, var failures, _) -> failures;
         };
@@ -40,14 +40,9 @@ sealed interface Report
     }
 
     /**
-     * What escaped the step, such as an actor's {@link Error}, or why the dispatch never reached a worker.
+     * What escaped the step, such as an actor's {@link Error}.
      */
     record Threw(Slot slot, Throwable cause, long at) implements Report {}
-
-    /**
-     * The run stopped before the worker began.
-     */
-    record Skipped(Slot slot, long at) implements Report {}
 
     /**
      * What an item, a stream or the run held was closed, and what that threw.

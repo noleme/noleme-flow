@@ -47,6 +47,12 @@ The function is called once, by the first run, and all runs then use the same ex
 > 🚨 The runtime never shuts it down, this is up to you.
 > If you forget about it, the threads of a pool such as the one above will stay alive and prevent your program from exiting.
 
+A few things to keep in mind:
+* a run waits for what it hands to the pool, which should run all of it or throw: if tasks are dropped silently, as with a `DiscardPolicy`, the run never returns
+* a node that runs another flow keeps its thread until that flow is over: on the same fixed pool, there may be no thread left for the latter to start with, so give each of them its own
+* a run fails if the pool rejects one of its nodes, or is shut down before the run is over
+* a run that failed, or that you interrupted, doesn't wait for a busy pool: nodes that haven't started never will, and what is still open gets closed on virtual threads
+
 ## Finding the Sources of a Flow
 
 `Flow.sources` returns the entry points that lead to a given node.

@@ -32,6 +32,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -110,9 +111,9 @@ class ParallelLoopTest
         Assertions.assertEquals(0, actors.running.get(), "an actor of the failed run still runs");
     }
 
-    /* Of a batch of three, the first is held, the second rejected, the third never submitted */
+    /* Of a batch of three, the first is held, the second rejected, the third never submitted. None of them has begun */
     @Test
-    void testRejectedSubmissionFailsTheRunOnceTheSubmittedOnesReported() throws Exception
+    void testARejectedSubmissionFailsTheRun() throws Exception
     {
         var actors = new Actors();
         var executor = new ManualExecutor(submission -> submission == 1);
@@ -123,14 +124,16 @@ class ParallelLoopTest
             Flow.from(() -> actors.run(() -> 3)).collect()
         );
 
-        caller.assertRunning();
-        executor.startNext();
         var thrown = caller.await();
 
         var failure = Assertions.assertInstanceOf(RunException.class, thrown);
+        Assertions.assertTrue(failure.getMessage().startsWith("The executor refused to run node Source("), failure.getMessage());
         Assertions.assertSame(executor.rejection, failure.getCause());
         Assertions.assertEquals(2, executor.submissions.get(), "the loop went on submitting after a rejection");
-        Assertions.assertEquals(0, actors.ran.get(), "the held task ran its actor after the run failed");
+        /* An executor may also run what it rejected: a pool that lacks memory for a thread has queued the task */
+        executor.next().run();
+        executor.rejected.run();
+        Assertions.assertEquals(0, actors.ran.get(), "an actor ran after the run failed");
     }
 
     @Test
@@ -155,6 +158,87 @@ class ParallelLoopTest
         Assertions.assertEquals(1, failure.getSuppressed().length, "the blocker wasn't interrupted");
         Assertions.assertTrue(caller.interruptedOnReturn, "the caller's interrupt flag wasn't restored");
         Assertions.assertEquals(0, actors.running.get());
+    }
+
+    /* The executor is busy with something else */
+    @Test
+    void testAnInterruptDoesntWaitForWhatHasntBegun() throws Exception
+    {
+        var actors = new Actors();
+        var closed = new AtomicInteger();
+        var stream = Flow.stream(() -> closeable(() -> Next.item(1), closed::incrementAndGet)).sink(_ -> actors.run(() -> 1));
+        var executor = new ManualExecutor(_ -> false);
+        var caller = new Caller(executor, stream);
+
+        executor.startNext();
+        var sink = executor.next();
+        caller.thread.interrupt();
+        var failure = Assertions.assertInstanceOf(RunException.class, caller.await());
+
+        Assertions.assertInstanceOf(InterruptedException.class, failure.getCause());
+        Assertions.assertTrue(caller.interruptedOnReturn, "the caller's interrupt flag wasn't restored");
+        Assertions.assertEquals(1, closed.get());
+        sink.run();
+        Assertions.assertEquals(0, actors.ran.get(), "an actor ran after the run returned");
+    }
+
+    /* The run is over, apart from what it opened */
+    @Test
+    void testAnInterruptDoesntWaitForAClosingThatHasntBegun() throws Exception
+    {
+        var closed = new AtomicInteger();
+        var executor = new ManualExecutor(_ -> false);
+        var caller = new Caller(executor, Flow.open(() -> (AutoCloseable) closed::incrementAndGet).sink(_ -> {}));
+
+        executor.startNext();
+        executor.startNext();
+        var closing = executor.next();
+        caller.assertRunning();
+        caller.thread.interrupt();
+
+        Assertions.assertNull(caller.await());
+        Assertions.assertTrue(caller.interruptedOnReturn, "the caller's interrupt flag wasn't restored");
+        closing.run();
+        Assertions.assertEquals(1, closed.get());
+    }
+
+    /* A pool drops its queue as it's shut down. If none of the run's steps was running, nothing else tells */
+    @Test
+    void testAPoolThatIsShutDownFailsTheRun() throws Exception
+    {
+        for (boolean isRunning : List.of(true, false))
+        {
+            var pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+            if (!isRunning)
+                pool.submit(ParallelLoopTest::sleep);
+            var caller = new Caller(pool, Flow.from(ParallelLoopTest::sleep).collect(), Flow.from(ParallelLoopTest::sleep).collect());
+            while (pool.getQueue().size() < (isRunning ? 1 : 2))
+                Thread.onSpinWait();
+            pool.shutdownNow();
+
+            var failure = Assertions.assertInstanceOf(RunException.class, caller.await());
+            Assertions.assertEquals(!isRunning, failure.getMessage().contains("The executor was shut down"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void testWhatAPoolDroppedIsClosed() throws Exception
+    {
+        var closed = new AtomicInteger();
+        var isBusy = new CountDownLatch(1);
+        var pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        var caller = new Caller(pool, Flow.open(() -> (AutoCloseable) closed::incrementAndGet).sink(_ -> pool.submit(() -> {
+            isBusy.countDown();
+            return sleep();
+        })));
+
+        isBusy.await();
+        while (pool.getQueue().isEmpty())
+            Thread.onSpinWait();
+        pool.shutdownNow();
+
+        Assertions.assertNull(caller.await());
+        Assertions.assertEquals(1, closed.get());
     }
 
     /* A second interrupt arrives while the loop waits for a worker that ignores the first */
@@ -224,8 +308,6 @@ class ParallelLoopTest
 
         executor.startNext();
         executor.startNext();
-        /* Its closing is a task as well */
-        executor.startNext();
         Assertions.assertInstanceOf(RunException.class, caller.await());
         Assertions.assertEquals(1, closed.get());
         Assertions.assertEquals(0, done.get());
@@ -276,6 +358,7 @@ class ParallelLoopTest
         executor.startNext();
         executor.startNext();
         Assertions.assertNull(caller.await());
+        executor.rejected.run();
         Assertions.assertEquals(List.of(caller.thread), List.copyOf(closedBy));
     }
 
@@ -400,6 +483,7 @@ class ParallelLoopTest
         final AtomicInteger submissions = new AtomicInteger();
         private final BlockingQueue<Runnable> held = new LinkedBlockingQueue<>();
         private final Rejects rejects;
+        volatile Runnable rejected;
 
         ManualExecutor(Rejects rejects)
         {
@@ -410,15 +494,26 @@ class ParallelLoopTest
         public void execute(Runnable task)
         {
             if (this.rejects.test(this.submissions.getAndIncrement()))
+            {
+                this.rejected = task;
                 throw this.rejection;
+            }
             this.held.add(task);
+        }
+
+        /**
+         * @return the next task, which the executor forgets
+         */
+        Runnable next() throws InterruptedException
+        {
+            var task = this.held.poll(5, TimeUnit.SECONDS);
+            Assertions.assertNotNull(task, "no task was submitted");
+            return task;
         }
 
         void startNext() throws InterruptedException
         {
-            var task = this.held.poll(5, TimeUnit.SECONDS);
-            Assertions.assertNotNull(task, "no task was submitted");
-            Thread.ofVirtual().start(task);
+            Thread.ofVirtual().start(this.next());
         }
     }
 
