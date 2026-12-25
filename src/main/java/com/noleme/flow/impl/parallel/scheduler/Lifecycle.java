@@ -3,6 +3,7 @@ package com.noleme.flow.impl.parallel.scheduler;
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
 
@@ -145,6 +146,8 @@ final class Lifecycle implements Slots.Listener
         if (this.topology.isActivation(slot))
             this.activationEnded(slot, ending);
         else {
+            if (ending == Ending.ABANDONED && this.topology.stepOf(slot) instanceof Step.Accumulate)
+                this.commands.accept(new Command.AccumulatorAbandoned(slot, this.streams.get(this.topology.accumulatedBy(slot)).accumulatedBy(slot)));
             this.groups.ended(slot, ending);
             this.finishOne(item, slot);
         }

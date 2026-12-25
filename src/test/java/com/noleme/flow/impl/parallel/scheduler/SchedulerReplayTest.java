@@ -119,7 +119,8 @@ class SchedulerReplayTest
             Case.of("nested-fallbacks", OptionalInt.of(2), nestedFallbacks(2, 2)),
             Case.of("timed-fallbacks", OptionalInt.of(2), timedFallbacks(2, 2)),
             Case.of("timed-accumulations", OptionalInt.of(2), timedAccumulations(2, 2)),
-            Case.modelled("abandoned", OptionalInt.of(2), abandonedFallbacks(2))
+            Case.modelled("abandoned", OptionalInt.of(2), abandonedFallbacks(2)),
+            Case.modelled("abandoned-accumulations", OptionalInt.of(2), abandonedAccumulations(1)).inBatchesOf(1)
         ))
         {
             var orders = new Exhaustive();
@@ -1064,19 +1065,44 @@ class SchedulerReplayTest
      */
     private static Part abandonedFallbacks(int items)
     {
+        var fallback = waitingInVain(left(items)).orElse(() -> { throw new AssertionError("it isn't skipped"); }).name("left-fallback").sink(_ -> { throw new AssertionError("it isn't there"); }).name("left-sink");
+
+        return new Part(List.of(fallback), List.of());
+    }
+
+    /**
+     * As {@link #abandonedFallbacks}, with a stream of their own whose last item waits along with them: what accumulates that stream
+     * may have got the others by then, and never runs.
+     */
+    private static Part abandonedAccumulations(int items)
+    {
+        var left = left(items);
+        var own = left.stream(_ -> new IterableGenerator<>(range(3))).name("left-own-gen");
+        var late = own.interruptIf(i -> i < 3).name("left-own-last").join(waitingInVain(left), (i, _) -> i).name("left-own-late");
+        var all = own.interruptIf(i -> i == 3).name("left-own-first").or(late).name("left-own");
+        var size = all.accumulate(Collection::size).name("left-size").sink(_ -> { throw new AssertionError("it isn't whole"); }).name("left-size-sink");
+        var one = folded(all).name("left-one-by-one").sink(_ -> { throw new AssertionError("it isn't whole"); }).name("left-one-by-one-sink");
+
+        return new Part(List.of(size, one), List.of());
+    }
+
+    private static FlowOut<Integer> left(int items)
+    {
+        return Flow.from(() -> range(items)).name("left-source")
+            .stream(IterableGenerator::new).name("left-gen")
+            .timed(i -> Instant.ofEpochSecond(1 + i), Watermarks.bounded(Duration.ZERO)).name("left-time")
+        ;
+    }
+
+    private static FlowOut<Integer> waitingInVain(FlowOut<Integer> left)
+    {
         int[] next = { 0 };
         var other = Flow.<Integer>stream(() -> {
             next[0] = 0;
             return () -> next[0]++ == 0 ? Next.item(0) : Next.stop();
         }).name("stopping-gen").timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name("stopping-time");
-        var waited = Flow.from(() -> range(items)).name("left-source")
-            .stream(IterableGenerator::new).name("left-gen")
-            .timed(i -> Instant.ofEpochSecond(1 + i), Watermarks.bounded(Duration.ZERO)).name("left-time")
-            .waitFor(Window.after(Duration.ofSeconds(1), other)).name("left-wait")
-        ;
-        var fallback = waited.orElse(() -> { throw new AssertionError("it isn't skipped"); }).name("left-fallback").sink(_ -> { throw new AssertionError("it isn't there"); }).name("left-sink");
 
-        return new Part(List.of(fallback), List.of());
+        return left.waitFor(Window.after(Duration.ofSeconds(1), other)).name("left-wait");
     }
 
     /**
@@ -2227,6 +2253,15 @@ class SchedulerReplayTest
                         this.generators.derived(item, sources.stream().map(source -> (Scope.Item) source.scope()).toList());
                     }
                     case Command.ItemAbandoned(var item) -> this.generators.keep(item);
+                    case Command.AccumulatorAbandoned(var slot, var reads) -> {
+                        var step = this.flow.flow().steps().get(slot.step());
+                        switch (reads) {
+                            case Command.Reads.Items(var count) -> this.accumulated(step, slot, 0, count);
+                            case Command.Reads.Batch(var from, var to, _) -> this.accumulated(step, slot, from, to);
+                            default -> Assertions.fail(slot + " would have read " + reads);
+                        }
+                        this.folded.remove(slot);
+                    }
                     case Command.ValueHeld(var value, var windows) -> {
                         for (int i = 0; i < windows; i++)
                         {

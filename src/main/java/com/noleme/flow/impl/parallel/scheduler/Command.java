@@ -174,6 +174,20 @@ public sealed interface Command
     }
 
     /**
+     * An accumulator won't run, as some of its items go no further in this run: what the others left for it can go.
+     *
+     * @param reads what it would have read
+     */
+    record AccumulatorAbandoned(Slot slot, Reads reads) implements Command
+    {
+        public AccumulatorAbandoned
+        {
+            Objects.requireNonNull(slot, "slot cannot be null");
+            Objects.requireNonNull(reads, "reads cannot be null");
+        }
+    }
+
+    /**
      * Some windows hold a value from here on: it stays once its item closed, which isn't done.
      *
      * @param windows how many of them do, each until a {@link ValueReleased}

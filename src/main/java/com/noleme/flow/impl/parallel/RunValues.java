@@ -178,6 +178,16 @@ final class RunValues
     }
 
     /**
+     * An accumulator won't run: lets go of what it would have read, and of what it has added up.
+     */
+    void accumulatorAbandoned(Slot slot, Command.Reads reads)
+    {
+        /* shortcut: values in the store are read back only to be dropped, let the heap skip that if a profile shows it */
+        this.inputs(this.uses.flow().steps().get(slot.step()), slot.scope(), reads);
+        this.folded.remove(slot);
+    }
+
+    /**
      * Lets go of everything, as the run failed, what accumulators have added up included. This takes no memory.
      */
     void abandon()

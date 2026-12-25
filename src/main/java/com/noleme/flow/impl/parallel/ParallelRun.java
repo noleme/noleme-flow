@@ -264,6 +264,7 @@ final class ParallelRun
                 case Command.Restarted(var streams, var ended) -> this.generators.restarted(streams, ended);
                 case Command.ItemDerived(var item, var sources) -> this.values.derived(item, sources);
                 case Command.ItemAbandoned(var item) -> this.generators.keep(item);
+                case Command.AccumulatorAbandoned(var slot, var reads) -> this.values.accumulatorAbandoned(slot, reads);
                 case Command.ValueHeld(var value, var windows) -> this.values.held(value, windows);
                 case Command.ValueReleased(var value, var isDone) -> this.values.released(value, isDone);
             }
