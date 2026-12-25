@@ -25,6 +25,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static com.noleme.flow.interruption.InterruptionException.interrupt;
 
@@ -200,6 +201,35 @@ class GoingOnContractTest
             Set.copyOf(log)
         );
         Assertions.assertEquals(11, log.size());
+    }
+
+    /* What was skipped is outside of the stream, so these may go on before their item has a time. Windows need it all the same */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testWindowsGetWhatGoesOn(Runtimes runtime) throws Exception
+    {
+        var seconds = Flow.stream(() -> new IterableGenerator<>(IntStream.range(0, 300).boxed().toList()))
+            .interruptIf(i -> i == 7)
+            .timed(Instant::ofEpochSecond, IN_ORDER);
+        var numbers = seconds.join(skipped(), Integer::sum);
+        var nested = numbers.stream(i -> new IterableGenerator<>(List.of(i)));
+        List<FlowOut<Integer>> goingOn = List.of(
+            numbers.orElse(() -> 1),
+            numbers.or(Flow.from(() -> 1)),
+            nested.accumulate(Collection::size),
+            nested.accumulate(() -> 0, Integer::sum),
+            seconds.waitFor(nested)
+        );
+        var all = goingOn.stream().map(values -> values.accumulate(Collection::size).collect()).toList();
+        var timed = goingOn.stream()
+            .map(values -> values.accumulate(Window.tumbling(TEN_SECONDS), (_, window) -> window.size()).accumulate(GoingOnContractTest::sum).collect())
+            .toList();
+
+        var output = runtime.run(all.getFirst());
+
+        /* One has no time, nor a value to pass once its stream is over */
+        Assertions.assertEquals(List.of(300, 300, 300, 300, 299), all.stream().map(output::get).toList());
+        Assertions.assertEquals(List.of(299, 299, 299, 299, 299), timed.stream().map(output::get).toList());
     }
 
     /* What an item waits for may come in another run: it isn't skipped, but left to that run */

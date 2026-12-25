@@ -84,7 +84,7 @@ final class Layout
         this.consumers = order.stream().mapToInt(flow::consumersOf).toArray();
         this.waiters = waiters(flow, order, this.index, (_, _) -> true);
         /* What waits for a whole stream goes on, whatever its items did */
-        this.blocks = waiters(flow, order, this.index, (step, requirement) -> !(step instanceof Step.FirstOf || requirement instanceof Requirement.StreamClosed));
+        this.blocks = waiters(flow, order, this.index, (step, requirement) -> !(step.goesOnAfterSkips() || requirement instanceof Requirement.StreamClosed));
         this.levels = order.stream().mapToInt(levels::get).toArray();
         this.segmentSizes = order.stream().mapToInt(id -> sizes.getOrDefault(id, 0)).toArray();
         this.stops = order.stream().mapToInt(id -> Optional.ofNullable(flow.stops().get(id)).map(this.index::get).orElse(-1)).toArray();

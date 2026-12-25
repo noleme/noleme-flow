@@ -11,7 +11,7 @@ import java.util.Optional;
  * <p>
  * The required step is one of the waiting step's inputs, or a step it waits for through {@code waitFor(…)} and whose
  * value it ignores. Either way, a required step of the same scope or of an enclosing one that ends without completing
- * blocks the waiting step, unless that is a {@link Step.FirstOf}.
+ * blocks the waiting step, unless that {@linkplain Step#goesOnAfterSkips() goes on after skips}.
  */
 public sealed interface Requirement
 {

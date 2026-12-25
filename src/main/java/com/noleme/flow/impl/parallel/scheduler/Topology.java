@@ -167,7 +167,7 @@ final class Topology
      */
     boolean goesOnAfterSkips(Slot slot)
     {
-        return this.stepOf(slot) instanceof Step.FirstOf;
+        return this.stepOf(slot).goesOnAfterSkips();
     }
 
     /**
