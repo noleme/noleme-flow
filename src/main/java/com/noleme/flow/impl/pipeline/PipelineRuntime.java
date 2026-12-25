@@ -55,7 +55,8 @@ public final class PipelineRuntime implements FlowRuntime
             logger.error("Flow node {} has thrown an error: {}", e.slot().step(), e.getCause().getMessage());
             throw failure(e);
         }
-        catch (StorageFailure e) {
+        /* Of the store, or of what isn't run as a step, such as the hashCode of a key */
+        catch (RuntimeException e) {
             logger.error("Flow run has failed: {}", e.getMessage());
             throw failure(e);
         }
@@ -75,7 +76,10 @@ public final class PipelineRuntime implements FlowRuntime
 
     private static PipelineRunException failure(Exception e)
     {
-        var failure = new PipelineRunException(e.getMessage(), e.getCause());
+        var failure = e instanceof StepFailure || e instanceof StorageFailure
+            ? new PipelineRunException(e.getMessage(), e.getCause())
+            : new PipelineRunException("Internal error: " + e.getMessage(), e)
+        ;
         suppress(e, failure);
         return failure;
     }

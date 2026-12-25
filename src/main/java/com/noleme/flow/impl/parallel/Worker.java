@@ -54,7 +54,11 @@ final class Worker implements Runnable
 
         Report report;
         try {
-            report = new Report.Ran(this.task.run(this::isStopped), this.watch.now());
+            var outcome = this.task.run(this::isStopped);
+            /* The flag was cleared as this was thrown, and the thread may be the caller's */
+            if (outcome instanceof Outcome.Failed(_, InterruptedException _))
+                Thread.currentThread().interrupt();
+            report = new Report.Ran(outcome, this.watch.now());
         }
         catch (Throwable e) {
             report = new Report.Threw(this.slot, e, 0);
