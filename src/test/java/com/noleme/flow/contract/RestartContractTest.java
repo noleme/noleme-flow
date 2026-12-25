@@ -30,6 +30,7 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Collectors;
@@ -308,6 +309,47 @@ class RestartContractTest
         ));
     }
 
+    /* Payments only serve orders, which an item ended: nobody needs what comes of them, and their generator never said that they were over */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAStreamStartsOverOnceTheRunEndedARelatedOne(Runtimes runtime) throws Exception
+    {
+        var isPaymentOver = new AtomicBoolean();
+        var hasRestarted = new AtomicBoolean();
+        var shipped = ConcurrentHashMap.<String>newKeySet();
+        var orders = Flow.stream(() -> new Rewinding(counting("order")));
+        var payments = inOrder(Flow.stream(() -> new Closing(counting("payment"), () -> isPaymentOver.set(true))));
+        var shipment = counting("shipment");
+        var shipments = inOrder(Flow.stream(() -> new Rewinding(() -> {
+            if (shipped.size() < 5)
+                return shipment.next();
+            if (!isPaymentOver.get())
+                return Next.skip();
+            return hasRestarted.compareAndSet(false, true) ? Next.restart() : Next.end();
+        })));
+        var timed = inOrder(orders);
+        orders.until(timed, order -> order.time() == 2);
+
+        runtime.run(
+            timed.waitFor(Window.before(Duration.ZERO, shipments)).join(Window.latest(payments), (order, _) -> order).sink(_ -> {}),
+            shipments.sink(event -> shipped.add(event.name()))
+        );
+
+        Assertions.assertTrue(hasRestarted.get());
+        Assertions.assertEquals(5, shipped.size());
+    }
+
+    private static Generator<Event> counting(String name)
+    {
+        var next = new AtomicInteger();
+        return () -> Next.item(new Event(name + next, "k", next.getAndIncrement()));
+    }
+
+    private static FlowOut<Event> inOrder(FlowOut<Event> events)
+    {
+        return events.timed(event -> Instant.ofEpochMilli(event.time()), Watermarks.bounded(Duration.ZERO));
+    }
+
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAFailureToRewind(Runtimes runtime)
@@ -441,6 +483,24 @@ class RestartContractTest
 
         @Override
         public void rewind() {}
+    }
+
+    private record Closing(Generator<Event> events, Runnable onClose) implements Generator<Event>, Rewindable, AutoCloseable
+    {
+        @Override
+        public Next<Event> next() throws Exception
+        {
+            return this.events.next();
+        }
+
+        @Override
+        public void rewind() {}
+
+        @Override
+        public void close()
+        {
+            this.onClose.run();
+        }
     }
 
     /**
