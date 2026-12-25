@@ -167,19 +167,38 @@ class CompilerTest
             var accumulatedB = b.waitFor(a.accumulate()).accumulate();
             return a.waitFor(accumulatedB).accumulate();
         });
+        /* Its items read what waits for all of them */
+        assertCycleRejected(() -> {
+            var stream = Flow.from(() -> List.of(1)).stream(IterableGenerator::new);
+            var after = Flow.from(() -> 1).waitFor(stream);
+            return stream.join(after, Integer::sum).accumulate();
+        });
+    }
+
+    /* From outside of a stream, waiting for one of its steps is to wait for all of its items */
+    @Test
+    void testWaitingForAStreamStep()
+    {
+        var outer = Flow.from(() -> List.of(List.of(1))).stream(IterableGenerator::new).name("outer");
+        var inner = outer.stream(IterableGenerator::new).name("inner").pipe(i -> i).name("pipe");
+        var item = outer.waitFor(inner).name("item-wait");
+        var root = Flow.from(() -> 1).name("source").waitFor(inner).name("root-wait");
+
+        var flow = Compiler.compile(List.of(inner, item, root));
+
+        var steps = flow.steps().keySet().stream().filter(id -> id.name().isPresent()).collect(Collectors.toMap(id -> id.name().orElseThrow(), id -> id));
+        Assertions.assertTrue(flow.requirements().get(steps.get("item-wait")).contains(new Requirement.StreamClosed(steps.get("pipe"), steps.get("inner"))));
+        Assertions.assertTrue(flow.requirements().get(steps.get("root-wait")).contains(new Requirement.StreamClosed(steps.get("pipe"), steps.get("outer"))));
     }
 
     @Test
-    void testWaitingForAStreamStepIsRejected()
+    void testWaitingForAStepOfAStreamNextToItsOwnIsRejected()
     {
         var generator = Flow.from(() -> List.of(1)).stream(IterableGenerator::new).name("gen");
-        var pipe = generator.pipe(i -> i).name("pipe");
-        var fromOutside = Flow.from(() -> 1).waitFor(pipe);
         var fromAnotherStream = Flow.from(() -> List.of(2)).stream(IterableGenerator::new).waitFor(generator).accumulate();
 
-        var outside = Assertions.assertThrows(CompilationException.class, () -> Compiler.compile(List.of(pipe.accumulate(), fromOutside)));
-        Assertions.assertThrows(CompilationException.class, () -> Compiler.compile(List.of(pipe.accumulate(), fromAnotherStream)));
-        Assertions.assertTrue(outside.getMessage().contains("pipe"), outside.getMessage());
+        var rejected = Assertions.assertThrows(CompilationException.class, () -> Compiler.compile(List.of(generator.accumulate(), fromAnotherStream)));
+        Assertions.assertTrue(rejected.getMessage().contains("waits for gen"), rejected.getMessage());
     }
 
     /* A node attached only through waitFor() isn't reached through data edges */
@@ -403,11 +422,6 @@ class CompilerTest
             var left = outer.stream(IterableGenerator::new);
             var right = outer.stream(IterableGenerator::new);
             return left.join(right, Integer::sum).accumulate().accumulate();
-        });
-        assertRejected("waits for", () -> {
-            var outer = Flow.from(() -> List.of(List.of(1))).stream(IterableGenerator::new);
-            var inner = outer.stream(IterableGenerator::new).pipe(i -> i);
-            return outer.waitFor(inner).accumulate();
         });
         assertRejected("waits for", () -> {
             var outer = Flow.from(() -> List.of(List.of(1))).stream(IterableGenerator::new);

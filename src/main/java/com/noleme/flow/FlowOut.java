@@ -9,6 +9,7 @@ import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.internal.definition.Either;
+import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.internal.definition.Opening;
 import com.noleme.flow.interruption.Interruption;
@@ -266,6 +267,22 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
     <N> StreamAccumulator<O, N> accumulate(Accumulator<O, N> accumulator);
 
     /**
+     * Accumulates the innermost stream's items as {@link #accumulate(Accumulator)} does, one by one as they come: only what
+     * they add up to is held, and not all of them.
+     * <p>
+     * What it adds to belongs to it: {@code add} may modify it, and return it. It never runs twice at once, and gets items in
+     * generation order. If it interrupts, that item is left out.
+     *
+     * @param initial makes what the first item is added to, once per instance of the stream. It's the result if there is no item
+     * @param add takes what was added up so far, and one more item
+     * @param <S> what the items add up to
+     */
+    default <S> StreamAccumulator<O, S> accumulate(Extractor<S> initial, BiTransformer<S, O, S> add)
+    {
+        return this.accumulate(new Folding<>(initial, add));
+    }
+
+    /**
      * Accumulates the innermost stream's items into a collection, in generation order.
      *
      * @see #accumulate(Accumulator)
@@ -279,8 +296,8 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      * Passes the current node's value through once each of {@code others} has completed, and discards their values.
      * Like a join, the resulting node is blocked if one of {@code others} was interrupted or blocked.
      * <p>
-     * Each of {@code others} must run in a scope that encloses the current node's, or in the same one: to wait for a
-     * whole stream, wait for its accumulator. Waiting for a node of another stream, unless both are timed (see
+     * To wait for a node of a stream that the current node isn't part of is to wait for that whole stream, whatever becomes of
+     * its items, as an accumulator does. Waiting for a node of a stream next to the current node's, unless both are timed (see
      * {@link #waitFor(Window)}), or waiting in a way that creates a cycle, makes the compilation fail with a
      * {@link CompilationException}.
      *

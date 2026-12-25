@@ -76,7 +76,7 @@ class HeapTest
         heap.push(new Slot(STEP, item(0)), "a", 1);
         heap.push(new Slot(STEP, item(3)), "d", 1);
 
-        Assertions.assertEquals(List.of("a", "c", "d"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 4));
+        Assertions.assertEquals(List.of("a", "c", "d"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 0, 4));
         Assertions.assertEquals(0, heap.size());
     }
 
@@ -88,8 +88,8 @@ class HeapTest
         heap.push(new Slot(STEP, item(0)), "a", 2);
         heap.push(new Slot(STEP, item(1)), "b", 2);
 
-        Assertions.assertEquals(List.of("a", "b"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 2));
-        Assertions.assertEquals(List.of("a", "b"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 2));
+        Assertions.assertEquals(List.of("a", "b"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 0, 2));
+        Assertions.assertEquals(List.of("a", "b"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 0, 2));
         Assertions.assertEquals(0, heap.size());
     }
 
@@ -105,7 +105,7 @@ class HeapTest
         heap.retain(new Slot(STEP, item(1)), 0);
         heap.retain(new Slot(STEP, item(2)), 1);
 
-        Assertions.assertEquals(List.of("a"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 3));
+        Assertions.assertEquals(List.of("a"), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 0, 3));
         Assertions.assertEquals(0, heap.size());
     }
 
@@ -170,7 +170,7 @@ class HeapTest
             heap.retain(new Slot(STEP, item(i)), 1);
         }
 
-        Assertions.assertEquals(List.of(0, 1, 2), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 3));
+        Assertions.assertEquals(List.of(0, 1, 2), heap.consumeAll(STEP, GENERATOR, Scope.ROOT, 0, 3));
         Assertions.assertEquals(Optional.of(2), heap.latest(STEP));
         Assertions.assertEquals(1, heap.size());
     }

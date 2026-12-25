@@ -1,5 +1,6 @@
 package com.noleme.flow.impl.parallel;
 
+import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.parallel.scheduler.Command;
 import com.noleme.flow.impl.parallel.scheduler.Event;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -159,14 +161,37 @@ final class ParallelRun
 
     private Worker worker(Command.Dispatch dispatch)
     {
+        return new Worker(dispatch.slot(), this.task(dispatch), this.reports::add, this.watch);
+    }
+
+    /**
+     * @return what a worker does for a slot, with everything that it reads
+     */
+    private Worker.Task task(Command.Dispatch dispatch)
+    {
         var slot = dispatch.slot();
         var step = this.stepOf(slot);
-        if (!(step instanceof Step.Generate))
-            return new Worker(slot, step, this.values.inputs(step, slot.scope(), dispatch.reads()), Optional.empty(), this.input, this.uses.flow().letters(), this.reports::add, this.watch, dispatch.readyAt());
+        if (step instanceof Step.Generate)
+        {
+            var item = (Scope.Item) slot.scope();
+            var generator = this.generators.get(Generators.streamOf(item));
+            return this.task(slot, step, this.values.activation(step, item, generator.isPresent()), generator, dispatch.readyAt());
+        }
 
-        var item = (Scope.Item) slot.scope();
-        var generator = this.generators.get(Generators.streamOf(item));
-        return new Worker(slot, step, this.values.activation(step, item, generator.isPresent()), generator, this.input, this.uses.flow().letters(), this.reports::add, this.watch, dispatch.readyAt());
+        var inputs = this.values.inputs(step, slot.scope(), dispatch.reads());
+        if (!(dispatch.reads() instanceof Command.Reads.Batch batch))
+            return this.task(slot, step, inputs, Optional.empty(), dispatch.readyAt());
+
+        var soFar = this.values.takeFolded(slot);
+        return isStopped -> {
+            var outcome = this.watch.fold(step, slot, soFar, inputs, OptionalLong.of(dispatch.readyAt()), isStopped);
+            return batch.isLast() && outcome instanceof Outcome.Folded(_, var state) ? new Outcome.Completed(slot, state) : outcome;
+        };
+    }
+
+    private Worker.Task task(Slot slot, Step step, List<Object> inputs, Optional<Generator<?>> generator, long readyAt)
+    {
+        return _ -> this.watch.execute(step, slot, inputs, this.input, generator, this.uses.flow().letters(), OptionalLong.of(readyAt));
     }
 
     private Step stepOf(Slot slot)

@@ -107,6 +107,7 @@ Flow.createPipeline(recipient).run().get(recipient); // contains 1 and 3
 ```
 
 An interruption within a stream never blocks an accumulator: it will gather the items that went through, or an empty collection if there are none.
+The same goes for a node that [waits for the whole stream](/doc/02-dag-building.md#waitfor).
 If the item is itself at the origin of [another stream](/doc/05-streams-parallelism.md#streams-within-streams), the items of the latter are blocked as well.
 
 ### From an Actor

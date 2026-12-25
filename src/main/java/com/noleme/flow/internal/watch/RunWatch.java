@@ -4,6 +4,7 @@ import com.noleme.flow.DeadLetter;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.actor.loader.Loader;
+import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Slot;
@@ -104,7 +105,8 @@ public final class RunWatch implements Watch, FlowRun
         long begun = System.nanoTime();
         try {
             var outcome = Watch.super.execute(step, slot, inputs, input, generator, letters, readyAt);
-            this.ran(step, begun, readyAt, ending(outcome), error(outcome));
+            if (!isStart(step, inputs) || outcome instanceof Outcome.Failed)
+                this.ran(step, begun, readyAt, ending(outcome), error(outcome));
             return outcome;
         }
         catch (Throwable e) {
@@ -124,6 +126,14 @@ public final class RunWatch implements Watch, FlowRun
         };
     }
 
+    /**
+     * @return whether the step only makes what an accumulation adds its items to, which isn't one of them
+     */
+    private static boolean isStart(Step step, List<Object> inputs)
+    {
+        return step instanceof Step.Accumulate(_, Folding<?, ?> _, _) && inputs.isEmpty();
+    }
+
     private void ran(Step step, long begun, OptionalLong readyAt, FlowEvent.Ending ending, Optional<Throwable> error)
     {
         var took = Duration.ofNanos(System.nanoTime() - begun);
@@ -134,7 +144,7 @@ public final class RunWatch implements Watch, FlowRun
     private static FlowEvent.Ending ending(Outcome outcome)
     {
         return switch (outcome) {
-            case Outcome.Completed _, Outcome.Timed _ -> FlowEvent.Ending.COMPLETED;
+            case Outcome.Completed _, Outcome.Folded _, Outcome.Timed _ -> FlowEvent.Ending.COMPLETED;
             case Outcome.Interrupted _ -> FlowEvent.Ending.INTERRUPTED;
             case Outcome.Failed _ -> FlowEvent.Ending.FAILED;
             case Outcome.Generated(_, _, var next, _) -> switch (next) {
@@ -150,7 +160,7 @@ public final class RunWatch implements Watch, FlowRun
         return switch (outcome) {
             case Outcome.Failed(_, var error) -> Optional.of(error);
             case Outcome.Interrupted(_, var absorbed) -> absorbed;
-            case Outcome.Completed _, Outcome.Timed _, Outcome.Generated _ -> Optional.empty();
+            case Outcome.Completed _, Outcome.Folded _, Outcome.Timed _, Outcome.Generated _ -> Optional.empty();
         };
     }
 

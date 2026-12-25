@@ -4,6 +4,7 @@ import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
+import com.noleme.flow.actor.accumulator.Accumulator;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.impl.parallel.LoopRun;
@@ -47,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -280,7 +282,7 @@ class RandomTimedFlowsTest
                 case SERIAL -> SerialRun.of(flow);
                 case SERIAL_IN_RANDOM_TURNS -> SerialRun.of(flow, Heap::new, Optional.of(_ -> random.nextBoolean()), InstantSource.system());
                 case SCHEDULER_IN_RANDOM_ORDER -> {
-                    var replayed = new SchedulerReplayTest.Case("flow", flow, maxConcurrency, List.of(), SchedulerReplayTest.Oracle.MODEL, new OutputMap(), Optional.empty());
+                    var replayed = new SchedulerReplayTest.Case("flow", flow, maxConcurrency, List.of(), SchedulerReplayTest.Oracle.MODEL, new OutputMap(), Optional.empty()).inBatchesOf(1 + seed % 3);
                     new SchedulerReplayTest.Replay(replayed, random::nextInt, () -> Integer.MAX_VALUE, "in a random order").run();
                 }
                 case PARALLEL -> LoopRun.of(flow, maxConcurrency);
@@ -407,6 +409,25 @@ class RandomTimedFlowsTest
                 if (this.ends.isEmpty() || step == this.told.getLast() || random.nextInt(4) == 0)
                     this.ends.add(this.sink("sink of " + step.name, step));
             }
+            /* Its items are only done with the run, so not over several of them */
+            if (streams == Streams.END && this.told.size() % 2 == 0)
+                this.ends.add(this.addedUp("all of ", this.told.get(this.told.size() / 2)));
+        }
+
+        /**
+         * Everything that a step gives, added up as it comes: in the order of its stream, whatever its items waited for.
+         */
+        private Node addedUp(String prefix, Told step)
+        {
+            String name = prefix + step.name;
+            this.sinks.add(new Sink(name, step.items.stream().map(Item::id).toList(), step.isAggregate));
+            this.text.add(step.name + " is added up");
+            if (step.stream < this.sources.size())
+                this.laneOrders.add(() -> this.checkOrder(this.sources.get(step.stream), name, _ -> 0));
+            return step.node.<List<Item>>accumulate(ArrayList::new, (all, item) -> {
+                all.add(item);
+                return all;
+            }).sink(all -> all.forEach(item -> this.log.add(name + ": " + item.id)));
         }
 
         private void addStep(String name)
@@ -452,15 +473,22 @@ class RandomTimedFlowsTest
                     var node = step.node.stream(item -> {
                         int[] next = { 0 };
                         return () -> next[0]++ < 2 ? Next.item(item) : Next.end();
-                    }).accumulate(items -> {
+                    });
+                    Accumulator<Item, Item> one = items -> {
                         /* Its item may have been left out before */
                         if (items.isEmpty())
                             throw interrupt();
                         if (items.size() != 2)
                             this.problems.add("a stream of 2 gave " + items);
                         return items.iterator().next();
-                    });
-                    this.tell(name, node, step.items, step, step.name + " through a stream of its own");
+                    };
+                    /* Depending on where the step comes, so that a seed gives the same flow */
+                    boolean isAddedUp = this.told.size() % 2 == 0;
+                    FlowOut<Item> back = isAddedUp ? node.<List<Item>>accumulate(ArrayList::new, (all, item) -> {
+                        all.add(item);
+                        return all;
+                    }).pipe(one::accumulate) : node.accumulate(one);
+                    this.tell(name, back, step.items, step, step.name + " through a stream of its own" + (isAddedUp ? ", added up" : ""));
                 }
                 case 5 -> this.tell(name, step.node.waitFor(window), step.items, step, step.name + " waitFor" + described);
                 case 6 -> {
@@ -645,8 +673,15 @@ class RandomTimedFlowsTest
          */
         private void checkLanes(Source source, String sink)
         {
-            if (source.lanes == Lanes.NONE)
-                return;
+            if (source.lanes != Lanes.NONE)
+                this.checkOrder(source, sink, item -> source.lanes == Lanes.ONE ? 0 : item.key);
+        }
+
+        /**
+         * @param lane tells which items come one after the other
+         */
+        private void checkOrder(Source source, String sink, ToIntFunction<Item> lane)
+        {
             String prefix = sink + ": ";
             var ids = List.copyOf(this.log).stream().filter(line -> line.startsWith(prefix)).map(line -> line.substring(prefix.length())).toList();
             var last = new HashMap<Integer, Integer>();
@@ -655,7 +690,7 @@ class RandomTimedFlowsTest
                 int index = IntStream.range(0, source.items.size()).filter(i -> source.items.get(i).id.equals(id)).findFirst().orElse(Integer.MAX_VALUE);
                 if (index == Integer.MAX_VALUE)
                     continue;
-                int before = Optional.ofNullable(last.put(source.lanes == Lanes.ONE ? 0 : source.items.get(index).key, index)).orElse(-1);
+                int before = Optional.ofNullable(last.put(lane.applyAsInt(source.items.get(index)), index)).orElse(-1);
                 if (before > index)
                     this.problems.add(sink + " gets " + id + " after " + source.items.get(before).id + ", which has the same lane");
             }

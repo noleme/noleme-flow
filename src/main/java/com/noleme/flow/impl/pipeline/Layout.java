@@ -1,5 +1,6 @@
 package com.noleme.flow.impl.pipeline;
 
+import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.definition.Opening;
 import com.noleme.flow.internal.model.CompiledFlow;
 import com.noleme.flow.internal.model.NodeId;
@@ -9,12 +10,14 @@ import com.noleme.flow.internal.model.Unit;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.function.BiPredicate;
 import java.util.stream.IntStream;
 
 /**
@@ -38,8 +41,12 @@ final class Layout
     final int[] levels;
     /* For each generator, how many steps run per item of its stream, nested ones included: they are the indices right after it */
     final int[] segmentSizes;
+    /* For each step, those of them that don't run once it is interrupted */
+    final int[][] blocks;
     /* For an accumulator, the index of its stream's generator */
     final int[] streams;
+    /* For each generator, the accumulators that take the items of its stream one by one */
+    final int[][] folds;
     /* For each step whose items a stream's accumulators read, how many of them do */
     final int[] accumulators;
     /* For each step that ends a stream, that stream's generator, and -1 for the others */
@@ -75,7 +82,9 @@ final class Layout
         this.steps = order.stream().map(flow.steps()::get).toArray(Step[]::new);
         this.inputs = IntStream.range(0, this.ids.length).mapToObj(i -> this.steps[i].inputs().toArray(NodeId[]::new)).toArray(NodeId[][]::new);
         this.consumers = order.stream().mapToInt(flow::consumersOf).toArray();
-        this.waiters = waiters(flow, order, this.index);
+        this.waiters = waiters(flow, order, this.index, (_, _) -> true);
+        /* What waits for a whole stream goes on, whatever its items did */
+        this.blocks = waiters(flow, order, this.index, (step, requirement) -> !(step instanceof Step.FirstOf || requirement instanceof Requirement.StreamClosed));
         this.levels = order.stream().mapToInt(levels::get).toArray();
         this.segmentSizes = order.stream().mapToInt(id -> sizes.getOrDefault(id, 0)).toArray();
         this.stops = order.stream().mapToInt(id -> Optional.ofNullable(flow.stops().get(id)).map(this.index::get).orElse(-1)).toArray();
@@ -85,6 +94,7 @@ final class Layout
 
         int size = order.size();
         this.streams = new int[size];
+        this.folds = new int[size][0];
         this.accumulators = new int[size];
         this.opens = new boolean[size];
         this.latest = new boolean[size];
@@ -124,9 +134,12 @@ final class Layout
             case Step.CombineSoFar(_, _, _, var read) -> this.latest[this.indexOf(read)] = true;
             case Step.ItemKey _ -> this.arrives[step] = true;
             case Step.AccumulateWindow(_, _, var input, _) -> this.arrives[this.indexOf(input)] = true;
-            case Step.Accumulate(_, _, var stream) -> {
-                this.streams[step] = this.indexOf(this.flow.generatorOf(stream).orElseThrow());
+            case Step.Accumulate(_, var actor, var stream) -> {
+                int generator = this.indexOf(this.flow.generatorOf(stream).orElseThrow());
+                this.streams[step] = generator;
                 this.accumulators[this.indexOf(stream)]++;
+                if (actor instanceof Folding<?, ?>)
+                    this.folds[generator] = IntStream.concat(Arrays.stream(this.folds[generator]), IntStream.of(step)).toArray();
             }
             default -> {}
         }
@@ -172,12 +185,19 @@ final class Layout
         return after;
     }
 
-    private static int[][] waiters(CompiledFlow flow, List<NodeId> order, Map<NodeId, Integer> index)
+    /**
+     * @param counts whether a step that has that requirement is one of those that wait
+     * @return for each step, the indices of those that wait for it
+     */
+    private static int[][] waiters(CompiledFlow flow, List<NodeId> order, Map<NodeId, Integer> index, BiPredicate<Step, Requirement> counts)
     {
         Map<NodeId, List<Integer>> waiting = new HashMap<>();
         flow.requirements().forEach((step, requirements) -> {
             for (Requirement requirement : requirements)
-                waiting.computeIfAbsent(requirement.step(), _ -> new ArrayList<>()).add(index.get(step));
+            {
+                if (counts.test(flow.steps().get(step), requirement))
+                    waiting.computeIfAbsent(requirement.step(), _ -> new ArrayList<>()).add(index.get(step));
+            }
         });
         return order.stream()
             .map(id -> waiting.getOrDefault(id, List.of()).stream().mapToInt(Integer::intValue).toArray())

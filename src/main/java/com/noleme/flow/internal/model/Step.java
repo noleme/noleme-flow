@@ -7,6 +7,7 @@ import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
+import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.io.input.Key;
 
 import java.time.Duration;
@@ -223,7 +224,7 @@ public sealed interface Step
      * Receives every item of its stream that completed the branch leading to it.
      *
      * @param id the step's id
-     * @param actor the accumulator
+     * @param actor the accumulator, which receives them one by one if it's a {@link Folding}, and all at once otherwise
      * @param input the stream step whose items it receives
      */
     record Accumulate(NodeId id, Accumulator<Object, Object> actor, NodeId input) implements Step {}

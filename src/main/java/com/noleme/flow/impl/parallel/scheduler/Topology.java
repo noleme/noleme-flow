@@ -1,5 +1,6 @@
 package com.noleme.flow.impl.parallel.scheduler;
 
+import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.model.CompiledFlow;
@@ -8,6 +9,7 @@ import com.noleme.flow.internal.model.Requirement;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -29,6 +31,8 @@ final class Topology
     private final Map<NodeId, List<NodeId>> nested = new HashMap<>();
     /* For each stream, those made from its items, directly or not */
     private final Map<NodeId, Set<NodeId>> derived = new HashMap<>();
+    /* For each stream, the accumulators that take its items one by one, in the flow's order */
+    private final Map<NodeId, List<NodeId>> folds = new HashMap<>();
     /* The steps that wait for another stream than their own to be past their item */
     private final Set<NodeId> waits;
     /* The steps that tell the time of an item, and those they need */
@@ -39,6 +43,10 @@ final class Topology
     {
         this.flow = Objects.requireNonNull(flow, "flow cannot be null");
         Unit.segments(flow.order()).forEach(this::add);
+        Unit.steps(flow.order()).map(flow.steps()::get).forEach(step -> {
+            if (step instanceof Step.Accumulate(var id, Folding<?, ?> _, var input))
+                this.folds.computeIfAbsent(flow.generatorOf(input).orElseThrow(), _ -> new ArrayList<>()).add(id);
+        });
         this.waits = flow.requirements().entrySet().stream()
             .filter(step -> step.getValue().stream().anyMatch(requirement -> requirement instanceof Requirement.Passed))
             .map(Map.Entry::getKey)
@@ -127,6 +135,14 @@ final class Topology
     Set<NodeId> derivedFrom(NodeId generator)
     {
         return this.derived.get(generator);
+    }
+
+    /**
+     * @return the slots of the accumulators that take the items of a stream one by one
+     */
+    List<Slot> foldsOf(StreamKey stream)
+    {
+        return this.folds.getOrDefault(stream.generator(), List.of()).stream().map(step -> new Slot(step, stream.parent())).toList();
     }
 
     int maxParallelism(NodeId generator)
@@ -225,8 +241,8 @@ final class Topology
     /**
      * @return the stream whose items an accumulator's slot reads
      */
-    StreamKey accumulatedBy(Slot slot, Step.Accumulate accumulate)
+    StreamKey accumulatedBy(Slot slot)
     {
-        return this.streamSeenFrom(slot.scope(), this.flow.generatorOf(accumulate.input()).orElseThrow());
+        return this.streamSeenFrom(slot.scope(), this.flow.generatorOf(this.stepOf(slot).inputs().getFirst()).orElseThrow());
     }
 }

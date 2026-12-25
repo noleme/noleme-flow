@@ -50,6 +50,15 @@ public sealed interface Command
         record Items(long count) implements Reads {}
 
         /**
+         * For an accumulator that takes its items one by one, the values of some of them, which are over.
+         *
+         * @param from the index of the first item, the one after the last of the previous batch
+         * @param to the index after the last one
+         * @param isLast whether the stream is over, and has no more of them. Otherwise, the slot goes on with others later
+         */
+        record Batch(long from, long to, boolean isLast) implements Reads {}
+
+        /**
          * For a {@link Step.CombineWithin}, the values that a window keeps for its item.
          */
         record Kept(List<Slot> values, Step.Taken taken) implements Reads

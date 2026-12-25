@@ -171,7 +171,7 @@ public final class StreamGroup
             NodeId next = left.poll();
             if (!seen.add(next) || Stream.iterate(flow.generatorOf(next), Optional::isPresent, inner -> flow.enclosingOf(inner.get())).noneMatch(stream::equals))
                 continue;
-            if (flow.steps().get(next) instanceof Step.FirstOf || flow.steps().get(next) instanceof Step.Accumulate)
+            if (flow.steps().get(next) instanceof Step.FirstOf || flow.requirements().get(next).stream().anyMatch(Requirement.StreamClosed.class::isInstance))
                 return true;
             left.addAll(flow.dependents().getOrDefault(next, List.of()));
         }

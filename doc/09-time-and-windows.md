@@ -218,6 +218,7 @@ There are a few things to consider when choosing it:
 * it should be longer than the time it takes for your generator to connect and receive its first item, otherwise the other streams start without it
 * items that arrive after a quiet time may be late for the streams that went on without them
 * on the serial runtime, a stream is also quiet while the steps of the others are running
+* with a `maxParallelism` of 1, a generator that is waiting for its next item takes the only place there is, so an item that is done waiting for another stream only goes on once the generator has answered: it should return `Next.skip()` after a short while, or the stream should have a `maxParallelism` of 2
 * it doesn't close the windows of an `accumulate`, only a later item does
 
 > 💡 If only a few items of a stream are of interest, filter them *after* `timed`: the ones you leave out still tell how far the stream has got.

@@ -6,6 +6,7 @@ import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.actor.generator.Rewindable;
 import com.noleme.flow.actor.loader.Loader;
+import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.interruption.InterruptionException;
@@ -36,7 +37,8 @@ public final class StepExecution
      * @param inputs the values of the step's inputs, in the order of {@link Step#inputs()}; for an accumulator, the
      *               collection of its stream's items, after the window's start for a {@link Step.AccumulateWindow}; for a
      *               {@link Step.CombineSoFar} or a {@link Step.CombineWithin}, its input's value, then what it reads
-     *               of the other stream; for a {@link Step.FirstOf}, only those that there are
+     *               of the other stream; for a {@link Step.FirstOf}, only those that there are; for a {@link Folding}, what it
+     *               has added up and one more item, or nothing to make what it starts with
      * @param input the run's input, read by {@link Step.ReadInput}
      * @param generator for a {@link Step.Generate}, the generator a previous activation created, if any
      */
@@ -67,6 +69,7 @@ public final class StepExecution
                     yield new Outcome.Completed(slot, null);
                 }
                 case Step.Collect _ -> new Outcome.Completed(slot, inputs.getFirst());
+                case Step.Accumulate(_, Folding<Object, Object> folding, _) -> new Outcome.Completed(slot, inputs.isEmpty() ? folding.start() : folding.add().transform(inputs.get(0), inputs.get(1)));
                 case Step.Accumulate(_, var actor, _) -> new Outcome.Completed(slot, actor.accumulate(items(inputs.getFirst())));
                 case Step.Generate generate -> generate(generate, slot, inputs, generator);
             };

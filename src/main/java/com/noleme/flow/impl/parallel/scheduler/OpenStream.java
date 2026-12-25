@@ -2,6 +2,7 @@ package com.noleme.flow.impl.parallel.scheduler;
 
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
+import com.noleme.flow.internal.stream.progress.Prefix;
 import com.noleme.flow.internal.stream.progress.RelatedItem;
 import com.noleme.flow.internal.watch.Watch;
 
@@ -35,6 +36,10 @@ final class OpenStream
     /* By index, the times of items whose predecessors don't all have theirs, and the first index without one */
     private final Map<Long, Told> times = new HashMap<>();
     private long told;
+    /* Which items are over, and the accumulators that take them one by one */
+    private final Prefix over = new Prefix();
+    private final List<Fold> folds;
+    private final int batch;
     /* Slots that wait for the stream to close */
     private final List<Slot> waiters = new ArrayList<>();
     /* Activations that yielded an item: also the next activation's index */
@@ -54,8 +59,14 @@ final class OpenStream
        busy key that slows the others down, and memory */
     static final int WAITING_PER_PLACE = 16;
 
-    OpenStream(StreamKey key, int maxParallelism, Watch watch)
+    /**
+     * @param folds the slots of the accumulators that take its items one by one
+     * @param batch how many items make it worth running one of those
+     */
+    OpenStream(StreamKey key, int maxParallelism, List<Slot> folds, int batch, Watch watch)
     {
+        this.folds = folds.stream().map(Fold::new).toList();
+        this.batch = batch;
         this.watch = watch;
         this.key = key;
         this.maxParallelism = maxParallelism;
@@ -128,11 +139,68 @@ final class OpenStream
     }
 
     /**
-     * @return whether it can have one more item: its lanes are full otherwise, or its places are
+     * @return whether it can have one more item: its lanes are full otherwise, or its places are, or an accumulator is behind.
+     *         Only the items that are over in a row count for that one: it can't be waiting for this stream to go on
      */
     boolean canOpen()
     {
-        return this.hasPlace() && this.lanes.waiting() < this.maxParallelism * WAITING_PER_PLACE;
+        return this.hasPlace()
+            && this.lanes.waiting() < this.maxParallelism * WAITING_PER_PLACE
+            && this.folds.stream().allMatch(fold -> fold.waiting(this.over.length()) < this.mostWaiting())
+        ;
+    }
+
+    private int mostWaiting()
+    {
+        return this.batch + this.maxParallelism;
+    }
+
+    /**
+     * Gives a batch to each accumulator that has enough items for it, and isn't adding others.
+     *
+     * @return the slots to run
+     */
+    List<Slot> giveBatches()
+    {
+        if (this.folds.isEmpty())
+            return List.of();
+
+        List<Slot> given = new ArrayList<>();
+        for (Fold fold : this.folds)
+        {
+            long waiting = fold.waiting(this.over.length());
+            if (fold.isAdding() || waiting < this.batch)
+                continue;
+            fold.give(fold.batch().to() + Math.min(waiting, this.mostWaiting()), false);
+            given.add(fold.slot());
+        }
+        return given;
+    }
+
+    boolean isAdding()
+    {
+        return this.folds.stream().anyMatch(Fold::isAdding);
+    }
+
+    /**
+     * An accumulator added its batch.
+     */
+    void added(Slot slot)
+    {
+        this.fold(slot).orElseThrow().added();
+    }
+
+    /**
+     * @return what an accumulator reads: every item, unless it takes them one by one
+     */
+    Command.Reads accumulatedBy(Slot slot)
+    {
+        return this.fold(slot).<Command.Reads>map(Fold::batch).orElseGet(() -> new Command.Reads.Items(this.items));
+    }
+
+    private Optional<Fold> fold(Slot slot)
+    {
+        return this.folds.stream().filter(fold -> fold.slot().equals(slot)).findFirst();
     }
 
     OpenItem open(OpenItem item)
@@ -164,6 +232,7 @@ final class OpenStream
         if (this.openItems.remove(item.scope().index()) == null)
             throw new IllegalStateException("item " + item.scope() + " closes, but isn't open");
         this.leavePlace(item);
+        this.over.add(item.scope().index());
         this.watch.itemGoesOn(this.key.generator());
         this.watch.itemClosed(this.key.generator());
     }
@@ -324,6 +393,7 @@ final class OpenStream
         if (this.isClosed)
             throw new IllegalStateException(this.key + " closes twice");
         this.isClosed = true;
+        this.folds.forEach(fold -> fold.give(this.items, true));
         var slots = List.copyOf(this.waiters);
         this.waiters.clear();
         return slots;

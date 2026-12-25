@@ -21,21 +21,26 @@ import java.util.Set;
 final class Streams
 {
     private final Topology topology;
+    private final int batch;
     private final Watch watch;
     private final Map<StreamKey, OpenStream> streams = new LinkedHashMap<>();
     /* Those to go on with, and the items that may only wait for other streams */
     private final SequencedSet<StreamKey> touched = new LinkedHashSet<>();
     private final Set<OpenItem> resting = new LinkedHashSet<>();
 
-    Streams(Topology topology, Watch watch)
+    /**
+     * @param batch as {@link OpenStream} takes it
+     */
+    Streams(Topology topology, int batch, Watch watch)
     {
+        this.batch = batch;
         this.watch = watch;
         this.topology = topology;
     }
 
     OpenStream open(StreamKey key)
     {
-        var stream = new OpenStream(key, this.topology.maxParallelism(key.generator()), this.watch);
+        var stream = new OpenStream(key, this.topology.maxParallelism(key.generator()), this.topology.foldsOf(key), this.batch, this.watch);
         if (this.streams.putIfAbsent(key, stream) != null)
             throw new IllegalStateException(key + " started twice");
         return stream;

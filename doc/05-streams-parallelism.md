@@ -134,10 +134,37 @@ Flow.createPipeline(recipient).run().get(recipient); // 12
 
 Without an argument, `accumulate` simply returns the collection of items.
 
-Accumulating is optional, a stream can also end with a `sink`.
-If you're working with a large or unbounded stream you will want to do just that: an accumulator requires all of its items to be held in memory until the stream ends.
-
 Items are accumulated in the order in which they were generated, regardless of the runtime.
+
+Accumulating is optional, a stream can also end with a `sink`.
+If you're working with an unbounded stream you will want to do just that.
+
+### Accumulating Item by Item
+
+The accumulators above require all of the items to be held in memory until the stream ends.
+If there are too many of them for that, `accumulate` can also add them up as they come, given what to start with and how to add an item to it:
+
+```java
+var totals = Flow
+    .stream(() -> new LineGenerator(Files.newInputStream(path)))
+    .pipe(Order::parse)
+    .accumulate(HashMap<String, Long>::new, (perCustomer, order) -> {
+        perCustomer.merge(order.customer(), order.amount(), Long::sum);
+        return perCustomer;
+    })
+    .collect()
+;
+```
+
+There are a few things to keep in mind:
+* the first argument is called once per run, or once per item of the enclosing stream if there is one ; what it returns is also the result when there is no item
+* what you're adding to is yours to modify, as in the example above: nothing else reads it before the stream ends, and two items are never added at the same time
+* if adding an item is [interrupted](/doc/03-control-flow-interruption.md#interruption), that item is left out and the next ones are still added
+* the `ParallelRuntime` adds items by batches of 16 or more, so a few dozens of them can be waiting in memory: if they are large, only keep what you need in a `pipe` beforehand
+* if adding is slower than the rest, the stream waits for it
+* as items are added in order, one that takes much longer than the next ones keeps these in memory until it is over
+
+> 💡 If you only need to know that a stream is over, there is no need to accumulate it: use [`waitFor`](/doc/02-dag-building.md#waitfor) on its last step.
 
 ### Closing a Generator
 
@@ -456,6 +483,6 @@ An item that waits for another stream lets the next ones with the same key go on
 ### Things to Keep in Mind
 
 * actors can be called from several threads: nothing special is needed if they are stateless, otherwise they need to be thread-safe
-* actors must not modify the values they receive, as several nodes may be reading the same instance
+* actors must not modify the values they receive, as several nodes may be reading the same instance ; the exception is what an accumulation [adds its items to](#accumulating-item-by-item)
 * items of a stream can end in a different order than the one they were generated in, unless [they have the same key](#keeping-items-in-order), although an accumulator will receive them in the right one
 * an actor that blocks (e.g. waiting on an HTTP response) counts as a running node, so I/O-heavy flows will typically need a larger `Concurrency` than the number of processors
