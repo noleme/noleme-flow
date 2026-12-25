@@ -214,6 +214,8 @@ There are a few things to know about `StepRan`:
 * for a generator, it is one call to `next()`: a long one usually means that the source had nothing to give
 * `waited` is empty for a pipeline, where nothing waits
 
+Runs of the same runtime share its listener, and `event.run().uid()` tells them apart: each call to `run` has its own `UUID`, which every event of that run gives.
+
 > 💡 Always have a `default` in the `switch`, as other events may be added later.
 
 > 🚨 A listener is called on the thread that ran the step, and shared by concurrent runs: it must be thread-safe, and it should be quick, as the step's place is held in the meantime.
