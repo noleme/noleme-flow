@@ -11,6 +11,9 @@ public final class StepFailure extends Exception
     {
         super(message(slot, cause), cause);
         this.slot = slot;
+        /* Its flag was cleared as this was thrown, and nobody would know that the thread was asked to stop */
+        if (cause instanceof InterruptedException)
+            Thread.currentThread().interrupt();
     }
 
     /**

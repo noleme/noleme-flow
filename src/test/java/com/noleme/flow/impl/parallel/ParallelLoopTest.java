@@ -160,6 +160,24 @@ class ParallelLoopTest
         Assertions.assertEquals(0, actors.running.get());
     }
 
+    /* Such as a pool that has no room left, with CallerRunsPolicy. The second one would sleep to its end */
+    @Test
+    void testAnInterruptOfAnActorThatRunsOnTheCallersThread() throws Exception
+    {
+        var started = new CountDownLatch(1);
+        var sleepers = Stream.generate(() -> Flow.from(() -> {
+            started.countDown();
+            return sleep();
+        }).collect()).limit(2).toArray(Node[]::new);
+        var caller = new Caller(Runnable::run, sleepers);
+
+        Assertions.assertTrue(started.await(5, TimeUnit.SECONDS));
+        caller.thread.interrupt();
+
+        Assertions.assertInstanceOf(InterruptedException.class, Assertions.assertInstanceOf(RunException.class, caller.await()).getCause());
+        Assertions.assertTrue(caller.interruptedOnReturn, "the caller's interrupt flag wasn't restored");
+    }
+
     /* The executor is busy with something else */
     @Test
     void testAnInterruptDoesntWaitForWhatHasntBegun() throws Exception

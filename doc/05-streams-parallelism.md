@@ -199,7 +199,7 @@ A few things to keep in mind:
 * a generator owns what it closes, so the function creating it should be the one opening the resource: `Flow.stream(() -> new LineGenerator(Files.newInputStream(path)))` ; if it was opened outside of the function, the first run would close it for all the others
 * what follows an accumulator runs once the generator is closed, so it can e.g. read a file that the generator completes as it closes ; the exception is a generator whose items have [callbacks](#knowing-when-an-item-is-done), as it is closed after them
 * if closing fails, the run fails
-* closing is never interrupted and the run waits for it, so `close` has to return
+* the run waits for `close`, so it has to return ; an interrupt doesn't reach it, unless it comes while the `PipelineRuntime` is closing, as this happens on the thread that called `run`
 
 If the items of your stream have to open something themselves, have a look at [`open`](/doc/02-dag-building.md#open).
 
@@ -397,8 +397,8 @@ There are a few things to keep in mind:
 * with the `PipelineRuntime` they take turns, an item at a time, so a generator waiting for its next item delays the others and its timeout should be short
 * a run ends once the calls to its generators have returned, so a generator that waits for a minute may delay the end of the run by as much
 
-To stop a run from the outside, you can interrupt the thread that called `run`: it will throw a `RunException` once everything is closed.
-With the `PipelineRuntime`, this requires an actor or a generator that reacts to the interruption, which is typically the case of those that wait for something.
+To stop a run from the outside, you can interrupt the thread that called `run`: it will throw a `RunException` once everything is closed, and the interrupt flag of the thread will be set again.
+With the `PipelineRuntime`, this requires an actor or a generator that reacts to the interruption and lets the `InterruptedException` through, which is typically the case of those that wait for something.
 
 ## Parallel Runtime
 

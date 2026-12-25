@@ -1,6 +1,9 @@
 package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
+import com.noleme.flow.FlowOut;
+import com.noleme.flow.Watermarks;
+import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.RunException;
@@ -15,13 +18,17 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.channels.ClosedByInterruptException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * When an actor throws, the run fails with a {@link RunException} whose direct cause is the actor's exception.
@@ -189,6 +196,7 @@ class FailureContractTest
         var waiting = new CountDownLatch(1);
         var absorbed = new CopyOnWriteArrayList<Exception>();
         var thrown = new AtomicReference<Exception>();
+        var isStillInterrupted = new AtomicBoolean();
         var flow = runtime.compile(Flow.from(() -> List.of(1, 2, 3)).stream(IterableGenerator::new)
             .sink(i -> {
                 if (i > 1)
@@ -208,6 +216,7 @@ class FailureContractTest
             }
             catch (Exception e) {
                 thrown.set(e);
+                isStillInterrupted.set(Thread.currentThread().isInterrupted());
             }
         });
 
@@ -216,7 +225,31 @@ class FailureContractTest
         caller.join();
 
         Assertions.assertInstanceOf(RunException.class, thrown.get());
+        Assertions.assertTrue(isStillInterrupted.get(), "the caller's interrupt flag was lost");
         Assertions.assertEquals(List.of(), absorbed);
+    }
+
+    /* A window looks for it, which isn't a step */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAKeyThatFails(Runtimes runtime)
+    {
+        var boom = new IllegalStateException("boom");
+        var atClose = new IllegalStateException("at close");
+        var key = new Object() {
+            @Override
+            public int hashCode()
+            {
+                throw boom;
+            }
+        };
+        Supplier<FlowOut<Integer>> items = () -> Flow.stream(() -> new FailingToClose(atClose)).timed(_ -> Instant.EPOCH, Watermarks.bounded(Duration.ZERO));
+        var join = items.get().join(Window.within(Duration.ZERO, items.get()).on(_ -> key, _ -> key), Integer::sum).sink(_ -> {});
+
+        var error = Assertions.assertThrows(RunException.class, () -> runtime.run(join));
+
+        Assertions.assertSame(boom, error.getCause());
+        Assertions.assertTrue(List.of(error.getSuppressed()).contains(atClose), "a failure to close was lost");
     }
 
     /**
@@ -267,6 +300,21 @@ class FailureContractTest
             if (call == this.failingCall)
                 throw this.error;
             return Next.item(this.items.get(call - 1));
+        }
+    }
+
+    private record FailingToClose(RuntimeException error) implements Generator<Integer>, AutoCloseable
+    {
+        @Override
+        public Next<Integer> next()
+        {
+            return Next.item(1);
+        }
+
+        @Override
+        public void close()
+        {
+            throw this.error;
         }
     }
 
