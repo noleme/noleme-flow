@@ -40,7 +40,9 @@ public final class Resources
                 continue;
             if (closings.isEmpty())
                 closings = new ArrayList<>();
-            closings.add(this.open.remove(i));
+            /* In this order: if memory runs out, what isn't closed here is closed with the run */
+            closings.add(this.open.get(i));
+            this.open.remove(i);
         }
         return closings;
     }

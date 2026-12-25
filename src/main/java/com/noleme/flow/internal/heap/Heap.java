@@ -287,6 +287,15 @@ public final class Heap implements AutoCloseable
     }
 
     /**
+     * Lets go of every value held in memory, as the run failed. This takes no memory.
+     */
+    public void abandon()
+    {
+        this.values.clear();
+        this.latest.clear();
+    }
+
+    /**
      * Closes the run's store, if it has one.
      *
      * @throws StorageFailure if closing it fails

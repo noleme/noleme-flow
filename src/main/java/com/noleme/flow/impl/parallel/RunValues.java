@@ -178,6 +178,15 @@ final class RunValues
     }
 
     /**
+     * Lets go of everything, as the run failed, what accumulators have added up included. This takes no memory.
+     */
+    void abandon()
+    {
+        this.heap.abandon();
+        this.folded.clear();
+    }
+
+    /**
      * Lets go of what is left in an item: inputs of blocked steps. Only what its accumulators read is kept.
      */
     void itemClosed(Scope.Item item) throws StepFailure

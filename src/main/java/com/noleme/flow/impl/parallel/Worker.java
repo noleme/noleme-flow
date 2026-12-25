@@ -5,24 +5,27 @@ import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.watch.Watch;
 
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 
 /**
  * Runs one dispatched slot on a thread of the executor. Once it has begun, it posts exactly one report, whatever happens.
  */
-final class Worker implements Runnable
+final class Worker extends Reports.Reporter implements Runnable
 {
     private final Slot slot;
     private final Task task;
-    private final Consumer<Report> reports;
+    private final Reports reports;
     private final Watch watch;
+    /* Of the step, once it ran: its outcome, or what escaped it, and when it ended */
+    private Outcome outcome;
+    private Throwable thrown;
+    private long at;
     /* Guarded by this, which is never held while the step runs: the thread running the step, while it does */
     private Thread thread;
     private boolean begun;
     private boolean stopped;
     private boolean interrupted;
 
-    Worker(Slot slot, Task task, Consumer<Report> reports, Watch watch)
+    Worker(Slot slot, Task task, Reports reports, Watch watch)
     {
         this.slot = slot;
         this.task = task;
@@ -52,21 +55,26 @@ final class Worker implements Runnable
         if (!this.begin())
             return;
 
-        Report report;
         try {
-            var outcome = this.task.run(this::isStopped);
+            this.outcome = this.task.run(this::isStopped);
             /* The flag was cleared as this was thrown, and the thread may be the caller's */
-            if (outcome instanceof Outcome.Failed(_, InterruptedException _))
+            if (this.outcome instanceof Outcome.Failed(_, InterruptedException _))
                 Thread.currentThread().interrupt();
-            report = new Report.Ran(outcome, this.watch.now());
         }
         catch (Throwable e) {
-            report = new Report.Threw(this.slot, e, 0);
+            this.thrown = e;
         }
         finally {
             this.end();
         }
-        this.reports.accept(report);
+        this.at = this.watch.now();
+        this.reports.post(this);
+    }
+
+    @Override
+    Report report()
+    {
+        return this.thrown == null ? new Report.Ran(this.outcome, this.at) : new Report.Threw(this.slot, this.thrown, this.at);
     }
 
     /**
@@ -92,7 +100,7 @@ final class Worker implements Runnable
 
     private synchronized boolean begin()
     {
-        if (this.stopped)
+        if (this.stopped || this.begun)
             return false;
         this.begun = true;
         this.thread = Thread.currentThread();
