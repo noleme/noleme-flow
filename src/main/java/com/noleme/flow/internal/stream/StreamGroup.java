@@ -67,9 +67,9 @@ public final class StreamGroup
 
     private final CompiledFlow flow;
     private final Unit.Group group;
-    /* The streams that ended only to start over, and those that an item told to end */
+    /* The streams that ended only to start over, and those that were ended for good: an item said so, or nothing needs them any more */
     private final Set<NodeId> restarting = new HashSet<>();
-    private final Set<NodeId> told = new HashSet<>();
+    private final Set<NodeId> halted = new HashSet<>();
 
     /* A group may start over many times before anything comes of it, which isn't worth telling */
     private boolean hadItems;
@@ -264,11 +264,11 @@ public final class StreamGroup
     }
 
     /**
-     * @return the generators that ended, although nothing told them to: their streams don't start over with the others
+     * @return the generators that ended on their own: their streams don't start over with the others
      */
     public Set<NodeId> endedBefore()
     {
-        return this.streams.keySet().stream().filter(id -> this.hasEndedBefore(id) && !this.told.contains(id)).collect(Collectors.toSet());
+        return this.streams.keySet().stream().filter(id -> this.hasEndedBefore(id) && !this.halted.contains(id)).collect(Collectors.toSet());
     }
 
     private boolean hasEndedBefore(NodeId id)
@@ -288,10 +288,10 @@ public final class StreamGroup
         this.streams.forEach((id, previous) -> {
             var stream = next.streams.get(id);
             stream.startAfter(previous);
-            if (this.told.contains(id) || this.hasEndedBefore(id))
+            if (this.halted.contains(id) || this.hasEndedBefore(id))
                 stream.endAs(previous);
         });
-        next.told.addAll(this.told);
+        next.halted.addAll(this.halted);
         next.ended = this.ended;
         return next;
     }
@@ -302,7 +302,7 @@ public final class StreamGroup
      */
     public void stop(NodeId generator)
     {
-        this.told.add(generator);
+        this.halted.add(generator);
         this.restarting.remove(generator);
         this.streams.get(generator).stop();
         if (this.ended.isEmpty())
@@ -507,6 +507,9 @@ public final class StreamGroup
             if (!stream.isHalted() && !stream.isNeeded(new HashSet<>()))
             {
                 stream.halt();
+                /* Otherwise it may only be for lack of the streams that start over */
+                if (!this.isRestarting())
+                    this.halted.add(stream.generator());
                 isAny = true;
             }
         }
