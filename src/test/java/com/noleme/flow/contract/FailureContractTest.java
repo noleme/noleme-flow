@@ -252,6 +252,36 @@ class FailureContractTest
         Assertions.assertTrue(List.of(error.getSuppressed()).contains(atClose), "a failure to close was lost");
     }
 
+    /* The run still has to end, and to tell which one it was: in a step, as something closes, and out of any step */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAFailureWhoseMessageCantBeRead(Runtimes runtime)
+    {
+        var mute = new IllegalStateException() {
+            @Override
+            public String getMessage()
+            {
+                throw new UnsupportedOperationException();
+            }
+        };
+        var key = new Object() {
+            @Override
+            public int hashCode()
+            {
+                throw mute;
+            }
+        };
+        Supplier<FlowOut<Integer>> items = () -> Flow.stream(() -> new IterableGenerator<>(List.of(1))).timed(_ -> Instant.EPOCH, Watermarks.bounded(Duration.ZERO));
+        var flows = List.<Node>of(
+            Flow.from(() -> 1).sink(_ -> { throw mute; }),
+            Flow.open(() -> (AutoCloseable) () -> { throw mute; }).sink(_ -> {}),
+            items.get().join(Window.within(Duration.ZERO, items.get()).on(_ -> key, _ -> key), Integer::sum).sink(_ -> {})
+        );
+
+        for (Node flow : flows)
+            Assertions.assertSame(mute, Assertions.assertThrows(RunException.class, () -> runtime.run(flow)).getCause());
+    }
+
     /**
      * An actor's Error isn't a failure the run reports: it propagates as is.
      */

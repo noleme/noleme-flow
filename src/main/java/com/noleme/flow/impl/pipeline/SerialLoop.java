@@ -1,5 +1,6 @@
 package com.noleme.flow.impl.pipeline;
 
+import com.noleme.flow.internal.execution.Closing;
 import com.noleme.flow.internal.execution.Generators;
 import com.noleme.flow.internal.execution.Resources;
 import com.noleme.flow.internal.execution.Restarts;
@@ -13,11 +14,13 @@ import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.WriteableOutput;
 
 import java.time.InstantSource;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * Runs a compiled flow on the calling thread: a walk over its order, where a stream segment loops over its items and
@@ -88,13 +91,29 @@ final class SerialLoop
 
     void run(Input input, WriteableOutput output, Watch watch) throws StepFailure
     {
-        /* Closed in the reverse order: a generator may read what a step opened */
-        try (var heap = this.heaps.get().watchedBy(watch); var resources = new Resources(); var generators = new Generators(this.followers, this.restarts)) {
-            new Walk(this.layout, input, output, heap, resources, generators, this.turns, this.clock, watch).run();
+        var resources = new Resources();
+        var generators = new Generators(this.followers, this.restarts);
+        try (var heap = this.heaps.get().watchedBy(watch)) {
+            try {
+                new Walk(this.layout, input, output, heap, resources, generators, this.turns, this.clock, watch).run();
 
-            if (heap.holdsItemValues())
-                throw new IllegalStateException("Internal error: the run ended with values of stream items left");
-            generators.runDone();
+                if (heap.holdsItemValues())
+                    throw new IllegalStateException("the run ended with values of stream items left");
+                generators.runDone();
+            }
+            catch (Throwable e) {
+                Closing.runAllAfter(e, left(generators, resources));
+                throw e;
+            }
+            Closing.runAll(left(generators, resources));
         }
+    }
+
+    /**
+     * @return what to close as the run ends, in order: a generator may read what a step opened
+     */
+    private static List<Closing> left(Generators generators, Resources resources)
+    {
+        return Stream.concat(generators.closedWithRun().stream(), resources.closedWithRun().stream()).toList();
     }
 }

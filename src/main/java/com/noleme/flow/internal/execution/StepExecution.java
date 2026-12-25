@@ -187,7 +187,9 @@ public final class StepExecution
             closing.run();
         }
         catch (StepFailure e) {
-            failure.addSuppressed(e.getCause());
+            /* A reader that broke may keep on throwing what broke it */
+            if (e.getCause() != failure)
+                failure.addSuppressed(e.getCause());
         }
     }
 

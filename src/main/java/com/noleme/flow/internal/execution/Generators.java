@@ -32,7 +32,7 @@ import java.util.stream.Stream;
  * <p>
  * A stream is known by the slot of its generator in the scope the stream runs within.
  */
-public final class Generators implements AutoCloseable
+public final class Generators
 {
     private final Map<Slot, Live> live = new LinkedHashMap<>();
     /* Of the items that aren't done, apart from those accumulated */
@@ -272,18 +272,17 @@ public final class Generators implements AutoCloseable
     }
 
     /**
-     * Ends the run, and closes every generator left on the calling thread, whatever the others throw.
+     * As {@link #runEnded}.
      *
-     * @throws StepFailure if closing one fails; the failures after the first are suppressed
+     * @return every generator to close, which this forgets
      */
-    @Override
-    public void close() throws StepFailure
+    public List<Closing> closedWithRun()
     {
         this.runEnded();
 
         var closings = List.copyOf(this.closings);
         this.closings.clear();
-        Closing.runAll(closings);
+        return closings;
     }
 
     /**

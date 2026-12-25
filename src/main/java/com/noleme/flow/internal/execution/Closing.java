@@ -1,6 +1,5 @@
 package com.noleme.flow.internal.execution;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -38,23 +37,33 @@ public record Closing(Slot slot, AutoCloseable resource)
      */
     public static void runAll(List<Closing> closings) throws StepFailure
     {
-        List<Throwable> failures = new ArrayList<>();
+        for (int i = 0; i < closings.size(); i++)
+        {
+            try {
+                closings.get(i).run();
+            }
+            catch (StepFailure | Error e) {
+                runAllAfter(e, closings.subList(i + 1, closings.size()));
+                throw e;
+            }
+        }
+    }
+
+    /**
+     * As {@link #runAll}, after something else failed: what closing throws is suppressed by that failure.
+     */
+    public static void runAllAfter(Throwable failure, List<Closing> closings)
+    {
         for (Closing closing : closings)
         {
             try {
                 closing.run();
             }
             catch (StepFailure | Error e) {
-                failures.add(e);
+                /* The JVM always throws the same OutOfMemoryError in the end, and nothing can be suppressed by itself */
+                if (e != failure)
+                    failure.addSuppressed(e);
             }
         }
-        if (failures.isEmpty())
-            return;
-
-        var first = failures.removeFirst();
-        failures.forEach(first::addSuppressed);
-        if (first instanceof Error error)
-            throw error;
-        throw (StepFailure) first;
     }
 }

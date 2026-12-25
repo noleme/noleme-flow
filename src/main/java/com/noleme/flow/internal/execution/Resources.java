@@ -7,7 +7,7 @@ import java.util.List;
  * What the steps of a run opened ({@code open(…)}), until it is closed: with the item it was opened in, or with the run.
  * Owned by a single thread, the runtime's loop.
  */
-public final class Resources implements AutoCloseable
+public final class Resources
 {
     /* In the order they were opened: one may use those before it, which close after it */
     private final List<Closing> open = new ArrayList<>();
@@ -55,16 +55,5 @@ public final class Resources implements AutoCloseable
         var closings = List.copyOf(this.open.reversed());
         this.open.clear();
         return closings;
-    }
-
-    /**
-     * Closes everything left on the calling thread, as the run ends.
-     *
-     * @throws StepFailure if closing one fails; the failures after the first are suppressed
-     */
-    @Override
-    public void close() throws StepFailure
-    {
-        Closing.runAll(this.closedWithRun());
     }
 }

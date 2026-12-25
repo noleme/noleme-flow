@@ -229,6 +229,32 @@ class GeneratorContractTest
         }
     }
 
+    /* A reader that broke keeps on throwing what broke it */
+    @ParameterizedTest
+    @EnumSource(Runtimes.class)
+    void testAGeneratorThatFailsAgainAsItCloses(Runtimes runtime)
+    {
+        var broken = new IOException("connection lost");
+        class Reader implements Generator<String>, AutoCloseable
+        {
+            @Override
+            public Next<String> next() throws IOException
+            {
+                throw broken;
+            }
+
+            @Override
+            public void close() throws IOException
+            {
+                throw broken;
+            }
+        }
+
+        var failure = Assertions.assertThrows(RunException.class, () -> runtime.run(Flow.stream(Reader::new).sink(_ -> {})));
+
+        Assertions.assertSame(broken, failure.getCause());
+    }
+
     /* Some clients refuse to close on an interrupted thread: the flag is set aside, then restored */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
