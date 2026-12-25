@@ -7,8 +7,12 @@ import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.interruption.Interruption;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
-import java.util.stream.Stream;
+import java.util.Set;
 
 /**
  * Checks what becomes of the resources that steps open. Each is closed with its scope: nothing that outlives it can keep it.
@@ -26,7 +30,7 @@ final class Openings
         {
             for (NodeId kept : keptBy(graph.step(id)))
             {
-                origins(kept, graph).filter(origin -> Opening.isDoneBy(graph.step(origin))).findFirst().ifPresent(origin -> {
+                origins(kept, graph).stream().filter(origin -> Opening.isDoneBy(graph.step(origin))).findFirst().ifPresent(origin -> {
                     throw new CompilationException("Node " + id + " keeps what " + origin + " opens, which is closed before it can be read: read it in a node of its own first");
                 });
             }
@@ -49,13 +53,24 @@ final class Openings
     /**
      * @return the steps that the value of a step may come from, which others may only have passed on
      */
-    private static Stream<NodeId> origins(NodeId id, StepGraph graph)
+    private static List<NodeId> origins(NodeId id, StepGraph graph)
     {
-        return switch (graph.step(id)) {
-            case Step.ItemTime(_, _, var input, _) -> origins(input, graph);
-            case Step.FirstOf(_, var candidates, _) -> candidates.stream().flatMap(candidate -> origins(candidate, graph));
-            case Step.Transform(_, Object actor, var input) when actor instanceof Marker<?> || actor instanceof Interruption<?> -> origins(input, graph);
-            default -> Stream.of(id);
-        };
+        List<NodeId> origins = new ArrayList<>();
+        Set<NodeId> seen = new HashSet<>();
+        Deque<NodeId> left = new ArrayDeque<>(List.of(id));
+        while (!left.isEmpty())
+        {
+            NodeId next = left.poll();
+            /* Branches meet again, such as an if and its else */
+            if (!seen.add(next))
+                continue;
+            switch (graph.step(next)) {
+                case Step.ItemTime(_, _, var input, _) -> left.add(input);
+                case Step.FirstOf(_, var candidates, _) -> left.addAll(candidates);
+                case Step.Transform(_, Object actor, var input) when actor instanceof Marker<?> || actor instanceof Interruption<?> -> left.add(input);
+                default -> origins.add(next);
+            }
+        }
+        return origins;
     }
 }
