@@ -16,7 +16,6 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
@@ -25,7 +24,7 @@ import java.util.stream.Stream;
 final class Closings
 {
     private Executor executor;
-    private final Consumer<Report> reports;
+    private final Reports reports;
     private final Watch watch;
     /* What to close, and what was handed to the executor and hasn't reported yet, by holder */
     private final Queue<Held> held = new ArrayDeque<>();
@@ -34,7 +33,7 @@ final class Closings
     private final Set<Slot> awaited = new HashSet<>();
     private final Queue<Slot> released = new ArrayDeque<>();
 
-    Closings(Executor executor, Consumer<Report> reports, Watch watch)
+    Closings(Executor executor, Reports reports, Watch watch)
     {
         this.watch = watch;
         this.executor = executor;
@@ -43,14 +42,57 @@ final class Closings
 
     /**
      * What to close, one after the other, and the slot that stands for the item or the stream that holds it.
-     *
-     * @param hasBegun set by the thread that closes it, as it may be handed to several
      */
-    private record Held(Slot holder, List<Closing> closings, AtomicBoolean hasBegun) {}
+    private final class Held extends Reports.Reporter implements Runnable
+    {
+        private final Slot holder;
+        private final List<Closing> closings;
+        /* It may be handed to several threads */
+        private final AtomicBoolean hasBegun = new AtomicBoolean();
+        private Throwable thrown;
+        private long at;
+
+        Held(Slot holder, List<Closing> closings)
+        {
+            this.holder = holder;
+            this.closings = closings;
+        }
+
+        @Override
+        public void run()
+        {
+            if (!this.hasBegun.compareAndSet(false, true))
+                return;
+
+            try {
+                Closing.runAll(this.closings);
+            }
+            catch (Throwable e) {
+                this.thrown = e;
+            }
+            this.at = Closings.this.watch.now();
+            Closings.this.reports.post(this);
+        }
+
+        @Override
+        Report report()
+        {
+            if (this.thrown == null)
+                return new Report.Closed(this.holder, List.of(), this.at);
+            var failures = Stream.concat(Stream.of(this.thrown), Arrays.stream(this.thrown.getSuppressed()))
+                .map(failure -> failure instanceof StepFailure
+                    ? new Failure(failure.getMessage(), failure.getCause())
+                    : Failure.of(this.holder, failure)
+                )
+                .toList()
+            ;
+            return new Report.Closed(this.holder, failures, this.at);
+        }
+    }
 
     void add(Slot holder, List<Closing> closings)
     {
-        this.held.add(new Held(holder, closings, new AtomicBoolean()));
+        this.held.add(new Held(holder, closings));
     }
 
     boolean hasNext()
@@ -63,8 +105,9 @@ final class Closings
      */
     void closeNext()
     {
-        var next = this.held.remove();
-        this.running.put(next.holder(), next);
+        var next = this.held.element();
+        this.running.put(next.holder, next);
+        this.held.remove();
         this.hand(next);
     }
 
@@ -81,36 +124,11 @@ final class Closings
     private void hand(Held held)
     {
         try {
-            this.executor.execute(() -> this.close(held));
+            this.executor.execute(held);
         }
         /* Rejected: no worker will close it, and it still has to be */
         catch (RuntimeException | Error _) {
-            this.close(held);
-        }
-    }
-
-    private void close(Held held)
-    {
-        if (held.hasBegun().compareAndSet(false, true))
-            this.reports.accept(this.closed(held));
-    }
-
-    private Report.Closed closed(Held held)
-    {
-        try {
-            Closing.runAll(held.closings());
-            return new Report.Closed(held.holder(), List.of(), this.watch.now());
-        }
-        /* Whatever it is: the loop waits for a report */
-        catch (Throwable e) {
-            var failures = Stream.concat(Stream.of(e), Arrays.stream(e.getSuppressed()))
-                .map(failure -> failure instanceof StepFailure
-                    ? new Failure(failure.getMessage(), failure.getCause())
-                    : Failure.of(held.holder(), failure)
-                )
-                .toList()
-            ;
-            return new Report.Closed(held.holder(), failures, this.watch.now());
+            held.run();
         }
     }
 

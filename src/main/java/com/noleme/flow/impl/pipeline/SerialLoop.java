@@ -102,6 +102,8 @@ final class SerialLoop
                 generators.runDone();
             }
             catch (Throwable e) {
+                /* Its values may be what fills the memory, and closing takes some */
+                heap.abandon();
                 Closing.runAllAfter(e, left(generators, resources));
                 throw e;
             }

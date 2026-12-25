@@ -17,9 +17,12 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.lang.ref.WeakReference;
 import java.nio.channels.ClosedByInterruptException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -29,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * When an actor throws, the run fails with a {@link RunException} whose direct cause is the actor's exception.
@@ -280,6 +284,41 @@ class FailureContractTest
 
         for (Node flow : flows)
             Assertions.assertSame(mute, Assertions.assertThrows(RunException.class, () -> runtime.run(flow)).getCause());
+    }
+
+    /* They may be what filled the memory, and closing takes some */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAFailedRunLetsGoOfItsValuesBeforeItCloses(Runtimes runtime)
+    {
+        assertLetsGo(runtime, rows -> rows.accumulate(Collection::size));
+        assertLetsGo(runtime, rows -> rows.accumulate(ArrayList::new, (all, row) -> {
+            all.add(row);
+            return all;
+        }));
+    }
+
+    /* It fails once an accumulation that takes its items one by one has added some, which it does a few at a time */
+    private static void assertLetsGo(Runtimes runtime, Function<FlowOut<byte[]>, FlowOut<?>> accumulation)
+    {
+        var first = new AtomicReference<WeakReference<byte[]>>();
+        var isLetGo = new AtomicBoolean();
+        var file = Flow.open(() -> (AutoCloseable) () -> {
+            for (int i = 0; i < 20 && first.get().get() != null; i++)
+                System.gc();
+            isLetGo.set(first.get().get() == null);
+        });
+        var rows = Flow.stream(() -> new IterableGenerator<>(IntStream.rangeClosed(1, 40).boxed().toList())).join(file, (i, _) -> {
+            if (i == 40)
+                throw new IllegalStateException("boom");
+            var row = new byte[1_000];
+            first.compareAndSet(null, new WeakReference<>(row));
+            return row;
+        });
+
+        Assertions.assertThrows(RunException.class, () -> runtime.run(accumulation.apply(rows).collect()));
+
+        Assertions.assertTrue(isLetGo.get(), "the first row was still in memory as the file closed");
     }
 
     /**

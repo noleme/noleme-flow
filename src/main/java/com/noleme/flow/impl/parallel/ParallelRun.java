@@ -25,16 +25,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
 
 /**
- * One run of a flow, as {@link ParallelLoop} describes. Its state is owned by the thread that runs it, apart from the queue
- * its workers post their reports to.
+ * One run of a flow, as {@link ParallelLoop} describes. Its state is owned by the thread that creates and runs it, apart from
+ * the reports that its workers post.
  */
 final class ParallelRun
 {
@@ -49,7 +46,7 @@ final class ParallelRun
     private final Closings closings;
     private final int maxConcurrency;
     /* One from each worker that has begun, and one for each closing */
-    private final BlockingQueue<Report> reports = new LinkedBlockingQueue<>();
+    private final Reports reports = new Reports();
     /* Dispatched slots whose report hasn't been taken */
     private final Map<Slot, Worker> inFlight = new HashMap<>();
     /* Whether the calling thread was interrupted: its flag is set again on the way out */
@@ -80,7 +77,7 @@ final class ParallelRun
         this.heap = heap;
         this.values = new RunValues(uses, heap, generators, output);
         this.generators = generators;
-        this.closings = new Closings(executor, this.reports::add, watch);
+        this.closings = new Closings(executor, this.reports, watch);
         this.maxConcurrency = maxConcurrency.orElse(Integer.MAX_VALUE);
     }
 
@@ -111,6 +108,8 @@ final class ParallelRun
         }
         /* The scheduler or the heap found the run inconsistent: it fails as if an actor had */
         catch (RuntimeException | Error e) {
+            /* First, as a failure takes some memory, and there may be none left */
+            this.values.abandon();
             this.failures.add(new Failure("Internal error: " + StepFailure.messageOf(e), e));
         }
 
@@ -164,7 +163,7 @@ final class ParallelRun
 
     private Worker worker(Command.Dispatch dispatch)
     {
-        return new Worker(dispatch.slot(), this.task(dispatch), this.reports::add, this.watch);
+        return new Worker(dispatch.slot(), this.task(dispatch), this.reports, this.watch);
     }
 
     /**
@@ -231,15 +230,17 @@ final class ParallelRun
      */
     private void receive(Report report)
     {
-        if (report instanceof Report.Closed)
-            this.closings.reported(report.slot());
-        else
-            this.inFlight.remove(report.slot());
         this.failures.addAll(report.failures());
         if (report instanceof Report.Ran(Outcome.Generated(var slot, var generator, _, _), _))
             this.generators.created(Generators.streamOf((Scope.Item) slot.scope()), generator);
         if (report instanceof Report.Ran(Outcome.Completed(var slot, var value), _) && this.uses.isOpened(slot.step()))
             this.resources.opened(slot, value);
+        /* Last: if memory runs out before, the report comes again once the values are gone */
+        if (report instanceof Report.Closed)
+            this.closings.reported(report.slot());
+        else
+            this.inFlight.remove(report.slot());
+        this.reports.remove();
     }
 
     /**
@@ -312,14 +313,15 @@ final class ParallelRun
     }
 
     /**
-     * If the run failed, interrupts the workers still running, then takes every report left, keeping the failures they carry.
-     * What hasn't begun never will, and nothing more is expected of the executor.
+     * If the run failed, lets go of its values, which may be what fills the memory, interrupts the workers still running, then takes
+     * every report left, keeping the failures they carry. What hasn't begun never will, and nothing more is expected of the executor.
      */
     private void stop()
     {
         if (this.failures.isEmpty())
             return;
 
+        this.values.abandon();
         this.closings.leaveExecutor();
         this.inFlight.values().removeIf(worker -> !worker.stop());
         while (!this.inFlight.isEmpty())
@@ -369,13 +371,11 @@ final class ParallelRun
     }
 
     /**
-     * @return the next report, unless none comes for a second from an executor that may have been shut down
+     * @return the next report, if there is one: it waits for a second at most if the executor may have been shut down
      */
     private Optional<Report> nextReport() throws InterruptedException
     {
-        if (this.executor instanceof ExecutorService)
-            return Optional.ofNullable(this.reports.poll(1, TimeUnit.SECONDS));
-        return Optional.of(this.reports.take());
+        return this.reports.next(this.executor instanceof ExecutorService);
     }
 
     /**

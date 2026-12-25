@@ -7,6 +7,7 @@ import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.compiler.RunException;
+import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.internal.compiler.Compiler;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.model.CompiledFlow;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -378,6 +380,20 @@ class ParallelLoopTest
         Assertions.assertNull(caller.await());
         executor.rejected.run();
         Assertions.assertEquals(List.of(caller.thread), List.copyOf(closedBy));
+    }
+
+    /* The run expects a single report from each task */
+    @Test
+    void testATaskThatTheExecutorRunsAgainDoesNothing() throws Exception
+    {
+        var rows = new ArrayList<Integer>();
+        var closed = new AtomicInteger();
+        var stream = Flow.stream(() -> closeable(new IterableGenerator<>(List.of(1, 2, 3)), closed::incrementAndGet)).sink(rows::add);
+
+        new ParallelLoop(Compiler.compile(List.of(stream)), Heap::new).run(Input.empty(), new OutputMap(), task -> { task.run(); task.run(); }, OptionalInt.empty());
+
+        Assertions.assertEquals(List.of(1, 2, 3), rows);
+        Assertions.assertEquals(1, closed.get());
     }
 
     /* A step waits on an input nothing produces */

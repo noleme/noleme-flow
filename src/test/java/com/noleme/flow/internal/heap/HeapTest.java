@@ -28,6 +28,19 @@ class HeapTest
     }
 
     @Test
+    void testNothingIsLeftOnceAbandoned()
+    {
+        var heap = new Heap();
+        heap.push(new Slot(STEP, Scope.ROOT), "v", 2);
+        heap.pushLatest(new Slot(GENERATOR, item(0)), "latest", 1);
+
+        heap.abandon();
+
+        Assertions.assertEquals(0, heap.size());
+        Assertions.assertEquals(Optional.empty(), heap.latest(GENERATOR));
+    }
+
+    @Test
     void testValueWithoutConsumersIsNotKept()
     {
         var heap = new Heap();
