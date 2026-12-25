@@ -52,15 +52,15 @@ final class Topology
             .map(Map.Entry::getKey)
             .collect(Collectors.toUnmodifiableSet())
         ;
-        flow.steps().values().stream().filter(Step.ItemTime.class::isInstance).forEach(step -> this.tells(step.id()));
+        /* From the last step to the first: each comes after those it needs */
+        for (NodeId step : Unit.steps(flow.order()).toList().reversed())
+        {
+            if (flow.steps().get(step) instanceof Step.ItemTime)
+                this.telling.add(step);
+            if (this.telling.contains(step))
+                flow.requirements().get(step).stream().filter(Requirement.SameScope.class::isInstance).map(Requirement::step).forEach(this.telling::add);
+        }
         this.mayHoldItems = this.hasWaits() || flow.steps().values().stream().anyMatch(step -> step instanceof Step.Generate generate && generate.lane().isPresent());
-    }
-
-    private void tells(NodeId step)
-    {
-        if (!this.telling.add(step))
-            return;
-        this.flow.requirements().getOrDefault(step, List.of()).stream().filter(Requirement.SameScope.class::isInstance).forEach(needed -> this.tells(needed.step()));
     }
 
     private void add(Unit.Segment segment)

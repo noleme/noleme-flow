@@ -2,6 +2,7 @@ package com.noleme.flow.contract;
 
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
+import com.noleme.flow.Watermarks;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import org.junit.jupiter.api.Assertions;
@@ -9,6 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 
@@ -99,5 +101,41 @@ class CompilationContractTest
         var output = Assertions.assertTimeoutPreemptively(Duration.ofSeconds(1), () -> runtime.run(result));
 
         Assertions.assertEquals(30, output.get("result", Integer.class));
+    }
+
+    /* An if and its else, which meet again */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testStackedAlternativesCompileQuickly(Runtimes runtime) throws Exception
+    {
+        FlowOut<Integer> current = Flow.from(() -> 0);
+        for (int i = 0; i < 30; i++)
+            current = current.interruptIf(v -> v > 0).or(current.interruptIf(v -> v == 0));
+        var result = current.collect("result");
+
+        var output = Assertions.assertTimeoutPreemptively(LIMIT, () -> runtime.run(result));
+
+        Assertions.assertEquals(0, output.get("result", Integer.class));
+    }
+
+    /* They would take too much of the stack for whatever calls itself from one step to the next */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testLongChains(Runtimes runtime) throws Exception
+    {
+        FlowOut<Integer> fallbacks = Flow.from(() -> 1);
+        FlowOut<Integer> steps = Flow.stream(() -> new IterableGenerator<>(List.of(2)));
+        for (int i = 0; i < 10_000; i++)
+        {
+            fallbacks = fallbacks.orElse(() -> 0);
+            steps = steps.pipe(v -> v);
+        }
+        var fallback = fallbacks.collect();
+        var last = steps.timed(_ -> Instant.EPOCH, Watermarks.bounded(Duration.ZERO)).accumulate(List::copyOf).collect();
+
+        var output = runtime.run(fallback, last);
+
+        Assertions.assertEquals(1, output.get(fallback));
+        Assertions.assertEquals(List.of(2), output.get(last));
     }
 }
