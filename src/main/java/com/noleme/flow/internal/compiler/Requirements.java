@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 /**
  * Tells what each step waits for exactly, from where both run.
@@ -28,12 +29,24 @@ final class Requirements
         Map<NodeId, List<Requirement>> requirements = new HashMap<>();
         for (NodeId id : graph.order())
         {
-            requirements.put(id, graph.requirements().get(id).stream()
+            requirements.put(id, Stream.concat(graph.requirements().get(id).stream(), timeOf(graph.step(id), scopes, times))
+                .distinct()
                 .map(required -> of(graph.step(id), required, scopes, times))
                 .toList()
             );
         }
         return requirements;
+    }
+
+    /**
+     * What goes on after a skip may do so before its item has a time, if what was skipped is outside of the stream. It doesn't need
+     * that time, but the windows that come after it do.
+     */
+    private static Stream<NodeId> timeOf(Step step, Scopes scopes, Times times)
+    {
+        if (!step.goesOnAfterSkips() || !times.isKnownBy(step.id()))
+            return Stream.empty();
+        return Stream.ofNullable(times.byStream().get(scopes.of(step.id()).getLast()));
     }
 
     /**

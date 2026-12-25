@@ -56,6 +56,17 @@ public sealed interface Step
     }
 
     /**
+     * @return whether this step runs once what it waits for has ended, even if that was skipped: it goes on with what there is
+     */
+    default boolean goesOnAfterSkips()
+    {
+        return switch (this) {
+            case FirstOf _, Accumulate _ -> true;
+            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, CombineSoFar _, CombineWithin _, Match _, AccumulateWindow _, Load _, Collect _, Generate _ -> false;
+        };
+    }
+
+    /**
      * Provides the value the flow's {@code Input} holds under {@code key}.
      *
      * @param id the step's id

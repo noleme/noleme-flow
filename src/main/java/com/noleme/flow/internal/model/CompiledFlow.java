@@ -26,8 +26,8 @@ import java.util.stream.Stream;
  * @param steps every step, by id
  * @param order the steps in an order that respects every requirement, each stream segment as one unit, nested within
  *              the segment of the stream that starts it
- * @param requirements for each step, what it waits for: its inputs and the steps it waits for through
- *                     {@code waitFor(…)}, each classified by the scope it reaches
+ * @param requirements for each step, what it waits for: its inputs, the steps it waits for through {@code waitFor(…)}, and the
+ *                     time of its item if it could go on before, each classified by the scope it reaches
  * @param dependents for each step, the steps that wait for it
  * @param generators for each step that runs once per stream item, the generator of the innermost stream it runs in; a
  *                   generator maps to itself

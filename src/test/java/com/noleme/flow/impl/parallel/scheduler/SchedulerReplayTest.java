@@ -117,6 +117,8 @@ class SchedulerReplayTest
             Case.of("branches", OptionalInt.empty(), branches(2, 2)),
             Case.of("branches", OptionalInt.of(2), branches(3, 2)),
             Case.of("nested-fallbacks", OptionalInt.of(2), nestedFallbacks(2, 2)),
+            Case.of("timed-fallbacks", OptionalInt.of(2), timedFallbacks(2, 2)),
+            Case.of("timed-accumulations", OptionalInt.of(2), timedAccumulations(2, 2)),
             Case.modelled("abandoned", OptionalInt.of(2), abandonedFallbacks(2))
         ))
         {
@@ -169,7 +171,7 @@ class SchedulerReplayTest
                     "all", maxConcurrency,
                     orders(8, parallelism), blocked(6), diamond(), emptyJoin(parallelism), direct(6, parallelism), waitingStream(6, parallelism), lostJoin(6, parallelism),
                     twoAccumulators(6, parallelism), nested(4, 5, parallelism), threeLevels(List.of(List.of(List.of(1, 2), List.of()), List.of(List.of(3))), parallelism),
-                    fallbacks(6, parallelism), branches(6, parallelism), nestedFallbacks(4, parallelism)
+                    fallbacks(6, parallelism), branches(6, parallelism), nestedFallbacks(4, parallelism), timedFallbacks(6, parallelism), timedAccumulations(6, parallelism)
                 );
                 Case failing = Case.of("failures", maxConcurrency, orders(6, parallelism), failures(6, parallelism), nestedFailures(4, parallelism));
                 for (Case flow : List.of(all, failing))
@@ -1018,6 +1020,46 @@ class SchedulerReplayTest
     }
 
     /**
+     * Items that go on without a value from outside of their stream, whether they have a time yet or not, accumulated by window. The
+     * second one never has any.
+     */
+    private static Part timedFallbacks(int items, int parallelism)
+    {
+        return windowed("timed-fallback", withoutTheirValue("timed-fallback", items, parallelism).orElse(() -> 100).name("timed-fallback"));
+    }
+
+    /**
+     * As {@link #timedFallbacks}, with a stream that none of the items starts, and that each accumulates.
+     */
+    private static Part timedAccumulations(int items, int parallelism)
+    {
+        return windowed("timed-sizes", withoutTheirValue("timed-sizes", items, parallelism)
+            .stream(i -> new IterableGenerator<>(range(i))).name("timed-sizes-nested")
+            .accumulate(Collection::size).name("timed-sizes"));
+    }
+
+    private static FlowOut<Integer> withoutTheirValue(String name, int items, int parallelism)
+    {
+        var missing = Flow.from(() -> 1).name(name + "-value").interruptIf(_ -> true).name(name + "-value-cut");
+        return Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism).name(name + "-gen")
+            .interruptIf(i -> i == 2).name(name + "-cut")
+            .timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name(name + "-time")
+            .join(missing, Integer::sum).name(name + "-join")
+        ;
+    }
+
+    private static Part windowed(String name, FlowOut<Integer> values)
+    {
+        var all = values.accumulate(List::copyOf).name(name + "-all").collect(name + "-all");
+        var windows = values.accumulate(Window.tumbling(Duration.ofSeconds(10)), (_, window) -> List.copyOf(window)).name(name + "-window")
+            .accumulate(List::copyOf).name(name + "-windows")
+            .collect(name + "-windows")
+        ;
+
+        return new Part(List.of(all, windows), List.of(name + "-all", name + "-windows"));
+    }
+
+    /**
      * Items that wait for a stream which stops before it gets to them: they are left to another run, not skipped.
      */
     private static Part abandonedFallbacks(int items)
@@ -1763,7 +1805,7 @@ class SchedulerReplayTest
         {
             var ending = Optional.ofNullable(this.applied.get(required)).or(() -> this.scheduler.ending(required));
             Assertions.assertTrue(ending.isPresent(), "dispatched before " + required + " ended");
-            if (this.flow.flow().steps().get(slot.step()) instanceof Step.FirstOf)
+            if (this.flow.flow().steps().get(slot.step()).goesOnAfterSkips())
                 Assertions.assertNotEquals(Ending.ABANDONED, ending.get(), "dispatched although " + required + " is left to another run");
             else
                 Assertions.assertEquals(Ending.COMPLETED, ending.get(), "dispatched before " + required + " completed");
