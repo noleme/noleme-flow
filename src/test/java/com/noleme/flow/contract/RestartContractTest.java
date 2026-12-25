@@ -234,6 +234,36 @@ class RestartContractTest
         assertRefused("isn't Rewindable", () -> runtime.run(Flow.stream(() -> Next::restart).sink(_ -> {})));
     }
 
+    /* A window holds the files as their stream starts over, so their lines aren't done either */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testWhatItsItemsStartedIsClosed(Runtimes runtime) throws Exception
+    {
+        var calls = new AtomicInteger();
+        var open = new AtomicInteger();
+        var openAtLastRestart = new AtomicInteger();
+        /* The same ten files, 21 times */
+        var files = Flow.stream(() -> new Rewinding(() -> {
+            int call = calls.getAndIncrement();
+            if (call % 11 < 10)
+                return Next.item(new Event("file", "k", call % 11)).onDone(() -> {});
+            if (call > 20 * 11)
+                return Next.end();
+            openAtLastRestart.set(open.get());
+            return Next.restart();
+        }));
+        runtime.run(files.timed(event -> Instant.ofEpochMilli(event.time()), Watermarks.bounded(LATENESS))
+            .stream(_ -> new Lines(open))
+            .accumulate(Collection::size)
+            .accumulate(Window.tumbling(Duration.ofHours(1)), (_, sizes) -> sizes.size())
+            .sink(_ -> {})
+        );
+
+        Assertions.assertEquals(21 * 11, calls.get());
+        Assertions.assertTrue(openAtLastRestart.get() < 100, () -> openAtLastRestart + " files are open");
+        Assertions.assertEquals(0, open.get());
+    }
+
     /* The first item ends the stream while the generator says to start over */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
@@ -353,6 +383,33 @@ class RestartContractTest
         {
             /* Fails if it's asked after its end */
             return this.all.next();
+        }
+    }
+
+    /**
+     * Two lines of a file, to acknowledge.
+     */
+    private static final class Lines implements Generator<Integer>, AutoCloseable
+    {
+        private final AtomicInteger open;
+        private int next;
+
+        Lines(AtomicInteger open)
+        {
+            this.open = open;
+            this.open.incrementAndGet();
+        }
+
+        @Override
+        public Next<Integer> next()
+        {
+            return this.next == 2 ? Next.end() : Next.item(this.next++).onDone(() -> {});
+        }
+
+        @Override
+        public void close()
+        {
+            this.open.decrementAndGet();
         }
     }
 

@@ -98,6 +98,7 @@ final class Turns
         {
             this.group.finish();
             this.walk.generators().restarted(this.group.generators().stream().map(generator -> new Slot(generator, Scope.ROOT)).collect(Collectors.toSet()), this.group.endedBefore());
+            this.walk.closeGenerators();
             this.group = this.group.restarted();
             this.settle();
             this.takeTurns();
