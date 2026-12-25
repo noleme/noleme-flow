@@ -40,6 +40,9 @@ import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -105,6 +108,23 @@ class ListenerContractTest
         Assertions.assertThrows(RunException.class, runtimeOfAResource::run);
         Assertions.assertEquals(Map.of("one COMPLETED", 1L), this.told());
         Assertions.assertSame(refused, this.ended().error().orElseThrow());
+    }
+
+    /* At the same time, and on the same runtime: only the uid tells whose event it is */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource
+    void testEachRunHasItsUid(Watched runtime) throws Exception
+    {
+        var there = new CyclicBarrier(2);
+        var flow = runtime.create(this.events::add, Flow.from(() -> there.await(10, TimeUnit.SECONDS)).name("one").pipe(i -> i).name("two"));
+        try (var callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (var run : List.of(callers.submit(() -> flow.run()), callers.submit(() -> flow.run())))
+                run.get();
+        }
+
+        var byRun = this.events.stream().collect(Collectors.groupingBy(event -> event.run().uid(), Collectors.counting()));
+        /* Its start, two steps, and its end */
+        Assertions.assertEquals(List.of(4L, 4L), List.copyOf(byRun.values()));
     }
 
     /* The place of a step is its own: a listener may open a span there, and holds nothing else back */

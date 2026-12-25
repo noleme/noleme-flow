@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
@@ -38,6 +39,7 @@ import java.util.function.Supplier;
  */
 public final class RunWatch implements Watch, FlowRun
 {
+    private final UUID uid = UUID.randomUUID();
     private final FlowListener listener;
     private final Map<NodeId, StepWatch> byId = new HashMap<>();
     /* In the order of the flow. Steps that a listener can't tell apart are one */
@@ -240,6 +242,12 @@ public final class RunWatch implements Watch, FlowRun
     public void ended(Optional<Throwable> error)
     {
         this.tell(new FlowEvent.RunEnded(this, Duration.ofNanos(System.nanoTime() - this.started), error));
+    }
+
+    @Override
+    public UUID uid()
+    {
+        return this.uid;
     }
 
     @Override
