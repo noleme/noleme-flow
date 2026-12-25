@@ -47,6 +47,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -443,9 +444,47 @@ class FoldContractTest
     void testNothingIsLeftOfAnItem(Runtimes runtime) throws Exception
     {
         Queue<WeakReference<Object>> sums = new ConcurrentLinkedQueue<>();
-        var left = new AtomicInteger();
-        var last = Flow.stream(() -> new IterableGenerator<>(range(6)))
-            .stream(_ -> new IterableGenerator<>(range(40)))
+        var left = new AtomicLong();
+        var last = sums(Flow.stream(() -> new IterableGenerator<>(range(6))).stream(_ -> new IterableGenerator<>(range(40))), sums)
+            .sink(_ -> {
+                if (sums.size() == 6)
+                    left.set(left(sums));
+            })
+        ;
+
+        runtime.run(last);
+
+        Assertions.assertEquals(6, sums.size());
+        Assertions.assertEquals(0, left.get());
+    }
+
+    /* Nor of one that waits for a stream that stops, along with the last of its own items: it's left to another run */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testNothingIsLeftOfAnItemThatGoesNoFurther(Runtimes runtime) throws Exception
+    {
+        Queue<WeakReference<Object>> sums = new ConcurrentLinkedQueue<>();
+        var left = new AtomicLong();
+        var inOrder = Watermarks.bounded(Duration.ZERO);
+        var items = Flow.stream(() -> new IterableGenerator<>(range(6))).timed(Instant::ofEpochSecond, inOrder);
+        var waited = items.waitFor(Window.after(Duration.ZERO, Flow.<Integer>stream(() -> Next::stop).timed(Instant::ofEpochSecond, inOrder)));
+        var own = items.stream(_ -> new IterableGenerator<>(range(40)));
+        var sum = sums(own.interruptIf(i -> i == 39).or(own.interruptIf(i -> i < 39).join(waited, (i, _) -> i)), sums)
+            .sink(_ -> { throw new AssertionError("without its last item"); })
+        ;
+        var last = items.sink(i -> {
+            if (i == 5)
+                left.set(left(sums));
+        });
+
+        runtime.run(sum, last);
+
+        Assertions.assertEquals(0, left.get());
+    }
+
+    private static FlowOut<Integer> sums(FlowOut<Integer> items, Queue<WeakReference<Object>> sums)
+    {
+        return items
             .accumulate(() -> {
                 var sum = new int[1];
                 sums.add(new WeakReference<>(sum));
@@ -455,23 +494,22 @@ class FoldContractTest
                 return sum;
             })
             .pipe(sum -> sum[0])
-            .sink(_ -> {
-                if (sums.size() < 6)
-                    return;
-                /* Of the first ones, which no thread has just left. A collector may take several calls */
-                long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                do {
-                    System.gc();
-                    left.set((int) sums.stream().limit(3).filter(sum -> sum.get() != null).count());
-                }
-                while (left.get() > 0 && System.nanoTime() < end);
-            })
         ;
+    }
 
-        runtime.run(last);
-
-        Assertions.assertEquals(6, sums.size());
-        Assertions.assertEquals(0, left.get());
+    /**
+     * @return how many of the first ones, which no thread has just left, are still in memory. A collector may take several calls
+     */
+    private static long left(Queue<WeakReference<Object>> sums)
+    {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        long left;
+        do {
+            System.gc();
+            left = sums.stream().limit(3).filter(sum -> sum.get() != null).count();
+        }
+        while (left > 0 && System.nanoTime() < end);
+        return left;
     }
 
     /* Whichever of a source or an accumulation is slower, the stream goes on while it adds */

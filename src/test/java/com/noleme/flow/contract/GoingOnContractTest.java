@@ -239,12 +239,6 @@ class GoingOnContractTest
     {
         var log = new CopyOnWriteArrayList<String>();
         var done = new CopyOnWriteArrayList<Integer>();
-        int[] next = { 0 };
-        var labels = Flow.<Integer>stream(() -> () -> {
-            if (next[0] == 2)
-                return Next.stop();
-            return Next.item(15 * next[0]++);
-        }).timed(Instant::ofEpochSecond, IN_ORDER);
         int[] index = { 0 };
         var shipments = Flow.<Integer>stream(() -> () -> {
             if (index[0] == 2)
@@ -252,7 +246,7 @@ class GoingOnContractTest
             int shipment = 10 * index[0]++;
             return Next.item(shipment).onDone(() -> done.add(shipment));
         }).timed(Instant::ofEpochSecond, IN_ORDER);
-        var waited = shipments.waitFor(Window.within(TEN_SECONDS, labels));
+        var waited = shipments.waitFor(Window.within(TEN_SECONDS, labels()));
         waited.orElse(this.fallback(9)).sink(i -> log.add("orElse " + i));
         waited.or(shipments).sink(i -> log.add("or " + i));
 
@@ -261,6 +255,36 @@ class GoingOnContractTest
         Assertions.assertEquals(Set.of("orElse 0", "or 0"), Set.copyOf(log));
         Assertions.assertEquals(List.of(0), done);
         Assertions.assertEquals(0, this.fallbacks.get());
+    }
+
+    /* Nor is it accumulated without its last parcel, which waits with it, although the others were there */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testWhatIsLeftToTheNextRunIsntAccumulated(Runtimes runtime) throws Exception
+    {
+        var log = new CopyOnWriteArrayList<String>();
+        var shipments = Flow.stream(() -> new IterableGenerator<>(List.of(0, 10))).timed(Instant::ofEpochSecond, IN_ORDER);
+        var waited = shipments.waitFor(Window.within(TEN_SECONDS, labels()));
+        var parcels = shipments.stream(_ -> new IterableGenerator<>(List.of(1, 2, 3)));
+        var ready = parcels.interruptIf(i -> i == 3).or(parcels.interruptIf(i -> i < 3).join(waited, (i, _) -> i));
+        ready.accumulate(List::copyOf).join(shipments, (all, i) -> i + ": " + all).sink(log::add);
+        ready.accumulate(() -> 0, Integer::sum).join(shipments, (sum, i) -> i + ": " + sum).sink(log::add);
+
+        runtime.run(shipments);
+
+        Assertions.assertEquals(Set.of("0: [1, 2, 3]", "0: 6"), Set.copyOf(log));
+    }
+
+    /* At 0 and 15 seconds, and later ones in another run. It takes a while to stop, so what doesn't wait for them has gone on by then */
+    private static FlowOut<Integer> labels()
+    {
+        int[] next = { 0 };
+        return Flow.<Integer>stream(() -> () -> {
+            if (next[0] < 2)
+                return Next.item(15 * next[0]++);
+            Thread.sleep(50);
+            return Next.stop();
+        }).timed(Instant::ofEpochSecond, IN_ORDER);
     }
 
     @ParameterizedTest(name = "{0}")
