@@ -20,7 +20,8 @@ import java.util.function.Supplier;
  * @param concurrency how many steps run at once
  * @param executor where steps run: when empty, each run creates virtual threads of its own, and closes them when it
  *                 ends. A provided executor is supplied once, by the runtime's first run, then used as is by every run,
- *                 and never shut down by the runtime.
+ *                 and never shut down by the runtime. It must run every task that it doesn't reject: a run waits for
+ *                 those that it drops silently.
  * @param storage as in {@link PipelineOptions}
  * @param clock as in {@link PipelineOptions}
  * @param listener told what each run does, if there is one

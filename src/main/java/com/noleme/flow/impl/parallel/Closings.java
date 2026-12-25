@@ -7,12 +7,15 @@ import com.noleme.flow.internal.watch.Watch;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -21,12 +24,12 @@ import java.util.stream.Stream;
  */
 final class Closings
 {
-    private final Executor executor;
+    private Executor executor;
     private final Consumer<Report> reports;
     private final Watch watch;
-    /* What to close, and how much of it is being closed */
+    /* What to close, and what was handed to the executor and hasn't reported yet, by holder */
     private final Queue<Held> held = new ArrayDeque<>();
-    private int running;
+    private final Map<Slot, Held> running = new HashMap<>();
     /* The items and streams that close once what they hold is closed, and those that don't have to wait for it */
     private final Set<Slot> awaited = new HashSet<>();
     private final Queue<Slot> released = new ArrayDeque<>();
@@ -40,12 +43,14 @@ final class Closings
 
     /**
      * What to close, one after the other, and the slot that stands for the item or the stream that holds it.
+     *
+     * @param hasBegun set by the thread that closes it, as it may be handed to several
      */
-    private record Held(Slot holder, List<Closing> closings) {}
+    private record Held(Slot holder, List<Closing> closings, AtomicBoolean hasBegun) {}
 
     void add(Slot holder, List<Closing> closings)
     {
-        this.held.add(new Held(holder, closings));
+        this.held.add(new Held(holder, closings, new AtomicBoolean()));
     }
 
     boolean hasNext()
@@ -59,18 +64,38 @@ final class Closings
     void closeNext()
     {
         var next = this.held.remove();
-        this.running++;
-        Runnable task = () -> this.reports.accept(this.close(next));
+        this.running.put(next.holder(), next);
+        this.hand(next);
+    }
+
+    /**
+     * Does without the executor from now on: it may be busy with something else, or have dropped what it was handed. What it
+     * hasn't begun to close goes to virtual threads, and so does what comes next.
+     */
+    void leaveExecutor()
+    {
+        this.executor = Thread::startVirtualThread;
+        this.running.values().forEach(this::hand);
+    }
+
+    private void hand(Held held)
+    {
         try {
-            this.executor.execute(task);
+            this.executor.execute(() -> this.close(held));
         }
         /* Rejected: no worker will close it, and it still has to be */
         catch (RuntimeException | Error _) {
-            task.run();
+            this.close(held);
         }
     }
 
-    private Report.Closed close(Held held)
+    private void close(Held held)
+    {
+        if (held.hasBegun().compareAndSet(false, true))
+            this.reports.accept(this.closed(held));
+    }
+
+    private Report.Closed closed(Held held)
     {
         try {
             Closing.runAll(held.closings());
@@ -89,16 +114,16 @@ final class Closings
     }
 
     /**
-     * The loop took a report about one of them.
+     * The loop took the report about what the holder held.
      */
-    void reported()
+    void reported(Slot holder)
     {
-        this.running--;
+        this.running.remove(holder);
     }
 
     int running()
     {
-        return this.running;
+        return this.running.size();
     }
 
     /**

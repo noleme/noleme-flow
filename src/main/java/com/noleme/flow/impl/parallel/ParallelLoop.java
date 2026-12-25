@@ -30,12 +30,13 @@ import java.util.function.Supplier;
  * threads.
  * <p>
  * On a failure, or when the calling thread is interrupted, the loop dispatches nothing more, interrupts the workers
- * still running, and takes every report left before it throws: a run returns once none of its actors runs.
+ * still running, and takes every report left before it throws: a run returns once none of its actors runs. It doesn't wait
+ * for the steps that the executor hasn't begun, which never run.
  * <p>
  * Closing a generator, or what a step opened, may block, so it runs on the executor too, counts against the cap, and is
  * never interrupted. The scheduler commands it, and the item or the stream is only over once it's done. A generator whose
  * items have callbacks left to run is the exception: it closes after them, and no step waits for that. Everything is closed
- * before a run returns.
+ * before a run returns: once it stopped, on virtual threads, as the executor may be busy with something else, or shut down.
  */
 final class ParallelLoop
 {
@@ -71,7 +72,8 @@ final class ParallelLoop
     /**
      * Runs the flow once, and returns once none of its actors runs.
      *
-     * @param executor runs one task per dispatched slot; the loop never shuts it down
+     * @param executor runs one task per dispatched slot; the loop never shuts it down, and notices if something else does
+     *                 when it's an {@code ExecutorService}
      * @param maxConcurrency how many slots may run at once; empty for no cap
      * @throws RunException if an actor failed: the first failure's exception is the direct cause, and later failures are
      *                      suppressed. Also if the calling thread was interrupted, whose interrupt flag is then set

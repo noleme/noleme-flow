@@ -73,7 +73,8 @@ public final class ParallelRuntime implements FlowRuntime
             if (this.options.executor().isEmpty())
             {
                 try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-                    this.loop.run(input, output, executor, this.options.concurrency().cap(), watch);
+                    /* Nothing else can shut it down: the loop doesn't have to look whether it was, which takes time */
+                    this.loop.run(input, output, executor::execute, this.options.concurrency().cap(), watch);
                 }
             }
             else

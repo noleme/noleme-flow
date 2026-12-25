@@ -27,7 +27,10 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 
 /**
  * One run of a flow, as {@link ParallelLoop} describes. Its state is owned by the thread that runs it, apart from the queue
@@ -45,7 +48,7 @@ final class ParallelRun
     private final Generators generators;
     private final Closings closings;
     private final int maxConcurrency;
-    /* Each dispatch gets exactly one report: from its worker, or from the loop if it couldn't be submitted */
+    /* One from each worker that has begun, and one for each closing */
     private final BlockingQueue<Report> reports = new LinkedBlockingQueue<>();
     /* Dispatched slots whose report hasn't been taken */
     private final Map<Slot, Worker> inFlight = new HashMap<>();
@@ -89,7 +92,11 @@ final class ParallelRun
             this.dispatch();
             while (this.failures.isEmpty() && (!this.inFlight.isEmpty() || this.closings.running() > 0))
             {
-                this.take(this.reports.take());
+                var report = this.nextReport();
+                if (report.isPresent())
+                    this.take(report.get());
+                else if (this.isExecutorOver())
+                    this.failures.add(new Failure("The executor was shut down before the run was over", new RejectedExecutionException("the executor was shut down")));
                 this.dispatch();
             }
             if (this.failures.isEmpty())
@@ -128,19 +135,15 @@ final class ParallelRun
             .map(this::worker)
             .toList()
         ;
-        for (int i = 0; i < workers.size(); i++)
+        for (Worker worker : workers)
         {
-            this.inFlight.put(workers.get(i).slot(), workers.get(i));
+            this.inFlight.put(worker.slot(), worker);
             try {
-                this.executor.execute(workers.get(i));
+                this.executor.execute(worker);
             }
-            /* Rejected: neither this slot nor the rest of the batch will reach a worker, so the loop reports them */
+            /* It may have kept the worker all the same, which stays in flight until the run stops it */
             catch (RuntimeException | Error e) {
-                for (Worker rejected : workers.subList(i, workers.size()))
-                {
-                    this.inFlight.put(rejected.slot(), rejected);
-                    this.reports.add(new Report.Threw(rejected.slot(), e, 0));
-                }
+                this.failures.add(new Failure("The executor refused to run node " + worker.slot().step() + " (" + e.getClass().getName() + "): " + e.getMessage(), e));
                 return;
             }
         }
@@ -215,7 +218,6 @@ final class ParallelRun
             }
             /* Its failure ends the run */
             case Report.Threw _ -> {}
-            case Report.Skipped(var slot, _) -> throw new IllegalStateException("the worker of " + slot + " skipped its step, but the run didn't stop");
             /* An item whose closing failed isn't done: what it wrote may not be safe */
             case Report.Closed(var holder, var failures, _) -> {
                 if (failures.isEmpty() && this.closings.isOver(holder))
@@ -230,7 +232,7 @@ final class ParallelRun
     private void receive(Report report)
     {
         if (report instanceof Report.Closed)
-            this.closings.reported();
+            this.closings.reported(report.slot());
         else
             this.inFlight.remove(report.slot());
         this.failures.addAll(report.failures());
@@ -310,13 +312,18 @@ final class ParallelRun
     }
 
     /**
-     * Interrupts the workers still running, then takes every report left, keeping the failures they carry.
+     * If the run failed, interrupts the workers still running, then takes every report left, keeping the failures they carry.
+     * What hasn't begun never will, and nothing more is expected of the executor.
      */
     private void stop()
     {
-        this.inFlight.values().forEach(Worker::stop);
+        if (this.failures.isEmpty())
+            return;
+
+        this.closings.leaveExecutor();
+        this.inFlight.values().removeIf(worker -> !worker.stop());
         while (!this.inFlight.isEmpty())
-            this.receive(this.await());
+            this.awaitReport();
     }
 
     /**
@@ -338,24 +345,45 @@ final class ParallelRun
         this.dispatchClosings();
         while (this.closings.running() > 0)
         {
-            this.receive(this.await());
+            this.awaitReport();
             this.dispatchClosings();
         }
     }
 
     /**
-     * Waits for a report without being interruptible: an interrupt that arrives meanwhile is set again on the way out.
+     * Waits for a report for a while, without being interruptible: an interrupt that arrives meanwhile is set again on the
+     * way out, and only keeps the run from waiting for the executor.
      */
-    private Report await()
+    private void awaitReport()
     {
-        while (true)
-        {
-            try {
-                return this.reports.take();
-            }
-            catch (InterruptedException _) {
-                this.interrupted = true;
-            }
+        try {
+            var report = this.nextReport();
+            report.ifPresent(this::receive);
+            if (report.isEmpty() && this.isExecutorOver())
+                this.closings.leaveExecutor();
         }
+        catch (InterruptedException _) {
+            this.interrupted = true;
+            this.closings.leaveExecutor();
+        }
+    }
+
+    /**
+     * @return the next report, unless none comes for a second from an executor that may have been shut down
+     */
+    private Optional<Report> nextReport() throws InterruptedException
+    {
+        if (this.executor instanceof ExecutorService)
+            return Optional.ofNullable(this.reports.poll(1, TimeUnit.SECONDS));
+        return Optional.of(this.reports.take());
+    }
+
+    /**
+     * @return whether the executor was shut down and has nothing left to run: it may have dropped what it was handed, and no
+     *         report is to come
+     */
+    private boolean isExecutorOver()
+    {
+        return this.executor instanceof ExecutorService pool && pool.isTerminated() && this.reports.isEmpty();
     }
 }
