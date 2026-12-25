@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The generators of a run's streams, from their creation to their closing, and the callbacks of the items they generated
@@ -215,10 +216,17 @@ public final class Generators implements AutoCloseable
 
         /* The others go on from where they are. The last item of one may still be read by those that come */
         var others = streams.stream().filter(stream -> this.live.containsKey(stream) && !(this.live.get(stream).generator instanceof Rewindable)).collect(Collectors.toSet());
-        Predicate<Slot> isOver = stream -> streams.contains(stream) && !others.contains(stream);
+        Predicate<Slot> isOver = stream -> isFrom(stream, one -> streams.contains(one) && !others.contains(one));
         for (var items : List.of(this.callbacks, this.keepers, this.held))
             items.keySet().removeIf(item -> isOver.test(streamOf(item)));
         this.undone.keySet().removeIf(isOver);
+        this.accumulated.keySet().removeIf(scope -> scope instanceof Scope.Item item && isOver.test(streamOf(item)));
+        /* The streams that their items started are over, and nothing they wait for is left */
+        for (Slot stream : List.copyOf(this.live.keySet()))
+        {
+            if (!streams.contains(stream) && isOver.test(stream))
+                this.toClose(stream, this.live.remove(stream));
+        }
         for (Slot stream : streams)
         {
             var live = this.live.get(stream);
@@ -279,6 +287,14 @@ public final class Generators implements AutoCloseable
     }
 
     /**
+     * @return how many streams, items and scopes it still knows something of, for tests
+     */
+    int size()
+    {
+        return Stream.of(this.live, this.callbacks, this.accumulated, this.keepers, this.held, this.undone).mapToInt(Map::size).sum();
+    }
+
+    /**
      * An item closed, and nothing holds its values: it is done, unless it was accumulated, along with the items of its own
      * streams that were accumulated in it.
      */
@@ -313,7 +329,7 @@ public final class Generators implements AutoCloseable
 
             var stream = streamOf(callback.item());
             if (this.undone.containsKey(stream))
-                this.done(this.undone.get(stream), callback.item().index());
+                this.done(stream, callback.item().index());
             Optional.ofNullable(this.live.get(stream)).ifPresent(live -> {
                 live.pending--;
                 this.closeIfOver(stream, live);
@@ -321,9 +337,12 @@ public final class Generators implements AutoCloseable
         }
     }
 
-    private void done(NavigableMap<Long, List<Scope.Item>> undone, long index) throws StepFailure
+    private void done(Slot stream, long index) throws StepFailure
     {
+        var undone = this.undone.get(stream);
         var kept = undone.remove(index);
+        if (undone.isEmpty())
+            this.undone.remove(stream);
         var before = undone.lowerEntry(index);
         if (before != null)
             before.getValue().addAll(kept);
@@ -346,6 +365,14 @@ public final class Generators implements AutoCloseable
     {
         if (live.generator instanceof AutoCloseable closeable)
             this.closings.add(new Closing(stream, closeable));
+    }
+
+    /**
+     * @return whether the stream is one of those, or an item of one started it, directly or not
+     */
+    private static boolean isFrom(Slot stream, Predicate<Slot> streams)
+    {
+        return streams.test(stream) || stream.scope() instanceof Scope.Item item && isFrom(streamOf(item), streams);
     }
 
     /**
