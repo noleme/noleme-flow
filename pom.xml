@@ -36,7 +36,7 @@
         <maven-compiler.version>3.16.0</maven-compiler.version>
         <!-- At least 3.6: older versions can't read a Java 25 module-info.class and silently run the tests on the classpath -->
         <maven-surefire.version>3.7.0</maven-surefire.version>
-        <maven-source.version>3.3.1</maven-source.version>
+        <maven-source.version>3.5.0</maven-source.version>
         <maven-javadoc.version>3.12.0</maven-javadoc.version>
         <flatten.version>1.10.1</flatten.version>
         <maven-gpg.version>3.2.8</maven-gpg.version>
