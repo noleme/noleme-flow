@@ -114,6 +114,7 @@ public final class WindowAccumulator<I, O> extends SimpleNode<BiTransformer<Inst
      *
      * @return this node
      */
+    @Override
     public WindowAccumulator<I, O> nonFatal()
     {
         return this.nonFatal(_ -> {});
@@ -126,6 +127,7 @@ public final class WindowAccumulator<I, O> extends SimpleNode<BiTransformer<Inst
      *                it can throw the {@linkplain DeadLetter#cause() cause} it's given, if that one has to stop everything
      * @return this node
      */
+    @Override
     public WindowAccumulator<I, O> nonFatal(Loader<DeadLetter<Collection<I>>> letters)
     {
         this.absorb(letters);

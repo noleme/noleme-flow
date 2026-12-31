@@ -274,7 +274,7 @@ As for a [`join`](/doc/02-dag-building.md#join), the other node has to be part o
 Unlike a `join`, the step still runs if that node was interrupted, here because the status couldn't be read: without a value to look at, the branch doesn't take anything and the next one is tried.
 
 A branch can also provide what the step couldn't, in which case [`or`](#or) brings it back to the rest of the flow.
-This is easier with `failures`, which does the same as `onError(branch)` but returns the first node of the branch:
+This is easier with `failures`, which has the same forms as `onError` but returns the first node of the branch instead of taking a function:
 
 ```java
 var prices = orders.pipe(client::fetchPrice);
