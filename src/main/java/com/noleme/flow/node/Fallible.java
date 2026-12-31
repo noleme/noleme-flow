@@ -19,36 +19,39 @@ import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
- * A node whose failures can go to a branch of their own, instead of failing the run.
+ * A node whose failures can be handled by the flow itself, instead of stopping the run.
  * <p>
- * Each {@code onError(…)} adds a branch, for some failures or for all. They are tried in the order they are said, and the
- * first one that matches takes the failure. If none does, {@code nonFatal(…)} does, if the node has it: otherwise, the run
- * fails.
+ * Each call to {@code onError(…)} adds an error branch to the node, for all of its failures or for some of them. When its step
+ * fails, the branches are checked in the order they were added, and only the first one that matches the failure runs. If there
+ * is none, the failure goes to {@code nonFatal(…)} if it was called on the node, otherwise the run fails.
  * <p>
- * Each has a {@code failures(…)} that adds the same branch, and gives its first node instead. That's for going on from several
- * branches at once, or for coming back from one:
+ * {@code failures(…)} adds the same branches as {@code onError(…)}, but returns the first node of the branch. This makes it
+ * possible to merge several branches together, or to merge one of them back into the main flow:
  * {@code price.or(price.failures().pipe(letter -> catalogue.find(letter.value())))}.
  * <p>
- * The branch starts from what the step was given, and why it failed. It runs where the step does: once per item, in a stream,
- * and the item isn't over before its branch is. What depends on the step is skipped, as for an interruption:
- * {@link FlowOut#orElse orElse} and {@link FlowOut#or or} go on.
+ * The first node of a branch provides a {@link DeadLetter}, which holds the value the step was given, and the exception it
+ * threw. In a stream, the branch is a part of the item that failed, which isn't over until the branch is. Nodes that depend on
+ * the step are skipped, as they would be after an interruption, so {@link FlowOut#orElse orElse} and {@link FlowOut#or or} can
+ * provide another value.
  * <p>
- * Nothing in a branch that isn't taken runs, what would go on after a skip included. What joins or waits for something of a branch
- * is in it too. A failure in the branch is a failure as any other.
+ * If a branch isn't used, none of its nodes run, not even an {@code orElse}. A node that joins or waits for a node of the branch
+ * is a part of it as well. If a node of the branch fails, its failure is handled like that of any other node.
  * <p>
- * To say right after the step, and after {@code with(…)}: a branch is taken once the wrappers have given up. A step that
- * interrupts isn't a failure, neither is one that ends because the run is being stopped.
+ * These methods have to be called right after the step, and after {@code with(…)}, as failures are only handled once the
+ * wrappers have given up. An interruption isn't a failure, and neither is an exception that a step throws because the run is
+ * being stopped.
  *
- * @param <I> what the step is given: {@link DeadLetter#value()} tells what that is for each kind
+ * @param <I> the type of the value given to the step, see {@link DeadLetter#value()}
  * @param <N> the type of the node
  */
 @Experimental
 public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permits Source, Pipe, Join, Sink, StreamJoin, WindowAccumulator
 {
     /**
-     * Sends every failure that no branch before this one takes to a branch.
+     * Adds an error branch that handles every failure that the previous branches don't.
      *
-     * @param branch binds the nodes of the branch to its start. Called once, at once
+     * @param branch receives the first node of the branch, and binds other nodes to it; it is called once, before this method
+     *               returns
      * @return this node
      */
     default N onError(Consumer<? super FlowOut<DeadLetter<I>>> branch)
@@ -57,9 +60,11 @@ public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permi
     }
 
     /**
-     * Sends the failures of a type to a branch, those of its subclasses included. An exception that another one wraps isn't
-     * looked for.
+     * Adds an error branch that handles exceptions of a given type, including its subclasses. Only the exception itself is
+     * checked, not its cause.
      *
+     * @param type the type of the exceptions to handle
+     * @param branch receives the first node of the branch, and binds other nodes to it
      * @return this node
      */
     default N onError(Class<? extends Exception> type, Consumer<? super FlowOut<DeadLetter<I>>> branch)
@@ -68,9 +73,11 @@ public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permi
     }
 
     /**
-     * Sends the failures that match to a branch.
+     * Adds an error branch that handles the exceptions satisfying a condition.
      *
-     * @param condition tells whether the branch takes a failure, on the thread of the step. If it fails, so does the run
+     * @param condition takes the exception, and returns whether the branch handles it; it is called on the thread that ran the
+     *                  step, and the run fails if it throws
+     * @param branch receives the first node of the branch, and binds other nodes to it
      * @return this node
      */
     default N onError(Transformer<Exception, Boolean> condition, Consumer<? super FlowOut<DeadLetter<I>>> branch)
@@ -79,9 +86,12 @@ public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permi
     }
 
     /**
-     * Does the same, from what the step was given too.
+     * Adds an error branch that handles the failures satisfying a condition on the value the step was given, the exception, or
+     * both.
      *
-     * @param condition is given what the step was, then why it failed
+     * @param condition takes the value the step was given and the exception, and returns whether the branch handles the failure;
+     *                  it is called on the thread that ran the step, and the run fails if it throws
+     * @param branch receives the first node of the branch, and binds other nodes to it
      * @return this node
      */
     default N onError(BiTransformer<I, Exception, Boolean> condition, Consumer<? super FlowOut<DeadLetter<I>>> branch)
@@ -90,13 +100,17 @@ public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permi
     }
 
     /**
-     * Sends the failures to a branch if the value of another node matches: to a backup that is up, for instance.
+     * Adds an error branch that handles every failure, provided that the value of another node satisfies a condition, e.g. if a
+     * backup service is available.
      * <p>
-     * As for a join, that node runs in the same item, in an item that contains it, or once per run. The step waits for it, even if
-     * it then doesn't fail. If that node was skipped, it has no value: the step still runs, and the branch takes nothing.
+     * As for a join, the other node has to run in the same item, in an item that contains it, or once per run. The step always
+     * waits for it, even though its value is only used if the step fails. If the other node is skipped, the step still runs, but
+     * this branch is ignored.
      *
-     * @param other the node whose value the condition looks at
-     * @param condition tells whether the branch takes the failure, on the thread of the step. If it fails, so does the run
+     * @param other the node whose value is checked
+     * @param condition takes the value of the other node, and returns whether the branch handles the failure; it is called on the
+     *                  thread that ran the step, and the run fails if it throws
+     * @param branch receives the first node of the branch, and binds other nodes to it
      * @return this node
      */
     default <C> N onError(FlowOut<C> other, Transformer<C, Boolean> condition, Consumer<? super FlowOut<DeadLetter<I>>> branch)
@@ -159,15 +173,17 @@ public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permi
     }
 
     /**
-     * Has the failures that no branch takes skip what depends on this step, instead of failing the run.
+     * Turns the failures that no error branch handles into interruptions: the nodes that depend on this one are skipped, and the
+     * run goes on.
      *
      * @return this node
      */
     N nonFatal();
 
     /**
-     * Does the same, and tells of each failure.
+     * Same as {@link #nonFatal()}, and passes each of these failures to a loader.
      *
+     * @param letters receives the failures, possibly for several items at once; the run fails if it throws
      * @return this node
      */
     N nonFatal(Loader<DeadLetter<I>> letters);

@@ -1,10 +1,10 @@
 package com.noleme.flow;
 
 /**
- * What a step failed on, and why: {@code nonFatal(…)} gives it to a loader.
+ * The failure of a step, as provided to an error branch by {@code onError(…)}, or to a loader by {@code nonFatal(…)}.
  *
- * @param value what the step was given. Of a join, that's the value of the node it's called on, and of an accumulation by
- *              window, its items. Null for a step that is given nothing, such as a source
- * @param cause what the step threw
+ * @param value the value the step was given. For a join, it's the value of the node it was called on, and for an accumulation by
+ *              window, it's the items of the window. It is null if the step isn't given anything, e.g. for a source
+ * @param cause the exception thrown by the step
  */
 public record DeadLetter<T>(T value, Exception cause) {}

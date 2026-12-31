@@ -7,45 +7,52 @@ import com.noleme.flow.io.output.Output;
 import java.time.Duration;
 
 /**
- * A run that was {@linkplain FlowRuntime#start started}, and goes on by itself. Any thread can use it.
+ * A run that was {@linkplain FlowRuntime#start started} in the background. Its methods can be called from any thread.
  */
 @Experimental
 public interface RunningFlow
 {
     /**
-     * Has the run finish what it took, and take nothing more. Returns at once.
+     * Asks the run to finish what it has started, and returns immediately. The run then succeeds:
      * <ul>
-     *     <li>What runs and is {@link Endable} is told: generators, and what steps opened. The rest goes on to its own end.</li>
-     *     <li>What generators gave goes through all of its steps, and accumulations run with it.</li>
-     *     <li>A part of the flow of which nothing has started, and that has nothing to do with the others, is left out: the
-     *     output has nothing of it.</li>
+     *     <li>Generators and opened resources are notified if they are {@link Endable}, so that they can end early. The other
+     *     generators keep going until their last item.</li>
+     *     <li>Items that were already read go through all of their remaining steps, and accumulators run as usual.</li>
+     *     <li>If the flow has several parts that aren't connected to each other, those that haven't started yet are skipped, and
+     *     the values they would have collected are absent from the output.</li>
      * </ul>
-     * The run then succeeds. A generator that is waiting for its next item is waited for.
+     * The run can't end while a generator is waiting for its next item.
      */
     void end();
 
     /**
-     * Same as {@link #end()}, then waits for the run to be over. It's {@linkplain #interrupt() interrupted} if that takes longer
-     * than {@code atMost}, or if the calling thread is, whose interrupt flag is then set again. Steps still have to return, and
-     * what is open to be closed.
+     * Same as {@link #end()}, but waits for the run to be over. The run is {@linkplain #interrupt() interrupted} if it takes
+     * longer than {@code atMost}, or if the calling thread is interrupted while waiting, in which case the interrupt flag of
+     * this thread is set again.
+     * <p>
+     * This method can take longer than {@code atMost}, as steps still have to return once they are interrupted, and open
+     * resources have to be closed. Once it returns, nothing is running in the background anymore.
      *
-     * @return whether it ended by itself. Either way, nothing of it runs any more
-     * @throws IllegalStateException if a step of this run calls it, as it would wait for itself. It can call {@link #end()}
+     * @param atMost how long the run can take before it's interrupted
+     * @return true if the run ended by itself, false if it had to be interrupted
+     * @throws IllegalStateException if it's called by a step of this run, which would be waiting for itself; such a step can call
+     *                               {@link #end()} instead
      */
     boolean end(Duration atMost);
 
     /**
-     * Stops the run where it is: the steps that are running are interrupted, no other starts, and the run fails. What wasn't done
-     * is left for another run. Returns at once.
+     * Interrupts the run, and returns immediately. The steps that are running are interrupted, no other step starts, and the run
+     * fails. Items that aren't done are left for another run.
      */
     void interrupt();
 
     /**
-     * Waits for the run to be over.
+     * Waits for the run to be over, and returns its output.
      *
-     * @throws RunException as {@link FlowRuntime#run} does
-     * @throws InterruptedException if the calling thread is interrupted. The run goes on
-     * @throws IllegalStateException if a step of this run calls it, as it would wait for itself
+     * @return the output of the run
+     * @throws RunException if the run failed, like {@link FlowRuntime#run} would
+     * @throws InterruptedException if the calling thread is interrupted while waiting, which doesn't affect the run
+     * @throws IllegalStateException if it's called by a step of this run, which would be waiting for itself
      */
     Output output() throws RunException, InterruptedException;
 }

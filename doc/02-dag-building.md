@@ -192,13 +192,16 @@ A few things to keep in mind:
 
 ### Ending a Long Step (Experimental)
 
-Some steps take long, but have something to give before they are done, e.g. when training a model or looking for the best route.
-If what they use was opened and is `Endable`, it is told when [the run has to end](/doc/04-runtime-management.md#starting-a-run-experimental), and the step can return what it has:
+Some steps take a long time, but could return a partial result before they are done, e.g. when training a model or looking for the best route.
+When [the run has to end](/doc/04-runtime-management.md#starting-a-run-experimental), this is usually better than waiting for them to complete.
+
+In order to do this, a step has to use an opened resource that implements `Endable`.
+The runtime calls the `end` method of the resource when the run has to end, and the resource can then tell the step to return what it has so far:
 
 ```java
 public class Trainer implements Endable, AutoCloseable
 {
-    private volatile boolean isEnding; // end() is called by another thread, while train() runs
+    private volatile boolean isEnding; // end() is called from another thread, while train() is running
 
     public Model train(List<Row> rows)
     {
@@ -222,21 +225,21 @@ public class Trainer implements Endable, AutoCloseable
 var saved = Flow
     .open(Trainer::new)
     .join(rows, Trainer::train)
-    .sink(models::save) // the model as it was by then
+    .sink(models::save) // saves the model, even if its training was cut short
 ;
 ```
 
-The nodes that follow run with that result, as they would with a complete one.
-If it isn't worth keeping, the step can [interrupt](/doc/03-control-flow-interruption.md#from-an-actor) instead, and what follows is skipped.
+The partial result goes through the downstream nodes like any other value.
+If it isn't worth keeping, the step can [interrupt its branch](/doc/03-control-flow-interruption.md#from-an-actor) instead, and downstream nodes are skipped.
 
 A few things to keep in mind:
-* `end` is called once at most, and never after `close`
-* what is opened once the run has to end is told before anything uses it
-* if `end` throws, this is logged, and the step goes on until it's done
+* `end` is called at most once, and never after `close`
+* if a resource is opened after the run was asked to end, `end` is called before any node uses it
+* if `end` throws an exception, it is only logged, and the step runs until it's done
 
-> 🚨 Each run has to open its own: a run that ends would otherwise end the others.
-> This is why an actor can't be `Endable` itself, `.pipe(new Trainer())` makes the compilation throw a `CompilationException`.
-> The compiler only sees the actor though: with a `Trainer` created outside of the flow, `.pipe(trainer::train)` goes unnoticed, and nothing tells it that a run has to end.
+> 🚨 Each run has to open its own instance, otherwise ending one run would also end the others.
+> This is why actors can't implement `Endable` themselves: if one does, the compilation throws a `CompilationException`.
+> The compiler can't detect everything though: if you create a `Trainer` outside of the flow, `.pipe(trainer::train)` compiles, but the `end` method of this `Trainer` is never called.
 
 ## Collecting Data
 

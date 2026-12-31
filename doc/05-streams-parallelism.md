@@ -260,7 +260,7 @@ For the results of a window it has to be the latter, as [the first one is the co
 There are a few things to keep in mind:
 * a callback has to be quick and thread-safe, as it runs on the runtime's own thread, possibly at the same time as `next` ; in the example above it only records the message, and the generator does the rest from `next` and `close`
 * `close` is called after the last callback, and an exception thrown by a callback makes the run fail
-* an item that always fails would make every run fail in turn, calling [`nonFatal`](/doc/03-control-flow-interruption.md#nonfatal) on the step that fails is a way out: the item is interrupted, hence done ; [`onError`](/doc/03-control-flow-interruption.md#onerror-experimental) can send it to another queue instead, and it's done once it is there
+* an item that always fails would make every run fail in turn, calling [`nonFatal`](/doc/03-control-flow-interruption.md#nonfatal) on the step that fails is a way out: the item is interrupted, hence done ; you can also send it to another queue with [`onError`](/doc/03-control-flow-interruption.md#onerror-experimental), in which case it is done once that queue has received it
 * accumulating an endless stream keeps all of its items from being done until the run ends, you will want to end it with a `sink` instead
 
 ### Starting Over Within a Run
@@ -313,8 +313,8 @@ This only loses nothing if everything that was dropped comes again, which is why
 
 ### Ending Early (Experimental)
 
-A generator that reads a queue goes on until someone [ends the run](/doc/04-runtime-management.md#starting-a-run-experimental).
-It is told about it if it implements `Endable`, and decides what comes next:
+A generator that reads from a queue keeps going until you [end the run](/doc/04-runtime-management.md#starting-a-run-experimental).
+If it implements `Endable`, the runtime then calls its `end` method, and the generator can decide how to stop:
 
 ```java
 public class QueueGenerator implements Generator<Message>, Endable, AutoCloseable
@@ -341,16 +341,17 @@ public class QueueGenerator implements Generator<Message>, Endable, AutoCloseabl
 }
 ```
 
-`end` is called once at most, right before `next` and by the same thread, so there is nothing to synchronize.
+`end` is called at most once, right before a call to `next` and from the same thread, so you don't have to synchronize anything.
 
 A few things to keep in mind:
-* if the generator took something that it can't give back, e.g. a batch of messages, it should provide the rest of it before it stops
-* `Next.stop()` leaves [the windows that are still open](/doc/09-time-and-windows.md#stopping-and-starting-again) to the next run, whereas `Next.end()` gives them as they are
-* a generator that isn't `Endable` goes on to its own end, which is what you want for a file ; if it has no end, only an interrupt can stop the run
-* nothing is told while `next` waits, so its timeout should be short ; if there can't be one, have it read from a connection that was [opened](/doc/02-dag-building.md#ending-a-long-step-experimental) and is `Endable`, as that one is told at any time and can wake it up
-* if `end` throws, the run fails
+* if the generator holds items that it can't give back to its source, e.g. a batch of messages it has already received, it should provide all of them before it stops
+* with `Next.stop()`, [windows that are still open](/doc/09-time-and-windows.md#stopping-and-starting-again) are left to the next run, whereas `Next.end()` closes them with the items they have so far
+* a generator that isn't `Endable` keeps going until its last item, which is what you want for a file ; if there is no last item, its stream needs an [`until`](#until), otherwise you will have to interrupt the run
+* `end` can't be called while `next` is waiting for an item, so `next` should use a short timeout
+* if you can't set a timeout, have the generator read from a connection that was [opened](/doc/02-dag-building.md#ending-a-long-step-experimental) and implements `Endable`: the `end` method of an opened resource can be called at any time, so it can make `next` return
+* if `end` throws an exception, the run fails
 
-> 💡 A generator that wraps another one has to pass the call on, and should only be `Endable` if the other one is.
+> 💡 If your generator wraps another one, it should only implement `Endable` if the other one does, and pass the call to `end` on to it.
 
 ### Streams Within Streams
 
@@ -438,13 +439,13 @@ There are a few things to keep in mind:
 * with the `PipelineRuntime` they take turns, an item at a time, so a generator waiting for its next item delays the others and its timeout should be short
 * a run ends once the calls to its generators have returned, so a generator that waits for a minute may delay the end of the run by as much
 
-To stop a run from the outside without losing anything, [start it](/doc/04-runtime-management.md#starting-a-run-experimental) and call `end`.
+To stop a run from the outside without losing any item, launch it with [`start`](/doc/04-runtime-management.md#starting-a-run-experimental) and call `end`.
 
-You can also interrupt the thread that called `run`: the nodes that are running are interrupted, and no other one starts.
-It will throw a `RunException` once everything is closed, and the interrupt flag of the thread will be set again.
+You can also interrupt the thread that called `run`: the nodes that are running get interrupted, and no other node starts.
+Once everything is closed, `run` throws a `RunException`, and the interrupt flag of the thread is set again.
 
-An actor that catches the `InterruptedException`, e.g. in order to log it or to try again, has to set the flag again with `Thread.currentThread().interrupt()`: otherwise the `PipelineRuntime` doesn't know about it, and goes on with the next node.
-The run also has to wait for that actor to return: interrupting the thread again will interrupt it again.
+If an actor catches the `InterruptedException`, e.g. for logging it or trying again, it has to restore the flag by calling `Thread.currentThread().interrupt()`: without this, the `PipelineRuntime` can't know that it was interrupted, and moves on to the next node.
+The run also waits for this actor to return, but you can interrupt the thread again if it doesn't: the actor will be interrupted again as well.
 
 ## Parallel Runtime
 
