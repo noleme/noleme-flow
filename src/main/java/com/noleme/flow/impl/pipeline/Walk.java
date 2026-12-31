@@ -146,7 +146,7 @@ final class Walk
                 return;
             if (this.interruptions.isOutOfBranch(index))
             {
-                this.interruptions.block(index, from, to);
+                this.interruptions.leaveOut(index, from, to);
                 return;
             }
         }

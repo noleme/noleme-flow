@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -21,16 +22,20 @@ final class Requirements
     private Requirements() {}
 
     /**
+     * @param branches for each step that goes on after skips, and is in error branches, what starts those
      * @throws CompilationException if a required step runs in a stream that doesn't enclose the waiting step, and one of
      *                              the two has no time, or if an error branch depends on such a step
      */
-    static Map<NodeId, List<Requirement>> of(StepGraph graph, Scopes scopes, Times times)
+    static Map<NodeId, List<Requirement>> of(StepGraph graph, Scopes scopes, Times times, Map<NodeId, Set<Set<NodeId>>> branches)
     {
         Map<NodeId, List<Requirement>> requirements = new HashMap<>();
         for (NodeId id : graph.order())
         {
             checkOthers(graph, id, scopes);
-            requirements.put(id, Stream.concat(graph.requirements().get(id).stream(), timeOf(graph.step(id), scopes, times))
+            /* What goes on after a skip has to know whether its branch is taken, which may take longer than the skip */
+            var starts = branches.getOrDefault(id, Set.of()).stream().flatMap(Set::stream);
+            requirements.put(id, Stream.of(graph.requirements().get(id).stream(), timeOf(graph.step(id), scopes, times), starts)
+                .flatMap(required -> required)
                 .distinct()
                 .map(required -> of(graph.step(id), required, scopes, times))
                 .toList()

@@ -51,6 +51,14 @@ final class Interruptions
     }
 
     /**
+     * Blocks a step that is out of its branch, along with those that wait for it.
+     */
+    void leaveOut(int index, int from, int to)
+    {
+        this.block(new int[] { index }, index, from, to);
+    }
+
+    /**
      * @param first the steps to block, along with those that wait for them
      * @param ended the step they waited for
      */
@@ -72,11 +80,16 @@ final class Interruptions
     }
 
     /**
-     * @return whether the step would go on after a skip, but is in error branches of which none is taken
+     * @return whether the step would go on after a skip, but is in error branches that aren't taken
      */
     boolean isOutOfBranch(int index)
     {
-        return IntStream.of(this.layout.starts[index]).allMatch(this::isBlocked);
+        for (int[] starts : this.layout.starts[index])
+        {
+            if (IntStream.of(starts).noneMatch(this::isBlocked))
+                return false;
+        }
+        return true;
     }
 
     boolean isBlocked(int index)

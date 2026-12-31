@@ -63,7 +63,7 @@ final class Users
         Map<NodeId, Set<NodeId>> users = new HashMap<>();
         /* A stream made from the failures of another doesn't keep it going */
         sources.forEach((stream, from) -> from.stream()
-            .skip(this.branches.isOfFailures(stream) ? 1 : 0)
+            .skip(this.isMadeFromFailures(stream) ? 1 : 0)
             .forEach(source -> users.computeIfAbsent(source, _ -> new HashSet<>()).add(stream))
         );
         for (var relation : this.relations.all())
@@ -80,6 +80,14 @@ final class Users
     }
 
     /**
+     * @return whether a stream is made from what another one failed on, which is then the first of its sources
+     */
+    private boolean isMadeFromFailures(NodeId stream)
+    {
+        return !this.relations.sources().get(stream).isEmpty() && this.branches.isOfFailures(this.graph.step(stream).inputs().getFirst());
+    }
+
+    /**
      * @return the streams that have a life of their own
      */
     private Set<NodeId> withLives(Map<NodeId, Set<NodeId>> users)
@@ -92,7 +100,7 @@ final class Users
             if (!lives.contains(stream) && !users.getOrDefault(stream, Set.of()).isEmpty())
                 continue;
             lives.add(stream);
-            if (!sources.get(stream).isEmpty() && !this.branches.isOfFailures(stream))
+            if (!sources.get(stream).isEmpty() && !this.isMadeFromFailures(stream))
                 lives.add(sources.get(stream).getFirst());
         }
         return lives;
@@ -117,7 +125,7 @@ final class Users
         Set<NodeId> streams = new HashSet<>();
         for (NodeId id : this.graph.order())
         {
-            if (this.scopes.isRoot(id) || this.branches.isIn(id))
+            if (this.scopes.isRoot(id) || this.branches.isOfFailures(id))
                 continue;
             var dependents = this.graph.dependents().get(id).stream().filter(dependent -> !(this.graph.step(dependent) instanceof Step.Caught)).toList();
             boolean isLast = dependents.isEmpty() && !read.contains(id);

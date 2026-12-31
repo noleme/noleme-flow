@@ -39,8 +39,6 @@ final class Order
      */
     static List<Unit> of(StepGraph graph, Scopes scopes, Map<NodeId, NodeId> groups)
     {
-        /* Two streams can wait for each other, which no level sees: an error branch may depend on a node that was made after its step */
-        sort(graph.requirements(), graph.rank());
         return new Order(graph, scopes, groups).level(List.of(), graph.steps().keySet());
     }
 

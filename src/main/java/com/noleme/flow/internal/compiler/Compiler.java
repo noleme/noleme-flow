@@ -35,12 +35,13 @@ public final class Compiler
 
         var times = Times.of(graph, scopes);
         var relations = new Relations(graph, scopes, times);
-        var requirements = Requirements.of(graph, scopes, times);
-        relations.addWaits(requirements);
         var branches = new Branches(graph, scopes);
+        var branched = branches.ofThoseThatGoOn();
+        var requirements = Requirements.of(graph, scopes, times, branched);
+        relations.addWaits(requirements);
         var users = Users.of(graph, scopes, relations, branches);
 
         var order = Order.of(graph, scopes, relations.groups());
-        return new CompiledFlow(graph.steps(), order, requirements, graph.dependents(), scopes.generators(), scopes.enclosing(graph), graph.consumers(), graph.stops(), users, times.byStream(), graph.onErrors(), branches.ofThoseThatGoOn(graph));
+        return new CompiledFlow(graph.steps(), order, requirements, graph.dependents(), scopes.generators(), scopes.enclosing(graph), graph.consumers(), graph.stops(), users, times.byStream(), graph.onErrors(), branched);
     }
 }

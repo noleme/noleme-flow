@@ -180,7 +180,7 @@ class RandomSkipsTest
                     }).nonFatal();
                     this.tell(name, node, step.streams, step.after, step::isTaken, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest).map(i -> i + 1), step.name + " + 1, which fails if it's " + rest + " modulo 3");
                 }
-                case 3 -> this.tell(name, step.node.join(other.node, Integer::sum), inner.streams, both, step::isTaken, item -> step.of(item).flatMap(left -> other.of(item).map(right -> left + right)), step.name + " + " + other.name);
+                case 3 -> this.tell(name, step.node.join(other.node, Integer::sum), inner.streams, both, item -> step.isTaken(item) && other.isTaken(item), item -> step.of(item).flatMap(left -> other.of(item).map(right -> left + right)), step.name + " + " + other.name);
                 case 4, 5 -> this.tell(name, step.node.or(other.node), inner.streams, both, item -> step.isTaken(item) || other.isTaken(item), item -> step.of(item).or(() -> other.of(item)), step.name + " or " + other.name);
                 case 6 -> {
                     int value = this.random.nextInt(10);
@@ -200,7 +200,7 @@ class RandomSkipsTest
                         this.tell(name, step.node.waitFor(other.node), step.streams, both, step::isTaken, step::of, step.name + " waitFor all of " + other.name);
                         return;
                     }
-                    this.tell(name, step.node.waitFor(other.node), step.streams, both, step::isTaken, item -> step.of(item).filter(_ -> other.of(item).isPresent()), step.name + " waitFor " + other.name);
+                    this.tell(name, step.node.waitFor(other.node), step.streams, both, item -> step.isTaken(item) && other.isTaken(item), item -> step.of(item).filter(_ -> other.of(item).isPresent()), step.name + " waitFor " + other.name);
                 }
                 case 8 -> {
                     if (step.streams.size() == 3)

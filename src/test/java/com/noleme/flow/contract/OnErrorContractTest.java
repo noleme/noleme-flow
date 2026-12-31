@@ -42,6 +42,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BinaryOperator;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -357,6 +358,85 @@ class OnErrorContractTest
         Assertions.assertEquals(range(1, 40).stream().filter(i -> i % 3 != 0 && i % 5 != 0).collect(Collectors.toSet()), this.written);
     }
 
+    /* What needs something of a branch is in it, whichever way it takes it: there is no fallback for the items that didn't fail */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testWhatJoinsABranch(Runtimes runtime) throws Exception
+    {
+        List<BinaryOperator<FlowOut<Integer>>> shapes = List.of(
+            (item, failed) -> failed.join(item, (_, i) -> i),
+            (item, failed) -> item.join(failed, (i, _) -> i),
+            (item, failed) -> failed.waitFor(item),
+            (item, failed) -> item.waitFor(failed),
+            (item, failed) -> item.waitFor(item, failed.pipe(i -> i)),
+            (item, failed) -> item.join(item.join(failed, (i, _) -> i), (i, _) -> i)
+        );
+        for (var shape : shapes)
+        {
+            this.told.clear();
+            var items = Flow.stream(() -> new IterableGenerator<>(range(1, 10))).setMaxParallelism(4);
+            var both = shape.apply(items, items.pipe(failingOn(3)).failures().pipe(DeadLetter::value));
+            both.interruptIf(i -> i == 6).orElse(() -> -1).sink(i -> this.told.add("" + i));
+            both.stream(i -> new IterableGenerator<>(List.of(i))).accumulate(all -> List.copyOf(all)).sink(all -> this.told.add("" + all));
+            runtime.run(items);
+            Assertions.assertEquals(Set.of("3", "-1", "9", "[3]", "[6]", "[9]"), this.told, "shape " + shapes.indexOf(shape));
+        }
+    }
+
+    /* What needs two branches is only there if both are taken, and what needs any of two if one is */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testWhatNeedsSeveralBranches(Runtimes runtime) throws Exception
+    {
+        var items = Flow.stream(() -> new IterableGenerator<>(range(1, 61))).setMaxParallelism(4);
+        var two = items.pipe(failingOn(2)).failures().pipe(DeadLetter::value);
+        var three = items.pipe(failingOn(3)).failures().pipe(DeadLetter::value);
+        var five = items.pipe(failingOn(5)).failures().pipe(DeadLetter::value);
+        items.join(two, (i, _) -> i).join(three, (i, _) -> i).interruptIf(i -> i == 12).orElse(() -> 0).sink(i -> this.told.add("both " + i));
+        two.or(three).join(five, (i, _) -> i).interruptIf(i -> i == 10).orElse(() -> 0).sink(i -> this.told.add("any " + i));
+        runtime.run(items);
+
+        Set<String> expected = new TreeSet<>();
+        range(1, 61).stream().filter(i -> i % 6 == 0).forEach(i -> expected.add("both " + (i == 12 ? 0 : i)));
+        range(1, 61).stream().filter(i -> i % 5 == 0 && (i % 2 == 0 || i % 3 == 0)).forEach(i -> expected.add("any " + (i == 10 ? 0 : i)));
+        Assertions.assertEquals(expected, new TreeSet<>(this.told));
+    }
+
+    /* Waiting for a whole stream isn't needing what is in it, so it isn't being in the branch that opens it */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testWaitingForAStreamOfABranch(Runtimes runtime) throws Exception
+    {
+        var fallbacks = new AtomicInteger();
+        var items = Flow.stream(() -> new IterableGenerator<>(range(0, 20))).setMaxParallelism(4);
+        var parts = items.pipe(failingOn(2)).failures().stream(_ -> new IterableGenerator<>(range(0, 3)));
+        items.waitFor(parts).interrupt().orElse(() -> -1).sink(_ -> fallbacks.incrementAndGet());
+        runtime.run(items);
+
+        Assertions.assertEquals(20, fallbacks.get());
+    }
+
+    /* The other side of a join is skipped long before the step fails: what goes on after that waits to know */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testASkipBeforeTheFailure(Runtimes runtime) throws Exception
+    {
+        var fallbacks = new AtomicInteger();
+        var sizes = new AtomicInteger();
+        var items = Flow.stream(() -> new IterableGenerator<>(range(0, 6))).setMaxParallelism(3);
+        var failed = items.pipe(i -> {
+            Thread.sleep(10);
+            return failingOn(2).transform(i);
+        }).failures();
+        var skipped = items.interrupt();
+        failed.join(skipped, (_, i) -> i).orElse(() -> -1).sink(_ -> fallbacks.incrementAndGet());
+        skipped.waitFor(failed).stream(i -> new IterableGenerator<>(List.of(i))).accumulate(Collection::size).sink(_ -> sizes.incrementAndGet());
+        runtime.run(items);
+
+        Assertions.assertEquals(3, fallbacks.get());
+        Assertions.assertEquals(3, sizes.get());
+    }
+
     /* A branch is a part of the flow as any other: it can fail, and say what to do then */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
@@ -567,15 +647,20 @@ class OnErrorContractTest
     {
         var next = new AtomicInteger();
         List<Node> reports = new ArrayList<>();
-        var rates = Flow.stream(() -> (Generator<Integer>) () -> {
+        var read = Flow.stream(() -> (Generator<Integer>) () -> {
                 Thread.sleep(1);
                 return Next.item(next.getAndIncrement());
             })
             .timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO))
+        ;
+        var rates = read
             .pipe(failingOn(2))
             .onError(errors -> {
                 errors.sink(this.tell("rate"));
                 errors.accumulate(Window.tumbling(Duration.ofSeconds(1000)), (_, all) -> all.size()).sink(_ -> {});
+                read.join(errors, (rate, _) -> rate).sink(_ -> {});
+                errors.interrupt().or(errors).sink(_ -> {});
+                read.waitFor(errors).accumulate(Window.tumbling(Duration.ofSeconds(1000)), (_, all) -> all.size()).sink(_ -> {});
                 reports.add(errors.accumulate(Collection::size).collect("failures"));
             })
         ;
@@ -590,6 +675,33 @@ class OnErrorContractTest
 
         Assertions.assertEquals(Set.copyOf(range(0, 5)), this.written);
         Assertions.assertEquals(this.told.size(), output.get("failures", Object.class));
+    }
+
+    /* What depends on a failure outside of the stream isn't about its failures: it keeps the stream going, as anything else done with
+       its items */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAStreamAndAFailureOutsideOfIt(Runtimes runtime) throws Exception
+    {
+        for (int shape = 0; shape < 3; shape++)
+        {
+            this.told.clear();
+            var failed = Flow.from(() -> fail()).failures();
+            var read = Flow.stream(() -> new IterableGenerator<>(range(0, 40)));
+            var rates = read.pipe(i -> {
+                Thread.sleep(1);
+                return failingOn(2).transform(i);
+            });
+            var report = switch (shape) {
+                case 0 -> read.join(failed, (i, _) -> i);
+                case 1 -> failed.join(read, (_, i) -> i);
+                default -> rates.failures().pipe(DeadLetter::value).or(read.join(failed, (i, _) -> i));
+            };
+            report.sink(i -> this.told.add("" + i));
+            rates.nonFatal();
+            runtime.run(Flow.stream(() -> new IterableGenerator<>(range(0, 2))).join(Window.soFar(rates), (i, _) -> i).sink(_ -> {}));
+            Assertions.assertEquals(40, this.told.size(), "shape " + shape);
+        }
     }
 
     /* The other way around: an endless stream that only serves a branch ends once no more failures can come */

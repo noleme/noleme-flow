@@ -30,6 +30,14 @@ public record OnError(List<Branch> branches, Optional<Loader<DeadLetter<Object>>
     }
 
     /**
+     * @return whether the step only waits for the other one in case it fails: it runs without its value, unless it's also given it
+     */
+    public boolean isOnlyFor(NodeId other, Step step)
+    {
+        return this.others.contains(other) && !step.inputs().contains(other);
+    }
+
+    /**
      * To call before {@link #branchOf}, if there are others.
      */
     public OnError given(Map<NodeId, Object> values)

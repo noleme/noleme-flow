@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -181,16 +182,16 @@ final class Topology
     }
 
     /**
-     * @return what starts the error branches that the slot is in, if it would go on after a skip: it only runs if one of them
-     *         is taken
+     * @param isTaken whether an error branch is, given the slot that starts it, which has ended
+     * @return whether the slot would go on after a skip, but is in error branches that aren't taken
      */
-    List<Slot> branchesOf(Slot slot)
+    boolean isOutOfBranch(Slot slot, Predicate<Slot> isTaken)
     {
-        var starts = this.flow.branches().get(slot.step());
-        return starts == null ? List.of() : starts.stream()
+        var branches = this.flow.branches().get(slot.step());
+        return branches != null && branches.stream().noneMatch(starts -> starts.stream()
             .map(start -> new Slot(start, slot.scope().ancestor(this.flow.generatorOf(start))))
-            .toList()
-        ;
+            .allMatch(isTaken)
+        );
     }
 
     /**

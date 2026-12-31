@@ -131,6 +131,8 @@ class SchedulerReplayTest
             Case.of("error-branches", OptionalInt.empty(), errorBranches(3, 2)),
             Case.of("error-branches", OptionalInt.of(2), errorBranches(4, 2)),
             Case.of("error-branches-once", OptionalInt.empty(), errorBranchesOnce()),
+            Case.of("error-joins", OptionalInt.empty(), errorJoins(1, 1)),
+            Case.of("error-joins", OptionalInt.of(2), errorJoins(3, 2)),
             Case.of("timed-error-branches", OptionalInt.of(2), timedErrorBranches(3, 2)),
             Case.of("error-conditions", OptionalInt.empty(), errorConditions(2, 2)),
             Case.of("error-conditions", OptionalInt.of(2), errorConditions(3, 2)),
@@ -1228,6 +1230,26 @@ class SchedulerReplayTest
                 names.addAll(List.of("once-fallback-3", "once-sum-3"));
         }
         return new Part(ends, names);
+    }
+
+    /**
+     * Failures joined with something else of their item, that is skipped, maybe long before the step fails. What goes on after that
+     * is only there for the items that failed, whichever side of the join they are on.
+     */
+    private static Part errorJoins(int items, int parallelism)
+    {
+        List<FlowOut<DeadLetter<Integer>>> errors = new ArrayList<>();
+        var numbers = Flow.from(() -> range(items)).name("joins-source").stream(IterableGenerator::new).setMaxParallelism(parallelism).name("joins-gen");
+        numbers.pipe(SchedulerReplayTest::failingInTwoWays).name("joins-fail").onError(IOException.class, errors::add).onError(errors::add);
+        var skipped = numbers.interrupt();
+        var sizes = skipped.waitFor(errors.get(0)).stream(i -> new IterableGenerator<>(range(i))).accumulate(Collection::size);
+
+        return new Part(List.of(
+            errors.get(0).join(skipped, (_, i) -> i).orElse(() -> 100).accumulate(List::copyOf).collect("joins-left"),
+            skipped.join(errors.get(1), (i, _) -> i).orElse(() -> 1_000).accumulate(List::copyOf).collect("joins-right"),
+            errors.get(0).join(errors.get(1), (_, _) -> 0).orElse(() -> 0).accumulate(List::copyOf).collect("joins-both"),
+            sizes.accumulate(List::copyOf).collect("joins-sizes")
+        ), List.of("joins-left", "joins-right", "joins-both", "joins-sizes"));
     }
 
     /**
