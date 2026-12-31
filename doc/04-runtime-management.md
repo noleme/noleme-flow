@@ -248,7 +248,7 @@ There are four events:
 
 There are a few things to know about `StepRan`:
 * nodes that don't run an actor aren't told, e.g. `waitFor`, `or`, `collect`, or an `orElse` that had its value
-* a failure that was absorbed by [`nonFatal`](/doc/03-control-flow-interruption.md#nonfatal) has the `INTERRUPTED` ending, with its error, whereas an `interruptIf` has no error
+* a failure that was absorbed by [`nonFatal`](/doc/03-control-flow-interruption.md#nonfatal), or went to a branch of [`onError`](/doc/03-control-flow-interruption.md#onerror-experimental), has the `INTERRUPTED` ending, with its error, whereas an `interruptIf` has no error
 * for a generator, it is one call to `next()`: a long one usually means that the source had nothing to give
 * `waited` is empty for a pipeline, where nothing waits
 

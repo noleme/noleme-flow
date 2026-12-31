@@ -4,6 +4,7 @@ import java.util.Optional;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Slot;
+import com.noleme.flow.internal.model.NodeId;
 import com.noleme.flow.internal.model.Step;
 
 import java.time.Instant;
@@ -30,6 +31,7 @@ public sealed interface Event
             case Outcome.Folded(var slot, _) -> new Folded(slot);
             case Outcome.Timed(var slot, _, var time) -> new Timed(slot, time);
             case Outcome.Interrupted(var slot, _) -> new Ended(slot, Ending.INTERRUPTED);
+            case Outcome.Caught(var slot, var start, _) -> new Caught(slot, start);
             case Outcome.Failed _ -> null;
             case Outcome.Generated(var slot, _, var next, var lane) -> new Activated(slot, switch (next) {
                 case Next.Item<?> _ -> Yield.ITEM;
@@ -55,6 +57,20 @@ public sealed interface Event
             Objects.requireNonNull(ending, "ending cannot be null");
             if (ending == Ending.BLOCKED || ending == Ending.ABANDONED)
                 throw new IllegalArgumentException("a slot that ran can't end " + ending + ": " + slot);
+        }
+    }
+
+    /**
+     * The slot's step failed, and an error branch takes that: what starts the branch has a value, and the slot is interrupted.
+     *
+     * @param start the {@link Step.Caught} that starts it
+     */
+    record Caught(Slot slot, NodeId start) implements Event
+    {
+        public Caught
+        {
+            Objects.requireNonNull(slot, "slot cannot be null");
+            Objects.requireNonNull(start, "start cannot be null");
         }
     }
 

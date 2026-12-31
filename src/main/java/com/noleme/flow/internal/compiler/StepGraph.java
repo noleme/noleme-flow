@@ -1,8 +1,7 @@
 package com.noleme.flow.internal.compiler;
 
-import com.noleme.flow.DeadLetter;
-import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.OnError;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.stream.StreamGenerator;
@@ -25,7 +24,7 @@ import java.util.Set;
  * @param requirements for each step, those it waits for
  * @param dependents for each step, those that wait for it
  * @param stops for each step that ends a stream, that stream's generator
- * @param letters for each step whose failures aren't fatal, what is told of them
+ * @param onErrors for each step whose failures aren't all fatal, what becomes of them
  */
 record StepGraph(
     List<NodeId> order,
@@ -34,7 +33,7 @@ record StepGraph(
     Map<NodeId, List<NodeId>> requirements,
     Map<NodeId, List<NodeId>> dependents,
     Map<NodeId, NodeId> stops,
-    Map<NodeId, Loader<DeadLetter<Object>>> letters
+    Map<NodeId, OnError> onErrors
 )
 {
     /**
@@ -55,7 +54,7 @@ record StepGraph(
         {
             graph.add(Steps.of(node, ids.get(node), ids::get), node.getRequirements().stream().map(ids::get).distinct().toList());
             graph.dependents.get(ids.get(node)).addAll(node.getRequiredBy().stream().map(ids::get).distinct().toList());
-            node.getLetters().ifPresent(letters -> graph.letters.put(ids.get(node), letters));
+            Steps.onErrorOf(node, ids::get).ifPresent(onError -> graph.onErrors.put(ids.get(node), onError));
             if (node instanceof StreamGenerator<?, ?> generator)
                 generator.getSignals().forEach(signal -> graph.stops.put(ids.get(signal), ids.get(generator)));
         }
@@ -118,18 +117,21 @@ record StepGraph(
     }
 
     /**
-     * @return how many steps consume each value, for those that have any. A match reads its values as windows do
+     * @return how many steps consume each value, for those that have any, those that only look at it if they fail included. A match
+     *         reads its values as windows do, and an error branch only starts for want of one
      */
     Map<NodeId, Integer> consumers()
     {
         Map<NodeId, Integer> consumers = new HashMap<>();
         for (Step step : this.steps.values())
         {
-            if (step instanceof Step.Match)
+            if (step instanceof Step.Match || step instanceof Step.Caught)
                 continue;
             for (NodeId input : step.inputs())
                 consumers.merge(input, 1, Integer::sum);
         }
+        for (OnError onError : this.onErrors.values())
+            onError.others().forEach(other -> consumers.merge(other, 1, Integer::sum));
         return consumers;
     }
 }

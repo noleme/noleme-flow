@@ -4,6 +4,7 @@ import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.definition.Opening;
 import com.noleme.flow.internal.model.CompiledFlow;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.OnError;
 import com.noleme.flow.internal.model.Requirement;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
@@ -19,6 +20,7 @@ import java.util.Optional;
 import java.util.Queue;
 import java.util.function.BiPredicate;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * A compiled flow laid out in arrays, so that a run never looks a step up by its id.
@@ -43,6 +45,12 @@ final class Layout
     final int[] segmentSizes;
     /* For each step, those of them that don't run once it is interrupted */
     final int[][] blocks;
+    /* For each step, what becomes of its failures: null if they all fail the run */
+    final OnError[] onErrors;
+    /* For each step, those that start its error branches: null if it has none */
+    final int[][] branches;
+    /* For each step that goes on after skips, and only runs if one of some error branches is taken, those that start them. None for those themselves, and null for any other */
+    final int[][] starts;
     /* For an accumulator, the index of its stream's generator */
     final int[] streams;
     /* For each generator, the accumulators that take the items of its stream one by one */
@@ -87,7 +95,10 @@ final class Layout
         this.consumers = order.stream().mapToInt(flow::consumersOf).toArray();
         this.waiters = waiters(flow, order, this.index, (_, _) -> true);
         /* What waits for a whole stream goes on, whatever its items did */
-        this.blocks = waiters(flow, order, this.index, (step, requirement) -> !(step.goesOnAfterSkips() || requirement instanceof Requirement.StreamClosed));
+        this.blocks = waiters(flow, order, this.index, (step, requirement) -> !(flow.goesOnWithout(step.id(), requirement.step()) || requirement instanceof Requirement.StreamClosed));
+        this.onErrors = order.stream().map(flow.onErrors()::get).toArray(OnError[]::new);
+        this.branches = Arrays.stream(this.onErrors).map(onError -> onError == null ? null : this.indices(onError.branches().stream().map(OnError.Branch::start))).toArray(int[][]::new);
+        this.starts = order.stream().map(id -> flow.steps().get(id) instanceof Step.Caught ? new int[0] : flow.branches().containsKey(id) ? this.indices(flow.branches().get(id).stream()) : null).toArray(int[][]::new);
         this.levels = order.stream().mapToInt(levels::get).toArray();
         this.segmentSizes = order.stream().mapToInt(id -> sizes.getOrDefault(id, 0)).toArray();
         this.stops = order.stream().mapToInt(id -> Optional.ofNullable(flow.stops().get(id)).map(this.index::get).orElse(-1)).toArray();
@@ -114,6 +125,11 @@ final class Layout
             if (unit instanceof Unit.Group group)
                 this.addGroup(group);
         }
+    }
+
+    private int[] indices(Stream<NodeId> steps)
+    {
+        return steps.mapToInt(this.index::get).toArray();
     }
 
     int indexOf(NodeId id)

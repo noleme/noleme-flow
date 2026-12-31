@@ -9,6 +9,7 @@ import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.execution.StepFailure;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.OnError;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.io.output.WriteableOutput;
 
@@ -110,6 +111,16 @@ final class RunValues
     }
 
     /**
+     * @return what becomes of a step's failures, if they don't all fail the run, with the values that it depends on
+     */
+    Optional<OnError> onError(Slot slot)
+    {
+        return Optional.ofNullable(this.uses.flow().onErrors().get(slot.step()))
+            .map(onError -> onError.others().isEmpty() ? onError : onError.given(this.heap.consumePresent(onError.others(), slot.scope())))
+        ;
+    }
+
+    /**
      * Keeps what a step returned, for those that read it.
      */
     void record(Outcome outcome) throws StepFailure
@@ -129,6 +140,7 @@ final class RunValues
             }
             case Outcome.Folded folded -> this.folded.put(folded.slot(), folded);
             case Outcome.Timed(var slot, var value, _) -> this.keep(slot, value);
+            case Outcome.Caught caught -> this.keep(caught.branch(), caught.letter());
             case Outcome.Interrupted _, Outcome.Failed _ -> {}
         }
     }

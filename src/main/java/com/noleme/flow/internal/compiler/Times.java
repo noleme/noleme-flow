@@ -41,7 +41,9 @@ record Times(Map<NodeId, NodeId> byStream, Set<NodeId> timed)
         Set<NodeId> timed = new HashSet<>();
         for (NodeId id : scopes.steps())
         {
-            if (!scopes.isRoot(id) && (graph.step(id) instanceof Step.ItemTime || graph.step(id).inputs().stream().anyMatch(timed::contains)))
+            /* What a step fails on has the time that the step was given: the one that tells it was given none */
+            var given = graph.step(id) instanceof Step.Caught(_, var from) ? graph.step(from).inputs() : graph.step(id).inputs();
+            if (!scopes.isRoot(id) && (graph.step(id) instanceof Step.ItemTime || given.stream().anyMatch(timed::contains)))
                 timed.add(id);
         }
         return new Times(byStream, timed);

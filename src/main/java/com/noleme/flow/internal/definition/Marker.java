@@ -1,12 +1,16 @@
 package com.noleme.flow.internal.definition;
 
+import com.noleme.flow.DeadLetter;
+import com.noleme.flow.FlowOut;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.actor.extractor.Extractor;
+import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * The actor of a node that passes its value through, and says something to the compiler.
@@ -51,4 +55,28 @@ public sealed interface Marker<O> extends Transformer<O, O>
      * Waits for a node of another stream, up to its own item's time plus {@code distance}.
      */
     record Held<O>(Duration distance) implements Marker<O> {}
+
+    /**
+     * Starts a branch with what the step before it failed on, if that branch takes the failure.
+     *
+     * @param type the failures it takes
+     * @param condition tells which ones of those, from what the step was given, or from the value of {@code other} if there is
+     *                  one; all of them without it
+     * @param other the node whose value the condition looks at
+     */
+    record Caught<I>(Class<? extends Exception> type, Optional<BiTransformer<?, Exception, Boolean>> condition, Optional<FlowOut<?>> other) implements Marker<DeadLetter<I>>
+    {
+        public Caught
+        {
+            Objects.requireNonNull(type, "type cannot be null");
+        }
+
+        /**
+         * @return whether nothing is left for a branch that comes after this one
+         */
+        public boolean covers(Caught<?> next)
+        {
+            return this.condition.isEmpty() && this.type.isAssignableFrom(next.type);
+        }
+    }
 }

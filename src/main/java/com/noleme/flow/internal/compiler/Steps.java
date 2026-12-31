@@ -13,6 +13,7 @@ import com.noleme.flow.internal.definition.Either;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.internal.model.EventTime;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.OnError;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.io.input.InputExtractor;
 import com.noleme.flow.io.output.Recipient;
@@ -48,6 +49,21 @@ final class Steps
         return node.getWrapper().map(wrapper -> new Wrapping(wrapper).around(step)).orElse(step);
     }
 
+    /**
+     * @return what becomes of the failures of the node's step, unless they all fail the run
+     */
+    static Optional<OnError> onErrorOf(Node node, Function<Node, NodeId> ids)
+    {
+        var branches = node.getRequiredBy().stream()
+            .<OnError.Branch>mapMulti((other, all) -> {
+                if (other instanceof Pipe<?, ?> pipe && pipe.getActor() instanceof Marker.Caught<?>(var type, var condition, var lookedAt))
+                    all.accept(new OnError.Branch(ids.apply(pipe), type, condition.map(Steps::erase), lookedAt.map(ids)));
+            })
+            .toList()
+        ;
+        return branches.isEmpty() && node.getLetters().isEmpty() ? Optional.empty() : Optional.of(new OnError(branches, node.getLetters()));
+    }
+
     private static Step unwrapped(Node node, NodeId id, Function<Node, NodeId> ids)
     {
         return switch (node) {
@@ -56,6 +72,7 @@ final class Steps
             case Source<?> source -> new Step.Extract(id, source.getActor());
             case Pipe<?, ?> pipe when pipe.getActor() instanceof Marker.Timed<?>(var time, var watermarks) -> new Step.ItemTime(id, erase(time), ids.apply(pipe.getSimpleUpstream()), watermarks);
             case Pipe<?, ?> pipe when pipe.getActor() instanceof Marker.Otherwise<?>(var fallback) -> new Step.FirstOf(id, List.of(ids.apply(pipe.getSimpleUpstream())), Optional.of(fallback));
+            case Pipe<?, ?> pipe when pipe.getActor() instanceof Marker.Caught<?> -> new Step.Caught(id, ids.apply(pipe.getSimpleUpstream()));
             case Pipe<?, ?> pipe -> new Step.Transform(id, erase(pipe.getActor()), ids.apply(pipe.getSimpleUpstream()));
             case StreamJoin<?, ?, ?> join -> new Step.Match(id, erase(join.getActor()), left(join, id, ids), right(join, id, ids), span(join.getWindow()), join.getMaxParallelism());
             case Join<?, ?, ?> join when join.getLookup().isPresent() -> lookup(join, join.getLookup().get(), id, ids);

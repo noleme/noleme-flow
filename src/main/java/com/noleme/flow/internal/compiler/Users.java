@@ -20,9 +20,11 @@ final class Users
     private final StepGraph graph;
     private final Scopes scopes;
     private final Relations relations;
+    private final Branches branches;
 
-    private Users(StepGraph graph, Scopes scopes, Relations relations)
+    private Users(StepGraph graph, Scopes scopes, Relations relations, Branches branches)
     {
+        this.branches = branches;
         this.graph = graph;
         this.scopes = scopes;
         this.relations = relations;
@@ -32,9 +34,9 @@ final class Users
      * @return for the generator of each stream without a life of its own, those of the streams that use it
      * @throws CompilationException if some of them only use each other: none would even start
      */
-    static Map<NodeId, List<NodeId>> of(StepGraph graph, Scopes scopes, Relations relations)
+    static Map<NodeId, List<NodeId>> of(StepGraph graph, Scopes scopes, Relations relations, Branches branches)
     {
-        return new Users(graph, scopes, relations).find();
+        return new Users(graph, scopes, relations, branches).find();
     }
 
     private Map<NodeId, List<NodeId>> find()
@@ -59,7 +61,11 @@ final class Users
     {
         var sources = this.relations.sources();
         Map<NodeId, Set<NodeId>> users = new HashMap<>();
-        sources.forEach((stream, from) -> from.forEach(source -> users.computeIfAbsent(source, _ -> new HashSet<>()).add(stream)));
+        /* A stream made from the failures of another doesn't keep it going */
+        sources.forEach((stream, from) -> from.stream()
+            .skip(this.branches.isOfFailures(stream) ? 1 : 0)
+            .forEach(source -> users.computeIfAbsent(source, _ -> new HashSet<>()).add(stream))
+        );
         for (var relation : this.relations.all())
         {
             var used = users.computeIfAbsent(relation.source(), _ -> new HashSet<>());
@@ -86,14 +92,15 @@ final class Users
             if (!lives.contains(stream) && !users.getOrDefault(stream, Set.of()).isEmpty())
                 continue;
             lives.add(stream);
-            if (!sources.get(stream).isEmpty())
+            if (!sources.get(stream).isEmpty() && !this.branches.isOfFailures(stream))
                 lives.add(sources.get(stream).getFirst());
         }
         return lives;
     }
 
     /**
-     * @return the streams with a step whose value goes to no other stream
+     * @return the streams with a step whose value goes to no other stream. Those of an error branch don't count: what is done
+     *         with its failures gives a stream no life of its own
      */
     private Set<NodeId> withEnds()
     {
@@ -110,9 +117,9 @@ final class Users
         Set<NodeId> streams = new HashSet<>();
         for (NodeId id : this.graph.order())
         {
-            if (this.scopes.isRoot(id))
+            if (this.scopes.isRoot(id) || this.branches.isIn(id))
                 continue;
-            var dependents = this.graph.dependents().get(id);
+            var dependents = this.graph.dependents().get(id).stream().filter(dependent -> !(this.graph.step(dependent) instanceof Step.Caught)).toList();
             boolean isLast = dependents.isEmpty() && !read.contains(id);
             boolean isAccumulated = dependents.stream().anyMatch(this.scopes::isRoot);
             if (this.graph.step(id) instanceof Step.Load || isLast || isAccumulated)

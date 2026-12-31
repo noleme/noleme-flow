@@ -228,6 +228,22 @@ public final class Heap implements AutoCloseable
     }
 
     /**
+     * As {@link #consume}, for several steps at once, some of which may have been skipped.
+     *
+     * @return the values of those that weren't
+     */
+    public Map<NodeId, Object> consumePresent(List<NodeId> steps, Scope scope)
+    {
+        Map<NodeId, Object> values = new HashMap<>();
+        for (NodeId step : steps)
+        {
+            if (this.has(step, scope))
+                values.put(step, this.consume(step, scope));
+        }
+        return values;
+    }
+
+    /**
      * Provides, to one consumer such as an accumulator, every value a step produced across some items of a stream, in
      * generation order. Each value counts that consumption, and goes away after its last consumer. Items
      * whose branch was interrupted have no value, and are left out.

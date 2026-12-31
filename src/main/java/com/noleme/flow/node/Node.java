@@ -14,7 +14,7 @@ import java.util.Optional;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/01
  */
-public sealed interface Node extends Comparable<Node> permits AbstractNode, FlowIn, FlowOut
+public sealed interface Node extends Comparable<Node> permits AbstractNode, FlowIn, FlowOut, Fallible
 {
     /**
      * Returns a unique identifier for the node within a flow DAG.
@@ -72,7 +72,8 @@ public sealed interface Node extends Comparable<Node> permits AbstractNode, Flow
 
     /**
      * Returns the list of upstream requirement nodes, ie. nodes which need to complete before the current node is executed:
-     * its upstream nodes, and the nodes it waits for through {@code waitFor(…)}, whose outputs it ignores.
+     * its upstream nodes, the nodes it waits for through {@code waitFor(…)}, whose outputs it ignores, and those that its error
+     * branches depend on.
      * There can be any number of requirements for a given node.
      *
      * @return the list of upstream requirement nodes, read-only

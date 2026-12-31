@@ -1,7 +1,10 @@
 package com.noleme.flow.internal.execution;
 
+import com.noleme.flow.DeadLetter;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.Step;
 
 import java.time.Instant;
 import java.util.Objects;
@@ -54,6 +57,31 @@ public sealed interface Outcome
         public Interrupted(Slot slot)
         {
             this(slot, Optional.empty());
+        }
+    }
+
+    /**
+     * The actor failed, and an error branch takes that. The slot's dependents are blocked as for an interruption, its other
+     * branches included.
+     *
+     * @param start the {@link Step.Caught} that starts the branch
+     * @param letter what that one gives
+     */
+    record Caught(Slot slot, NodeId start, DeadLetter<Object> letter) implements Outcome
+    {
+        public Caught
+        {
+            Objects.requireNonNull(slot, "slot cannot be null");
+            Objects.requireNonNull(start, "start cannot be null");
+            Objects.requireNonNull(letter, "letter cannot be null");
+        }
+
+        /**
+         * @return the slot of the branch's start, which is where the step ran
+         */
+        public Slot branch()
+        {
+            return new Slot(this.start, this.slot.scope());
         }
     }
 

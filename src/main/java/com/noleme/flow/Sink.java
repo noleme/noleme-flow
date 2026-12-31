@@ -2,6 +2,7 @@ package com.noleme.flow;
 
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.io.output.Recipient;
+import com.noleme.flow.node.Fallible;
 import com.noleme.flow.node.SimpleNode;
 
 /**
@@ -11,7 +12,7 @@ import com.noleme.flow.node.SimpleNode;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/01
  */
-public sealed class Sink<I> extends SimpleNode<Loader<I>> implements FlowIn<I> permits Recipient
+public sealed class Sink<I> extends SimpleNode<Loader<I>> implements FlowIn<I>, Fallible<I, Sink<I>> permits Recipient
 {
     /**
      *

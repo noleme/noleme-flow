@@ -1,5 +1,6 @@
 package com.noleme.flow.impl.parallel.scheduler;
 
+import com.noleme.flow.DeadLetter;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.Pipe;
@@ -37,6 +38,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
@@ -126,6 +128,13 @@ class SchedulerReplayTest
             Case.of("nested-fallbacks", OptionalInt.of(2), nestedFallbacks(2, 2)),
             Case.of("timed-fallbacks", OptionalInt.of(2), timedFallbacks(2, 2)),
             Case.of("timed-accumulations", OptionalInt.of(2), timedAccumulations(2, 2)),
+            Case.of("error-branches", OptionalInt.empty(), errorBranches(3, 2)),
+            Case.of("error-branches", OptionalInt.of(2), errorBranches(4, 2)),
+            Case.of("error-branches-once", OptionalInt.empty(), errorBranchesOnce()),
+            Case.of("timed-error-branches", OptionalInt.of(2), timedErrorBranches(3, 2)),
+            Case.of("error-conditions", OptionalInt.empty(), errorConditions(2, 2)),
+            Case.of("error-conditions", OptionalInt.of(2), errorConditions(3, 2)),
+            Case.of("match-conditions", OptionalInt.of(2), matchConditions(2, 2)),
             Case.modelled("abandoned", OptionalInt.of(2), abandonedFallbacks(2)),
             Case.modelled("abandoned-accumulations", OptionalInt.of(2), abandonedAccumulations(1)).inBatchesOf(1)
         ))
@@ -179,7 +188,8 @@ class SchedulerReplayTest
                     "all", maxConcurrency,
                     orders(8, parallelism), blocked(6), diamond(), emptyJoin(parallelism), direct(6, parallelism), waitingStream(6, parallelism), lostJoin(6, parallelism),
                     twoAccumulators(6, parallelism), nested(4, 5, parallelism), threeLevels(List.of(List.of(List.of(1, 2), List.of()), List.of(List.of(3))), parallelism),
-                    fallbacks(6, parallelism), branches(6, parallelism), nestedFallbacks(4, parallelism), timedFallbacks(6, parallelism), timedAccumulations(6, parallelism)
+                    fallbacks(6, parallelism), branches(6, parallelism), nestedFallbacks(4, parallelism), timedFallbacks(6, parallelism), timedAccumulations(6, parallelism),
+                    errorBranches(8, parallelism), errorBranchesOnce(), timedErrorBranches(8, parallelism), errorConditions(8, parallelism), matchConditions(6, parallelism)
                 );
                 Case failing = Case.of("failures", maxConcurrency, orders(6, parallelism), failures(6, parallelism), nestedFailures(4, parallelism));
                 for (Case flow : List.of(all, failing))
@@ -289,6 +299,7 @@ class SchedulerReplayTest
             Case.of("nested-lanes", OptionalInt.of(3), nestedLanes(2, 3)),
             Case.of("lanes-window-join", OptionalInt.of(2), lanesJoin(3, 2)),
             Case.of("lanes-going-on", OptionalInt.of(2), lanesGoingOn(3, 3)),
+            Case.of("lanes-conditions", OptionalInt.of(2), lanesConditions(3, 3)),
             Case.modelled("lanes-latest", OptionalInt.of(2), lanesLatest(3, 2))
         ))
         {
@@ -310,7 +321,7 @@ class SchedulerReplayTest
         for (OptionalInt maxConcurrency : List.of(OptionalInt.empty(), OptionalInt.of(1), OptionalInt.of(3)))
         {
             /* Enough items in a lane for the stream to stop being read */
-            var all = Case.modelled("all", maxConcurrency, lanes(60, 3, 2), lanes(40, 1, 2), nestedLanes(4, 5), lanesJoin(8, 3), lanesLatest(8, 3), lanesGoingOn(8, 3));
+            var all = Case.modelled("all", maxConcurrency, lanes(60, 3, 2), lanes(40, 1, 2), nestedLanes(4, 5), lanesJoin(8, 3), lanesLatest(8, 3), lanesGoingOn(8, 3), lanesConditions(8, 3));
             for (int seed = 0; seed < SEEDS; seed++)
                 replay(all, seed, "seed " + seed);
         }
@@ -399,7 +410,8 @@ class SchedulerReplayTest
     {
         return new ArrayList<>(List.of(
             orders(3, 2), blocked(3), diamond(), emptyJoin(2), direct(3, 2), waitingStream(3, 2), lostJoin(3, 2), twoAccumulators(3, 2), nested(2, 2, 2),
-            fallbacks(3, 2), branches(3, 2), nestedFallbacks(2, 2), timedFallbacks(3, 2), timedAccumulations(3, 2), folds(20, 2), nestedFolds(2, 20, 2)
+            fallbacks(3, 2), branches(3, 2), nestedFallbacks(2, 2), timedFallbacks(3, 2), timedAccumulations(3, 2), folds(20, 2), nestedFolds(2, 20, 2),
+            errorBranches(4, 2), errorBranchesOnce(), timedErrorBranches(4, 2), errorConditions(4, 2), matchConditions(3, 2)
         ));
     }
 
@@ -670,6 +682,38 @@ class SchedulerReplayTest
         ;
 
         return new Part(List.of(all), List.of("lanes-on-all"));
+    }
+
+    /**
+     * Items of a single lane whose failures depend on a step that waits for another stream. The one that skips that step still comes
+     * in its turn, although nothing after it goes on after a skip. What the time of an item depends on doesn't wait for that turn.
+     */
+    private static Part lanesConditions(int items, int parallelism)
+    {
+        List<FlowOut<DeadLetter<Integer>>> errors = new ArrayList<>();
+        int[] next = { 1 };
+        var numbers = Flow.stream(() -> new IterableGenerator<>(range(items))).setMaxParallelism(parallelism, _ -> "one").name("lanes-if-gen");
+        var waited = numbers.interruptIf(i -> i == 2).name("lanes-if-cut")
+            .timed(Instant::ofEpochSecond, Watermarks.bounded(Duration.ZERO)).name("lanes-if-time")
+            .onError(numbers.pipe(i -> i > 0).name("lanes-if-known"), known -> known, _ -> {})
+            .waitFor(Window.after(Duration.ofSeconds(1), timed("lanes-if-other", items, 1))).name("lanes-if-wait")
+        ;
+        var passed = numbers.pipe(i -> {
+                Assertions.assertEquals(next[0], i, "out of turn");
+                next[0] = i % items + 1;
+                if (i % 3 != 0)
+                    throw new IOException("unreachable");
+                return i;
+            }).name("lanes-if")
+            .onError(waited, _ -> true, errors::add)
+            .onError(errors::add)
+        ;
+
+        return new Part(List.of(
+            passed.accumulate(List::copyOf).collect("lanes-if-passed"),
+            errors.get(0).pipe(DeadLetter::value).accumulate(List::copyOf).collect("lanes-if-taken"),
+            errors.get(1).pipe(DeadLetter::value).accumulate(List::copyOf).collect("lanes-if-left")
+        ), List.of("lanes-if-passed", "lanes-if-taken", "lanes-if-left"));
     }
 
     /**
@@ -1139,6 +1183,112 @@ class SchedulerReplayTest
         return windowed("timed-sizes", withoutTheirValue("timed-sizes", items, parallelism)
             .stream(i -> new IterableGenerator<>(range(i))).name("timed-sizes-nested")
             .accumulate(Collection::size).name("timed-sizes"));
+    }
+
+    /**
+     * Items that fail in two ways, each of which has a branch. Both go on after skips of their own, start a stream or come
+     * back, and none of that is there for an item that doesn't fail, or that fails in the other way.
+     */
+    private static Part errorBranches(int items, int parallelism)
+    {
+        List<FlowOut<DeadLetter<Integer>>> errors = new ArrayList<>();
+        var numbers = Flow.from(() -> range(items)).name("errors-source").stream(IterableGenerator::new).setMaxParallelism(parallelism).name("errors-gen")
+            .pipe(SchedulerReplayTest::failingInTwoWays).name("errors-fail")
+            .onError(IOException.class, errors::add)
+            .onError(errors::add)
+        ;
+        var first = errors.get(0).pipe(DeadLetter::value).interruptIf(i -> i == 3).orElse(() -> 100);
+        var second = errors.get(1).pipe(DeadLetter::value);
+        var sums = second.stream(i -> new IterableGenerator<>(range(i))).accumulate(SchedulerReplayTest::sum);
+
+        return new Part(List.of(
+            numbers.or(first).or(second).accumulate(List::copyOf).collect("errors-all"),
+            first.accumulate(List::copyOf).collect("errors-first"),
+            first.or(second.interrupt()).orElse(() -> 1_000).accumulate(List::copyOf).collect("errors-either"),
+            sums.accumulate(List::copyOf).collect("errors-sums")
+        ), List.of("errors-all", "errors-first", "errors-either", "errors-sums"));
+    }
+
+    /**
+     * The same out of a stream, where nothing would clear a branch that isn't taken: one step fails, and another doesn't.
+     */
+    private static Part errorBranchesOnce()
+    {
+        List<Node> ends = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (int value : List.of(3, 5))
+        {
+            var step = Flow.from(() -> value).name("once-" + value).pipe(SchedulerReplayTest::failingInTwoWays).name("once-fail-" + value).onError(errors -> {
+                ends.add(errors.interrupt().orElse(() -> new DeadLetter<>(100, null)).pipe(DeadLetter::value).collect("once-fallback-" + value));
+                ends.add(errors.stream(letter -> new IterableGenerator<>(range(letter.value()))).accumulate(SchedulerReplayTest::sum).collect("once-sum-" + value));
+            });
+            ends.add(step.orElse(() -> 1_000).collect("once-" + value));
+            names.add("once-" + value);
+            if (value == 3)
+                names.addAll(List.of("once-fallback-3", "once-sum-3"));
+        }
+        return new Part(ends, names);
+    }
+
+    /**
+     * Failures that have the time of their item, and windows of their own.
+     */
+    private static Part timedErrorBranches(int items, int parallelism)
+    {
+        List<FlowOut<DeadLetter<Integer>>> errors = new ArrayList<>();
+        var numbers = timed("timed-errors", items, parallelism).pipe(SchedulerReplayTest::failingInTwoWays).name("timed-errors-fail").onError(IOException.class, errors::add).onError(_ -> {});
+        var failed = windowed("timed-errors-failed", errors.getFirst().pipe(DeadLetter::value).interruptIf(i -> i == 3).orElse(() -> 100));
+        var passed = windowed("timed-errors-passed", numbers);
+
+        return new Part(Stream.concat(failed.nodes().stream(), passed.nodes().stream()).toList(), Stream.concat(failed.collected().stream(), passed.collected().stream()).toList());
+    }
+
+    /**
+     * Failures whose branch depends on other nodes: one that never has a value, and one of the same item, that some don't have. Each
+     * item goes through the step all the same.
+     */
+    private static Part errorConditions(int items, int parallelism)
+    {
+        List<FlowOut<DeadLetter<Integer>>> errors = new ArrayList<>();
+        var never = Flow.from(() -> 1).name("conditions-never").interrupt();
+        var numbers = Flow.from(() -> range(items)).name("conditions-source").stream(IterableGenerator::new).setMaxParallelism(parallelism).name("conditions-gen");
+        var known = numbers.interruptIf(i -> i % 2 == 0).name("conditions-known");
+        var passed = numbers.pipe(i -> i == 2 ? i : failingInTwoWays(i)).name("conditions-fail")
+            .onError(never, _ -> true, errors::add)
+            .onError(known, i -> i > 0, errors::add)
+            .onError(errors::add)
+        ;
+        return new Part(List.of(
+            passed.or(errors.get(0).pipe(_ -> 1_000)).accumulate(List::copyOf).collect("conditions-passed"),
+            errors.get(1).pipe(DeadLetter::value).accumulate(List::copyOf).collect("conditions-taken"),
+            errors.get(2).pipe(DeadLetter::value).accumulate(List::copyOf).collect("conditions-left")
+        ), List.of("conditions-passed", "conditions-taken", "conditions-left"));
+    }
+
+    /**
+     * The same for items made from those of two streams, which are there before what they wait for is.
+     */
+    private static Part matchConditions(int items, int parallelism)
+    {
+        List<FlowOut<DeadLetter<Integer>>> errors = new ArrayList<>();
+        var passed = timed("match-if-left", items, parallelism)
+            .join(Window.within(Duration.ZERO, timed("match-if-right", items, parallelism)).on(i -> i, i -> i), (i, _) -> failingInTwoWays(i)).name("match-if")
+            .onError(Flow.from(() -> 1).name("match-if-never").interrupt(), _ -> true, errors::add)
+            .onError(Flow.from(() -> 1).name("match-if-known"), _ -> true, errors::add)
+        ;
+        return new Part(List.of(
+            passed.or(errors.get(1).pipe(letter -> 100 * letter.value())).accumulate(Set::copyOf).collect("match-if-all"),
+            errors.get(0).accumulate(Collection::size).collect("match-if-none")
+        ), List.of("match-if-all", "match-if-none"));
+    }
+
+    private static int failingInTwoWays(int i) throws IOException
+    {
+        return switch (i % 3) {
+            case 0 -> throw new IOException("unreachable");
+            case 1 -> throw new IllegalStateException("closed");
+            default -> i;
+        };
     }
 
     private static FlowOut<Integer> withoutTheirValue(String name, int items, int parallelism)
@@ -1817,7 +1967,7 @@ class SchedulerReplayTest
 
         private boolean needs(NodeId step, NodeId needed)
         {
-            return step.equals(needed) || this.flow.flow().steps().get(step).inputs().stream().anyMatch(input -> this.needs(input, needed));
+            return step.equals(needed) || this.flow.flow().requirements().get(step).stream().anyMatch(requirement -> this.needs(requirement.step(), needed));
         }
 
         private boolean waits(NodeId generator)
@@ -1958,7 +2108,7 @@ class SchedulerReplayTest
         {
             var ending = Optional.ofNullable(this.applied.get(required)).or(() -> this.scheduler.ending(required));
             Assertions.assertTrue(ending.isPresent(), "dispatched before " + required + " ended");
-            if (this.flow.flow().steps().get(slot.step()).goesOnAfterSkips())
+            if (this.flow.flow().goesOnWithout(slot.step(), required.step()))
                 Assertions.assertNotEquals(Ending.ABANDONED, ending.get(), "dispatched although " + required + " is left to another run");
             else
                 Assertions.assertEquals(Ending.COMPLETED, ending.get(), "dispatched before " + required + " completed");
@@ -2082,7 +2232,7 @@ class SchedulerReplayTest
                     var inputs = this.consume(step, slot.scope());
                     inputs.add(this.readLatest(read, slot.step()));
                     this.turn(slot, true);
-                    outcome = StepExecution.execute(step, slot, inputs, Input.empty(), Optional.empty());
+                    outcome = this.execute(step, slot, inputs);
                 }
                 else if (dispatch.reads() instanceof Command.Reads.Kept(var read, var taken))
                 {
@@ -2096,23 +2246,20 @@ class SchedulerReplayTest
                     read.forEach(value -> this.generators.read((Scope.Item) slot.scope(), (Scope.Item) value.scope()));
                     var inputs = this.consume(step, slot.scope());
                     inputs.add(taken.of(read.stream().map(this.heap::held).toList()));
-                    outcome = StepExecution.execute(step, slot, inputs, Input.empty(), Optional.empty());
+                    outcome = this.execute(step, slot, inputs);
                 }
                 else if (dispatch.reads() instanceof Command.Reads.Pair(var left, var right))
                 {
                     this.open((Scope.Item) slot.scope());
-                    outcome = StepExecution.execute(step, slot, Arrays.asList(this.readOnce(left), this.readOnce(right)), Input.empty(), Optional.empty());
+                    outcome = this.execute(step, slot, Arrays.asList(this.readOnce(left), this.readOnce(right)));
                 }
                 else if (dispatch.reads() instanceof Command.Reads.Window(var start, var values))
                 {
                     this.open((Scope.Item) slot.scope());
-                    outcome = StepExecution.execute(step, slot, List.of(start, values.stream().map(this::readOnce).toList()), Input.empty(), Optional.empty());
+                    outcome = this.execute(step, slot, List.of(start, values.stream().map(this::readOnce).toList()));
                 }
                 else
-                    {
-                    var inputs = this.consume(step, slot.scope());
-                    outcome = StepExecution.absorb(StepExecution.execute(step, slot, inputs, Input.empty(), Optional.empty()), step, inputs, this.flow.flow().letters(), () -> false);
-                }
+                    outcome = this.execute(step, slot, this.consume(step, slot.scope()));
 
                 return new Flight(slot, Optional.of(outcome), Event.of(outcome, step));
             }
@@ -2122,6 +2269,15 @@ class SchedulerReplayTest
                     throw e;
                 return new Flight(slot, Optional.empty(), Optional.empty());
             }
+        }
+
+        /**
+         * Runs a step as a worker does: with what becomes of its failures, and the values that this depends on.
+         */
+        private Outcome execute(Step step, Slot slot, List<Object> inputs)
+        {
+            var onError = Optional.ofNullable(this.flow.flow().onErrors().get(step.id())).map(any -> any.given(this.heap.consumePresent(any.others(), slot.scope())));
+            return StepExecution.absorb(StepExecution.execute(step, slot, inputs, Input.empty(), Optional.empty()), step, inputs, onError, () -> false);
         }
 
         /**
@@ -2214,6 +2370,7 @@ class SchedulerReplayTest
                     }
                 }
                 case Outcome.Timed(var slot, var value, _) -> this.keep(slot, value);
+                case Outcome.Caught caught -> this.keep(caught.branch(), caught.letter());
                 case Outcome.Folded some -> this.folded.put(some.slot(), some);
                 case null, default -> {}
             }
@@ -2300,6 +2457,10 @@ class SchedulerReplayTest
                         this.stopped.add(this.flow.flow().stops().get(slot.step()));
                     if (this.isActivation(slot))
                         this.exhausted.add(slot.step());
+                }
+                case Event.Caught(var slot, var start) -> {
+                    Assertions.assertNull(this.applied.put(slot, Ending.INTERRUPTED));
+                    Assertions.assertNull(this.applied.put(new Slot(start, slot.scope()), Ending.COMPLETED));
                 }
                 case Event.Timed(var slot, var time) -> {
                     Assertions.assertNull(this.applied.put(slot, Ending.COMPLETED));

@@ -65,6 +65,7 @@ final class Scopes
             case Step.Transform(_, _, var input) -> this.of(input);
             case Step.ItemTime(_, _, var input, _) -> this.of(input);
             case Step.ItemKey(_, _, var input) -> this.of(input);
+            case Step.Caught(_, var from) -> this.of(from);
             case Step.CombineSoFar(_, _, var input, _) -> this.of(input);
             case Step.CombineWithin(_, _, var input, _, _, _) -> this.of(input.value());
             case Step.Match(var id, _, _, _, _, _) -> List.of(id);

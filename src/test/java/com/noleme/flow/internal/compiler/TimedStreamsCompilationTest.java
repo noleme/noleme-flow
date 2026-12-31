@@ -437,6 +437,20 @@ class TimedStreamsCompilationTest
         });
     }
 
+    /* An error branch can depend on a node that is made later: two streams could then wait for each other */
+    @Test
+    void testStreamsThatWaitForEachOtherAreRejected()
+    {
+        assertRejected("circular", () -> {
+            var events = timed("events");
+            var checked = events.pipe(i -> i).name("checked");
+            var labels = timed("labels").waitFor(checked);
+            checked.onError(events.waitFor(labels), _ -> true, errors -> errors.sink(_ -> {}));
+            labels.sink(_ -> {});
+            return checked.sink(_ -> {});
+        });
+    }
+
     /* A stream of integers, whose times are as many seconds */
     private static Pipe<Integer, Integer> timed(String name)
     {

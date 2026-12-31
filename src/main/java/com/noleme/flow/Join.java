@@ -8,6 +8,7 @@ import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.BiNode;
+import com.noleme.flow.node.Fallible;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.stream.StreamAccumulator;
 import com.noleme.flow.stream.StreamGenerator;
@@ -21,7 +22,7 @@ import java.util.Optional;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/03/01
  */
-public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>
+public final class Join<I1, I2, O> extends BiNode implements FlowOut<O>, Fallible<I1, Join<I1, I2, O>>
 {
     private final BiTransformer<I1, I2, O> actor;
     private final Optional<Window.Lookup> lookup;

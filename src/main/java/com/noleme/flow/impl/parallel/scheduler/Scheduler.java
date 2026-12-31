@@ -162,6 +162,11 @@ public final class Scheduler
             }
             case Event.Ended(var slot, var ending) when ending == Ending.COMPLETED -> this.complete(slot, null);
             case Event.Ended(var slot, var ending) -> this.slots.end(slot, ending);
+            /* Its branch first: the step takes the others with it as it ends */
+            case Event.Caught(var slot, var start) -> {
+                this.complete(new Slot(start, slot.scope()), null);
+                this.slots.end(slot, Ending.INTERRUPTED);
+            }
             case Event.Keyed(var slot, var key) -> this.complete(slot, key);
             /* Its value counts once the items before it have their times, if anything relates to its stream */
             case Event.Timed(var slot, var time) -> this.groups.itemOf(slot).ifPresentOrElse(

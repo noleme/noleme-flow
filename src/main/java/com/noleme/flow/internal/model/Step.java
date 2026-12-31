@@ -36,6 +36,7 @@ public sealed interface Step
             case Match(_, _, var left, var right, _, _) -> List.of(left.value(), right.value());
             case ItemTime(_, _, var input, _) -> List.of(input);
             case ItemKey(_, _, var input) -> List.of(input);
+            case Caught(_, var from) -> List.of(from);
             case AccumulateWindow(_, _, var input, _) -> List.of(input);
             case Load(_, _, var input) -> List.of(input);
             case Collect(_, _, var input) -> List.of(input);
@@ -51,7 +52,7 @@ public sealed interface Step
     {
         return switch (this) {
             case Generate _, Match _, AccumulateWindow _ -> true;
-            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, FirstOf _, CombineSoFar _, CombineWithin _, Load _, Collect _, Accumulate _ -> false;
+            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, FirstOf _, CombineSoFar _, CombineWithin _, Load _, Collect _, Accumulate _, Caught _ -> false;
         };
     }
 
@@ -62,7 +63,7 @@ public sealed interface Step
     {
         return switch (this) {
             case FirstOf _, Accumulate _ -> true;
-            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, CombineSoFar _, CombineWithin _, Match _, AccumulateWindow _, Load _, Collect _, Generate _ -> false;
+            case ReadInput _, Extract _, Transform _, ItemTime _, ItemKey _, Combine _, CombineSoFar _, CombineWithin _, Match _, AccumulateWindow _, Load _, Collect _, Generate _, Caught _ -> false;
         };
     }
 
@@ -120,6 +121,15 @@ public sealed interface Step
     }
 
     record Combine(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId left, NodeId right) implements Step {}
+
+    /**
+     * Starts an error branch. It never runs: a step that fails gives its letter to the branch that takes the failure, and
+     * skips the others. If the step doesn't fail, it skips them all.
+     *
+     * @param id the step's id
+     * @param from the step whose failures the branch may take. Its value isn't read
+     */
+    record Caught(NodeId id, NodeId from) implements Step {}
 
     /**
      * Takes the value of the first of some steps that has one. It runs once each of them has ended, and being skipped is a way to

@@ -3,6 +3,7 @@ package com.noleme.flow.impl.pipeline;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Queue;
+import java.util.stream.IntStream;
 
 /**
  * Which steps of a run don't run, because of an interruption in their scope, or in one enclosing it.
@@ -27,9 +28,37 @@ final class Interruptions
      */
     void block(int interrupted, int from, int to)
     {
-        boolean[] blocked = this.blocked[this.layout.levels[interrupted] + (this.layout.steps[interrupted].startsStream() ? 1 : 0)];
+        this.block(this.layout.blocks[interrupted], interrupted, from, to);
+    }
+
+    /**
+     * Does the same for a step that failed, apart from the branch that takes the failure.
+     *
+     * @param taken what starts it
+     */
+    void blockAllBut(int taken, int failed, int from, int to)
+    {
+        this.block(IntStream.of(this.layout.blocks[failed]).filter(waiting -> waiting != taken).toArray(), failed, from, to);
+    }
+
+    /**
+     * Blocks the error branches of a step that didn't fail.
+     */
+    void blockBranches(int completed, int from, int to)
+    {
+        if (this.layout.branches[completed] != null)
+            this.block(this.layout.branches[completed], completed, from, to);
+    }
+
+    /**
+     * @param first the steps to block, along with those that wait for them
+     * @param ended the step they waited for
+     */
+    private void block(int[] first, int ended, int from, int to)
+    {
+        boolean[] blocked = this.blocked[this.layout.levels[ended] + (this.layout.steps[ended].startsStream() ? 1 : 0)];
         Queue<Integer> queue = new ArrayDeque<>();
-        for (int waiting : this.layout.blocks[interrupted])
+        for (int waiting : first)
             queue.add(waiting);
         while (!queue.isEmpty())
         {
@@ -40,6 +69,14 @@ final class Interruptions
             for (int waiting : this.layout.blocks[index])
                 queue.add(waiting);
         }
+    }
+
+    /**
+     * @return whether the step would go on after a skip, but is in error branches of which none is taken
+     */
+    boolean isOutOfBranch(int index)
+    {
+        return IntStream.of(this.layout.starts[index]).allMatch(this::isBlocked);
     }
 
     boolean isBlocked(int index)

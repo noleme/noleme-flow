@@ -52,7 +52,10 @@ final class Lifecycle implements Slots.Listener
     @Override
     public void isMet(Slot slot)
     {
-        if (this.mustWait(slot, false))
+        var branches = this.topology.branchesOf(slot);
+        if (!branches.isEmpty() && branches.stream().noneMatch(start -> this.slots.ending(start).equals(Optional.of(Ending.COMPLETED))))
+            this.slots.end(slot, Ending.BLOCKED);
+        else if (this.mustWait(slot, false))
             this.slots.hold(slot);
         else
             this.run(slot);
