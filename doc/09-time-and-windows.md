@@ -275,7 +275,7 @@ Also, a lookup kept in memory by your own actors starts empty again, while the i
 
 ### Stopping from the Outside
 
-If you [start](/doc/04-runtime-management.md#starting-a-run-experimental) the run, you can end it at any time:
+A run that was launched with [`start`](/doc/04-runtime-management.md#starting-a-run-experimental) can be ended at any time:
 
 ```java
 var run = Flow.createParallel(Concurrency.of(8), totals, alerts).start();
@@ -283,13 +283,14 @@ var run = Flow.createParallel(Concurrency.of(8), totals, alerts).start();
 Runtime.getRuntime().addShutdownHook(new Thread(() -> run.end(Duration.ofSeconds(20))));
 ```
 
-Every generator that is [`Endable`](/doc/05-streams-parallelism.md#ending-early-experimental) is told, and typically returns `Next.stop()`: what it gave is handled, apart from what is dropped as described above, which the next run reads again.
+Generators that implement [`Endable`](/doc/05-streams-parallelism.md#ending-early-experimental) then stop, typically by returning `Next.stop()`.
+The items they have already provided are processed, except for the ones that are dropped as described in the table above, which the next run will read again.
 
-> 🚨 This doesn't hold for a file, or anything else that is read from its first line each time.
-> If its lines wait for a stream that stops, those that were still waiting are dropped, and the run succeeds with a result that looks complete.
-> [`soFar`](/doc/05-streams-parallelism.md#sofar) never waits, so it doesn't drop any of them.
+> 🚨 Be careful if you join the lines of a file with a stream that stops this way.
+> The lines that are still waiting for that stream are dropped, but the run succeeds, so an incomplete result can easily be mistaken for a complete one.
+> This doesn't happen with [`soFar`](/doc/05-streams-parallelism.md#sofar), which never waits for the other stream.
 
-An endless stream whose generator isn't `Endable` still goes on, so each of them needs its own [`until`](/doc/05-streams-parallelism.md#until).
+If the generator of an endless stream isn't `Endable`, ending the run doesn't stop it, so the stream needs its own [`until`](/doc/05-streams-parallelism.md#until).
 A typical signal is a small stream around a `CountDownLatch`:
 
 ```java
@@ -339,7 +340,7 @@ A late item runs through its other steps as usual, but there is no way of gettin
 
 ## What Isn't Covered
 
-* relating a stream to itself, although [reading it twice](#all-the-matches-of-an-item-at-once) does the job
+* relating a stream to itself, although [reading it twice](#all-the-matches-of-an-item-at-once-all) does the job
 * sessions, i.e. windows that end once nothing has come for some time
 * merging two streams into a single one
 * windows in local time: they start at multiples of their size since 1970-01-01T00:00Z, so a window of a day is a UTC day

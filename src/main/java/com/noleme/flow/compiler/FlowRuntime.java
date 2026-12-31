@@ -27,8 +27,11 @@ public interface FlowRuntime
     }
 
     /**
-     * Same as {@link #run(Input)}, on a thread of its own: returns at once, with what ends the run or waits for it. The JVM
-     * doesn't exit before it's over.
+     * Runs the flow in the background, on its own thread, and returns immediately. The JVM doesn't exit by itself until the run
+     * is over.
+     *
+     * @param input the Input container, which holds the values that are only known when running the flow
+     * @return the resulting RunningFlow, which can be used for ending the run, or for waiting for its output
      */
     @Experimental
     RunningFlow start(Input input);

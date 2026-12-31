@@ -72,8 +72,8 @@ public sealed interface Node extends Comparable<Node> permits AbstractNode, Flow
 
     /**
      * Returns the list of upstream requirement nodes, ie. nodes which need to complete before the current node is executed:
-     * its upstream nodes, the nodes it waits for through {@code waitFor(…)}, whose outputs it ignores, and those that its error
-     * branches depend on.
+     * its upstream nodes, the nodes it waits for through {@code waitFor(…)}, whose outputs it ignores, and the nodes that its
+     * error branches depend on.
      * There can be any number of requirements for a given node.
      *
      * @return the list of upstream requirement nodes, read-only

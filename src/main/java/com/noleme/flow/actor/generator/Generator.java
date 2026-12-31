@@ -19,8 +19,8 @@ import com.noleme.flow.Endable;
  * isn't interrupted, and the run waits for it. If it fails, so does the run; if the run failed already, its exception is
  * suppressed.
  * <p>
- * One that is also {@link Rewindable} may ask for its stream to start over within the run, and one that is also {@link Endable}
- * is told when its run has to end.
+ * A generator that is also {@link Rewindable} may ask for its stream to start over within the run, and one that is also
+ * {@link Endable} is notified when the run has to end.
  */
 @FunctionalInterface
 public interface Generator<O>

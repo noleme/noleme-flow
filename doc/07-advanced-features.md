@@ -23,7 +23,7 @@ It replaces the type in logs and in the message of the exception thrown when the
 `noleme-flow` logs through [slf4j](https://www.slf4j.org), its loggers are all located under `com.noleme.flow`:
 * at the `ERROR` level, you will get the failures that make a run stop
 * at the `INFO` level, you will get the total run time at the end of each run
-* at the `DEBUG` level, you will get the exceptions absorbed by `nonFatal` and `onError`
+* at the `DEBUG` level, you will get the exceptions handled by `nonFatal` and `onError`
 
 Flows relying on time have logs of their own, see [the relevant section](/doc/09-time-and-windows.md#what-the-log-says).
 

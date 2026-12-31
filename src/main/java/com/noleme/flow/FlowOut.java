@@ -60,7 +60,8 @@ public sealed interface FlowOut<O> extends Node permits Source, Pipe, Join, Stre
      * An item isn't over before what it opened is closed: what follows its accumulation, and its callback, come after. If
      * closing fails, so does the run.
      * <p>
-     * A resource that is {@link Endable} is told when the run has to end, so that a step that takes long can return sooner.
+     * If the resource is {@link Endable}, it is notified when the run has to end, so that a step using it for a long time can
+     * return early.
      * <p>
      * Nothing can read the resource after that: collecting it, accumulating it, or relating it to another stream is
      * refused as the flow is compiled.
