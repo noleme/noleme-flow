@@ -1,13 +1,12 @@
 package com.noleme.flow.internal.watch;
 
-import com.noleme.flow.DeadLetter;
 import com.noleme.flow.actor.generator.Generator;
-import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.internal.execution.RunSignal;
 import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.execution.StepExecution;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.OnError;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.listener.FlowEvent;
@@ -15,7 +14,6 @@ import com.noleme.flow.listener.FlowEvent;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.BooleanSupplier;
@@ -33,6 +31,7 @@ public interface Watch
     /**
      * As {@link StepExecution#execute}, then {@link StepExecution#absorb}.
      *
+     * @param onError what becomes of the step's failures, if they don't all fail the run
      * @param readyAt when nothing but the runtime kept the step from running, as {@link #now} gives it; empty if nothing waits
      * @param isStopped whether the step was told to stop: what it throws then isn't a failure of its own
      */
@@ -43,12 +42,12 @@ public interface Watch
         Input input,
         Optional<Generator<?>> generator,
         RunSignal signal,
-        Map<NodeId, Loader<DeadLetter<Object>>> letters,
+        Optional<OnError> onError,
         OptionalLong readyAt,
         BooleanSupplier isStopped
     )
     {
-        return StepExecution.absorb(StepExecution.execute(step, slot, inputs, input, generator, signal), step, inputs, letters, isStopped);
+        return StepExecution.absorb(StepExecution.execute(step, slot, inputs, input, generator, signal), step, inputs, onError, isStopped);
     }
 
     /**
@@ -87,7 +86,7 @@ public interface Watch
 
     private Outcome execute(Step step, Slot slot, List<Object> inputs, OptionalLong readyAt, BooleanSupplier isStopped)
     {
-        return this.execute(step, slot, inputs, Input.empty(), Optional.empty(), new RunSignal(), Map.of(), readyAt, isStopped);
+        return this.execute(step, slot, inputs, Input.empty(), Optional.empty(), new RunSignal(), Optional.empty(), readyAt, isStopped);
     }
 
     /**

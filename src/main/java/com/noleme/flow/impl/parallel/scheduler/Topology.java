@@ -38,6 +38,7 @@ final class Topology
     /* The steps that tell the time of an item, and those they need */
     private final Set<NodeId> telling = new HashSet<>();
     private final boolean mayHoldItems;
+    private final boolean hasBranches;
 
     Topology(CompiledFlow flow)
     {
@@ -60,6 +61,7 @@ final class Topology
             if (this.telling.contains(step))
                 flow.requirements().get(step).stream().filter(Requirement.SameScope.class::isInstance).map(Requirement::step).forEach(this.telling::add);
         }
+        this.hasBranches = flow.steps().values().stream().anyMatch(Step.Caught.class::isInstance);
         this.mayHoldItems = this.hasWaits() || flow.steps().values().stream().anyMatch(step -> step instanceof Step.Generate generate && generate.lane().isPresent());
     }
 
@@ -163,11 +165,32 @@ final class Topology
     }
 
     /**
-     * @return whether the slot runs once what it requires has ended, even if that was skipped
+     * @return whether the slot runs once one that it requires has ended, even if that one was skipped
      */
-    boolean goesOnAfterSkips(Slot slot)
+    boolean goesOnWithout(Slot slot, Slot required)
     {
-        return this.stepOf(slot).goesOnAfterSkips();
+        return this.flow.goesOnWithout(slot.step(), required.step());
+    }
+
+    /**
+     * @return whether the slot starts an error branch, which it only does if the step before it fails
+     */
+    boolean startsBranch(Slot slot)
+    {
+        return this.hasBranches && this.stepOf(slot) instanceof Step.Caught;
+    }
+
+    /**
+     * @return what starts the error branches that the slot is in, if it would go on after a skip: it only runs if one of them
+     *         is taken
+     */
+    List<Slot> branchesOf(Slot slot)
+    {
+        var starts = this.flow.branches().get(slot.step());
+        return starts == null ? List.of() : starts.stream()
+            .map(start -> new Slot(start, slot.scope().ancestor(this.flow.generatorOf(start))))
+            .toList()
+        ;
     }
 
     /**

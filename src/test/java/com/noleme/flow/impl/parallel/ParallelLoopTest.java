@@ -413,6 +413,7 @@ class ParallelLoopTest
             Map.of(),
             Map.of(),
             Map.of(),
+            Map.of(),
             Map.of()
         );
 

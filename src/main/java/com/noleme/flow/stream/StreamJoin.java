@@ -15,6 +15,7 @@ import com.noleme.flow.annotation.Experimental;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.io.output.Recipient;
 import com.noleme.flow.node.BiNode;
+import com.noleme.flow.node.Fallible;
 import com.noleme.flow.node.Node;
 
 import java.util.Objects;
@@ -24,7 +25,7 @@ import java.util.Objects;
  * order the matches are found. An item without a match yields nothing.
  */
 @Experimental
-public final class StreamJoin<I1, I2, O> extends BiNode implements FlowOut<O>
+public final class StreamJoin<I1, I2, O> extends BiNode implements FlowOut<O>, Fallible<I1, StreamJoin<I1, I2, O>>
 {
     private final Window.Keyed<I1, I2> window;
     private final BiTransformer<I1, I2, O> actor;

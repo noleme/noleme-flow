@@ -42,7 +42,7 @@ record Wrapping(Wrapper wrapper)
                 return null;
             }), input);
             /* Their nodes don't have a with(…), or refuse it */
-            case Step.ReadInput _, Step.ItemTime _, Step.ItemKey _, Step.Collect _, Step.Generate _, Step.Accumulate _, Step.AccumulateWindow _ -> step;
+            case Step.ReadInput _, Step.ItemTime _, Step.ItemKey _, Step.Collect _, Step.Generate _, Step.Accumulate _, Step.AccumulateWindow _, Step.Caught _ -> step;
         };
     }
 

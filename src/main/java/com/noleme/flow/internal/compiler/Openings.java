@@ -46,7 +46,7 @@ final class Openings
             case Step.Collect _, Step.Accumulate _, Step.AccumulateWindow _, Step.Match _ -> step.inputs();
             case Step.CombineSoFar(_, _, _, var latest) -> List.of(latest);
             case Step.CombineWithin(_, _, _, var read, _, _) -> List.of(read.value());
-            case Step.ReadInput _, Step.Extract _, Step.Transform _, Step.ItemTime _, Step.ItemKey _, Step.Combine _, Step.FirstOf _, Step.Load _, Step.Generate _ -> List.of();
+            case Step.ReadInput _, Step.Extract _, Step.Transform _, Step.ItemTime _, Step.ItemKey _, Step.Combine _, Step.FirstOf _, Step.Load _, Step.Generate _, Step.Caught _ -> List.of();
         };
     }
 
@@ -67,6 +67,8 @@ final class Openings
             switch (graph.step(next)) {
                 case Step.ItemTime(_, _, var input, _) -> left.add(input);
                 case Step.FirstOf(_, var candidates, _) -> left.addAll(candidates);
+                /* A letter has what the step was given */
+                case Step.Caught(_, var from) -> graph.step(from).inputs().stream().findFirst().ifPresent(left::add);
                 case Step.Transform(_, Object actor, var input) when actor instanceof Marker<?> || actor instanceof Interruption<?> -> left.add(input);
                 default -> origins.add(next);
             }

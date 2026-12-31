@@ -1,5 +1,6 @@
 package com.noleme.flow.impl.parallel.scheduler;
 
+import com.noleme.flow.DeadLetter;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.actor.generator.Next;
@@ -21,6 +22,7 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
 import static com.noleme.flow.interruption.InterruptionException.interrupt;
@@ -73,10 +75,16 @@ class RandomSkipsTest
     /**
      * @param streams the streams it runs in, the outermost first
      * @param after the streams that have to be over before it runs
+     * @param taken whether the error branch it's in is taken, for an item: always, if it isn't in one
      * @param value what it gives for an item, known by its index in each of these streams, if it isn't skipped
      */
-    private record Told(String name, FlowOut<Integer> node, List<Stream> streams, Set<Stream> after, Function<List<Integer>, Optional<Integer>> value)
+    private record Told(String name, FlowOut<Integer> node, List<Stream> streams, Set<Stream> after, Predicate<List<Integer>> taken, Function<List<Integer>, Optional<Integer>> value)
     {
+        boolean isTaken(List<Integer> item)
+        {
+            return this.taken.test(item.subList(0, this.streams.size()));
+        }
+
         Optional<Integer> of(List<Integer> item)
         {
             return this.value.apply(item.subList(0, this.streams.size()));
@@ -129,7 +137,7 @@ class RandomSkipsTest
             for (int i = 0; i < 2; i++)
             {
                 int value = random.nextInt(10);
-                this.tell("s" + i, Flow.from(() -> value), List.of(), Set.of(), _ -> Optional.of(value), "" + value);
+                this.tell("s" + i, Flow.from(() -> value), List.of(), Set.of(), _ -> true, _ -> Optional.of(value), "" + value);
             }
             int steps = 3 + random.nextInt(12);
             for (int i = 0; i < steps; i++)
@@ -162,18 +170,18 @@ class RandomSkipsTest
             both.addAll(other.after);
             int rest = this.random.nextInt(3);
 
-            switch (this.random.nextInt(10)) {
-                case 0, 1 -> this.tell(name, step.node.interruptIf(i -> Math.floorMod(i, 3) == rest), step.streams, step.after, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest), step.name + " unless it's " + rest + " modulo 3");
+            switch (this.random.nextInt(14)) {
+                case 0, 1 -> this.tell(name, step.node.interruptIf(i -> Math.floorMod(i, 3) == rest), step.streams, step.after, step::isTaken, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest), step.name + " unless it's " + rest + " modulo 3");
                 case 2 -> {
                     var node = step.node.pipe(i -> {
                         if (Math.floorMod(i, 3) == rest)
                             throw new IOException("unreachable");
                         return i + 1;
                     }).nonFatal();
-                    this.tell(name, node, step.streams, step.after, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest).map(i -> i + 1), step.name + " + 1, which fails if it's " + rest + " modulo 3");
+                    this.tell(name, node, step.streams, step.after, step::isTaken, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest).map(i -> i + 1), step.name + " + 1, which fails if it's " + rest + " modulo 3");
                 }
-                case 3 -> this.tell(name, step.node.join(other.node, Integer::sum), inner.streams, both, item -> step.of(item).flatMap(left -> other.of(item).map(right -> left + right)), step.name + " + " + other.name);
-                case 4, 5 -> this.tell(name, step.node.or(other.node), inner.streams, both, item -> step.of(item).or(() -> other.of(item)), step.name + " or " + other.name);
+                case 3 -> this.tell(name, step.node.join(other.node, Integer::sum), inner.streams, both, step::isTaken, item -> step.of(item).flatMap(left -> other.of(item).map(right -> left + right)), step.name + " + " + other.name);
+                case 4, 5 -> this.tell(name, step.node.or(other.node), inner.streams, both, item -> step.isTaken(item) || other.isTaken(item), item -> step.of(item).or(() -> other.of(item)), step.name + " or " + other.name);
                 case 6 -> {
                     int value = this.random.nextInt(10);
                     boolean isSkipped = value == 0;
@@ -182,17 +190,17 @@ class RandomSkipsTest
                             throw interrupt();
                         return value;
                     });
-                    this.tell(name, node, step.streams, step.after, item -> step.of(item).or(() -> Optional.of(value).filter(_ -> !isSkipped)), step.name + " or else " + (isSkipped ? "nothing" : value));
+                    this.tell(name, node, step.streams, step.after, step::isTaken, item -> step.of(item).or(() -> Optional.of(value).filter(_ -> !isSkipped && step.isTaken(item))), step.name + " or else " + (isSkipped ? "nothing" : value));
                 }
                 case 7 -> {
                     /* Within a stream that the step doesn't run in: all of it has to be over, whatever it gives */
                     if (!step.isWithin(other))
                     {
                         both.add(other.streams.get(step.streams.size()));
-                        this.tell(name, step.node.waitFor(other.node), step.streams, both, step::of, step.name + " waitFor all of " + other.name);
+                        this.tell(name, step.node.waitFor(other.node), step.streams, both, step::isTaken, step::of, step.name + " waitFor all of " + other.name);
                         return;
                     }
-                    this.tell(name, step.node.waitFor(other.node), step.streams, both, item -> step.of(item).filter(_ -> other.of(item).isPresent()), step.name + " waitFor " + other.name);
+                    this.tell(name, step.node.waitFor(other.node), step.streams, both, step::isTaken, item -> step.of(item).filter(_ -> other.of(item).isPresent()), step.name + " waitFor " + other.name);
                 }
                 case 8 -> {
                     if (step.streams.size() == 3)
@@ -205,13 +213,56 @@ class RandomSkipsTest
                     }).setMaxParallelism(parallelism);
                     var streams = new ArrayList<>(step.streams);
                     streams.add(stream);
-                    this.tell(name, node, streams, step.after, item -> step.of(item).map(origin -> origin + item.getLast()), "stream of " + step.name + ", " + parallelism + " at once");
+                    this.tell(name, node, streams, step.after, step::isTaken, item -> step.of(item).map(origin -> origin + item.getLast()), "stream of " + step.name + ", " + parallelism + " at once");
+                }
+                /* It fails in two ways, and each has a branch of its own */
+                case 9, 10 -> {
+                    int second = (rest + 1) % 3;
+                    List<FlowOut<DeadLetter<Integer>>> errors = new ArrayList<>();
+                    var node = step.node.pipe(i -> {
+                            if (Math.floorMod(i, 3) == rest)
+                                throw new IOException("unreachable");
+                            if (Math.floorMod(i, 3) == second)
+                                throw new IllegalStateException("closed");
+                            return i + 1;
+                        })
+                        .onError(IOException.class, errors::add)
+                        .onError((i, _) -> Math.floorMod(i, 3) == second, errors::add)
+                        .onError(nothing -> nothing.sink(letter -> this.problems.add("nothing was left to take, and it got " + letter)))
+                    ;
+                    this.tell(name, node, step.streams, step.after, step::isTaken, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest && Math.floorMod(i, 3) != second).map(i -> i + 1), step.name + " + 1, which fails if it's " + rest + " or " + second + " modulo 3");
+                    for (int modulo : List.of(rest, second))
+                    {
+                        Function<List<Integer>, Optional<Integer>> failed = item -> step.of(item).filter(i -> Math.floorMod(i, 3) == modulo);
+                        this.tell(name + "e" + modulo, errors.removeFirst().pipe(DeadLetter::value), step.streams, step.after, item -> failed.apply(item).isPresent(), failed, "what failed in " + name + " as it's " + modulo + " modulo 3");
+                    }
+                }
+                /* It fails, and what another step gives tells where that goes, if it gives anything */
+                case 11, 12 -> {
+                    if (!step.isWithin(other))
+                        return;
+                    List<FlowOut<DeadLetter<Integer>>> errors = new ArrayList<>();
+                    var node = step.node.pipe(i -> {
+                            if (Math.floorMod(i, 3) != rest)
+                                throw new IOException("unreachable");
+                            return i + 1;
+                        })
+                        .onError(other.node, i -> Math.floorMod(i, 2) == 0, errors::add)
+                        .onError(errors::add)
+                    ;
+                    this.tell(name, node, step.streams, both, step::isTaken, item -> step.of(item).filter(i -> Math.floorMod(i, 3) == rest).map(i -> i + 1), step.name + " + 1, which fails unless it's " + rest + " modulo 3");
+                    for (boolean isEven : List.of(true, false))
+                    {
+                        Function<List<Integer>, Optional<Integer>> failed = item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest && other.of(item).filter(told -> Math.floorMod(told, 2) == 0).isPresent() == isEven);
+                        this.tell(name + (isEven ? "even" : "odd"), errors.removeFirst().pipe(DeadLetter::value), step.streams, both, item -> failed.apply(item).isPresent(), failed, "what failed in " + name + (isEven ? ", if " : ", unless ") + other.name + " is even");
+                    }
                 }
                 default -> {
                     if (step.streams.isEmpty())
                         return;
                     var after = new HashSet<>(step.after);
                     after.add(step.streams.getLast());
+                    var origin = step.streams.getLast().origin;
                     /* Depending on where the step comes, so that a seed gives the same flow */
                     if (this.told.size() % 3 != 0)
                     {
@@ -220,19 +271,19 @@ class RandomSkipsTest
                                 throw interrupt();
                             return 31 * total + i;
                         });
-                        this.tell(name, added, step.streams.subList(0, step.streams.size() - 1), after, item -> Optional.of(IntStream.range(0, step.streams.getLast().size(item)).mapToObj(i -> step.of(append(item, i)))
-                            .flatMap(Optional::stream).filter(i -> Math.floorMod(i, 3) != rest).reduce(1, (total, i) -> 31 * total + i)), step.name + " in order, unless it's " + rest + " modulo 3");
+                        this.tell(name, added, step.streams.subList(0, step.streams.size() - 1), after, origin::isTaken, item -> Optional.of(IntStream.range(0, step.streams.getLast().size(item)).mapToObj(i -> step.of(append(item, i)))
+                            .flatMap(Optional::stream).filter(i -> Math.floorMod(i, 3) != rest).reduce(1, (total, i) -> 31 * total + i)).filter(_ -> origin.isTaken(item)), step.name + " in order, unless it's " + rest + " modulo 3");
                         return;
                     }
                     var node = step.node.accumulate(values -> values.stream().mapToInt(Integer::intValue).sum());
-                    this.tell(name, node, step.streams.subList(0, step.streams.size() - 1), after, item -> Optional.of(IntStream.range(0, step.streams.getLast().size(item)).mapToObj(i -> step.of(append(item, i))).mapToInt(value -> value.orElse(0)).sum()), "sum of " + step.name);
+                    this.tell(name, node, step.streams.subList(0, step.streams.size() - 1), after, origin::isTaken, item -> Optional.of(IntStream.range(0, step.streams.getLast().size(item)).mapToObj(i -> step.of(append(item, i))).mapToInt(value -> value.orElse(0)).sum()).filter(_ -> origin.isTaken(item)), "sum of " + step.name);
                 }
             }
         }
 
-        private void tell(String name, FlowOut<Integer> node, List<Stream> streams, Set<Stream> after, Function<List<Integer>, Optional<Integer>> value, String text)
+        private void tell(String name, FlowOut<Integer> node, List<Stream> streams, Set<Stream> after, Predicate<List<Integer>> taken, Function<List<Integer>, Optional<Integer>> value, String text)
         {
-            this.told.add(new Told(name, node, streams, after, value));
+            this.told.add(new Told(name, node, streams, after, taken, value));
             this.text.add(name + " = " + text);
         }
     }

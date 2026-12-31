@@ -13,6 +13,7 @@ import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.execution.StepFailure;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.OnError;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.internal.model.Unit;
 import com.noleme.flow.internal.stream.StreamGroup;
@@ -138,6 +139,17 @@ final class Walk
         boolean isBlocked = this.interruptions.isBlocked(index);
         if (this.layout.after[index] != null && this.turns.mustWait(index, isBlocked) || isBlocked)
             return;
+        if (this.layout.starts[index] != null)
+        {
+            /* What starts a branch never runs */
+            if (this.layout.steps[index] instanceof Step.Caught)
+                return;
+            if (this.interruptions.isOutOfBranch(index))
+            {
+                this.interruptions.block(index, from, to);
+                return;
+            }
+        }
 
         var slot = new Slot(this.layout.ids[index], scope);
         var outcome = this.layout.steps[index] instanceof Step.Accumulate(_, Folding<?, ?> _, _) ? this.takeFolded(index, slot) : this.execute(index, slot, this.inputs(index, scope));
@@ -157,7 +169,18 @@ final class Walk
     {
         this.checkInterrupted(slot);
         var step = this.layout.steps[index];
-        return this.watch.execute(step, slot, inputs, this.input, Optional.empty(), this.signal, this.layout.flow.letters(), OptionalLong.empty(), this.isStopped);
+        return this.watch.execute(step, slot, inputs, this.input, Optional.empty(), this.signal, this.onError(index, slot.scope()), OptionalLong.empty(), this.isStopped);
+    }
+
+    /**
+     * @return what becomes of a step's failures, if they don't all fail the run, with the values that it depends on
+     */
+    private Optional<OnError> onError(int index, Scope scope)
+    {
+        var onError = this.layout.onErrors[index];
+        if (onError == null || onError.others().isEmpty())
+            return Optional.ofNullable(onError);
+        return Optional.of(onError.given(this.heap.consumePresent(onError.others(), scope)));
     }
 
     private List<Object> inputs(int index, Scope scope)
@@ -224,11 +247,11 @@ final class Walk
         var scope = new Scope.Item(parent, id, this.items[index]);
         var slot = new Slot(id, scope);
         this.checkInterrupted(slot);
-        switch (this.watch.execute(this.layout.steps[index], slot, inputs, this.input, generator, this.signal, this.layout.flow.letters(), OptionalLong.empty(), this.isStopped)) {
+        switch (this.watch.execute(this.layout.steps[index], slot, inputs, this.input, generator, this.signal, Optional.empty(), OptionalLong.empty(), this.isStopped)) {
             case Outcome.Failed(_, var error) -> throw new StepFailure(slot, error);
             /* The supplier itself interrupted: the stream doesn't start */
             case Outcome.Interrupted _ -> this.stopped(index);
-            case Outcome.Completed _, Outcome.Folded _, Outcome.Timed _ -> throw new IllegalStateException("A generator step completed without generating: " + id);
+            case Outcome.Completed _, Outcome.Folded _, Outcome.Timed _, Outcome.Caught _ -> throw new IllegalStateException("A generator step completed without generating: " + id);
             case Outcome.Generated(_, var created, var next, var lane) -> {
                 if (generator.isEmpty())
                     this.created(index, scope, created);
@@ -370,7 +393,7 @@ final class Walk
         return switch (this.watch.fold(this.layout.steps[accumulator], slot, Optional.ofNullable(this.folded[accumulator]), items, OptionalLong.empty(), () -> false)) {
             case Outcome.Folded folded -> this.folded[accumulator] = folded;
             case Outcome.Failed(var failed, var error) -> throw new StepFailure(failed, error);
-            case Outcome.Completed _, Outcome.Interrupted _, Outcome.Timed _, Outcome.Generated _ -> throw new IllegalStateException("An accumulation neither added its items nor failed: " + slot);
+            case Outcome.Completed _, Outcome.Interrupted _, Outcome.Timed _, Outcome.Generated _, Outcome.Caught _ -> throw new IllegalStateException("An accumulation neither added its items nor failed: " + slot);
         };
     }
 
@@ -411,6 +434,7 @@ final class Walk
     {
         switch (outcome) {
             case Outcome.Completed(var slot, var value) -> {
+                this.interruptions.blockBranches(index, from, to);
                 if (this.layout.steps[index] instanceof Step.Collect(_, var identifier, _))
                     this.output.set(identifier, value);
                 if (this.layout.opens[index])
@@ -420,12 +444,18 @@ final class Walk
                     this.stop(this.layout.stops[index]);
             }
             case Outcome.Timed(var slot, var value, var time) -> {
+                this.interruptions.blockBranches(index, from, to);
                 /* Only related streams have a use for it */
                 if (this.turns != null)
                     this.turns.timed(time);
                 this.keep(index, slot, value);
             }
             case Outcome.Interrupted _ -> this.interruptions.block(index, from, to);
+            case Outcome.Caught caught -> {
+                int start = this.layout.indexOf(caught.start());
+                this.interruptions.blockAllBut(start, index, from, to);
+                this.keep(start, caught.branch(), caught.letter());
+            }
             case Outcome.Failed(var slot, var error) -> throw new StepFailure(slot, error);
             case Outcome.Folded(var slot, _) -> throw new IllegalStateException("An accumulation that has more to come can't run as a step: " + slot);
             case Outcome.Generated(var slot, _, _, _) -> throw new IllegalStateException("Only a generator step generates: " + slot.step());

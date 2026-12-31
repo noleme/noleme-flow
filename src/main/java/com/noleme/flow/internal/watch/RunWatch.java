@@ -1,9 +1,7 @@
 package com.noleme.flow.internal.watch;
 
-import com.noleme.flow.DeadLetter;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
-import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.internal.execution.RunSignal;
@@ -11,6 +9,7 @@ import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.model.CompiledFlow;
 import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.OnError;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.listener.FlowEvent;
@@ -30,10 +29,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.function.BooleanSupplier;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -100,17 +99,17 @@ public final class RunWatch implements Watch, FlowRun
         Input input,
         Optional<Generator<?>> generator,
         RunSignal signal,
-        Map<NodeId, Loader<DeadLetter<Object>>> letters,
+        Optional<OnError> onError,
         OptionalLong readyAt,
         BooleanSupplier isStopped
     )
     {
         if (!runsAnActor(step, inputs))
-            return Watch.super.execute(step, slot, inputs, input, generator, signal, letters, readyAt, isStopped);
+            return Watch.super.execute(step, slot, inputs, input, generator, signal, onError, readyAt, isStopped);
 
         long begun = System.nanoTime();
         try {
-            var outcome = Watch.super.execute(step, slot, inputs, input, generator, signal, letters, readyAt, isStopped);
+            var outcome = Watch.super.execute(step, slot, inputs, input, generator, signal, onError, readyAt, isStopped);
             if (!isStart(step, inputs) || outcome instanceof Outcome.Failed)
                 this.ran(step, begun, readyAt, ending(outcome), error(outcome));
             return outcome;
@@ -151,7 +150,7 @@ public final class RunWatch implements Watch, FlowRun
     {
         return switch (outcome) {
             case Outcome.Completed _, Outcome.Folded _, Outcome.Timed _ -> FlowEvent.Ending.COMPLETED;
-            case Outcome.Interrupted _ -> FlowEvent.Ending.INTERRUPTED;
+            case Outcome.Interrupted _, Outcome.Caught _ -> FlowEvent.Ending.INTERRUPTED;
             case Outcome.Failed _ -> FlowEvent.Ending.FAILED;
             case Outcome.Generated(_, _, var next, _) -> switch (next) {
                 case Next.Item<?> _ -> FlowEvent.Ending.COMPLETED;
@@ -166,6 +165,7 @@ public final class RunWatch implements Watch, FlowRun
         return switch (outcome) {
             case Outcome.Failed(_, var error) -> Optional.of(error);
             case Outcome.Interrupted(_, var absorbed) -> absorbed;
+            case Outcome.Caught(_, _, var letter) -> Optional.of(letter.cause());
             case Outcome.Completed _, Outcome.Folded _, Outcome.Timed _, Outcome.Generated _ -> Optional.empty();
         };
     }

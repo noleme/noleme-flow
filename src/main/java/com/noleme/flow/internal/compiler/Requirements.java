@@ -22,13 +22,14 @@ final class Requirements
 
     /**
      * @throws CompilationException if a required step runs in a stream that doesn't enclose the waiting step, and one of
-     *                              the two has no time
+     *                              the two has no time, or if an error branch depends on such a step
      */
     static Map<NodeId, List<Requirement>> of(StepGraph graph, Scopes scopes, Times times)
     {
         Map<NodeId, List<Requirement>> requirements = new HashMap<>();
         for (NodeId id : graph.order())
         {
+            checkOthers(graph, id, scopes);
             requirements.put(id, Stream.concat(graph.requirements().get(id).stream(), timeOf(graph.step(id), scopes, times))
                 .distinct()
                 .map(required -> of(graph.step(id), required, scopes, times))
@@ -36,6 +37,20 @@ final class Requirements
             );
         }
         return requirements;
+    }
+
+    /**
+     * The conditions of a step look at one value of each other step.
+     */
+    private static void checkOthers(StepGraph graph, NodeId id, Scopes scopes)
+    {
+        if (!graph.onErrors().containsKey(id))
+            return;
+        for (NodeId other : graph.onErrors().get(id).others())
+        {
+            if (!Scopes.startsWith(scopes.of(id), scopes.of(other)))
+                throw new CompilationException("An error branch of node " + id + " depends on " + other + ", which runs in a stream that the node isn't in, and has no single value for it: accumulate it first, or join both before the node, as with Window.soFar(…), and use a condition on what the node is given");
+        }
     }
 
     /**
@@ -57,11 +72,6 @@ final class Requirements
     private static Requirement of(Step step, NodeId required, Scopes scopes, Times times)
     {
         List<NodeId> runsIn = scopes.of(required);
-        if (step instanceof Step.Match)
-            return new Requirement.Matched(required, runsIn.getFirst());
-        if (step instanceof Step.AccumulateWindow)
-            return new Requirement.WindowClosed(required, runsIn.getFirst());
-
         List<NodeId> waitsIn = scopes.of(step.id());
         /* A generator waits outside of its own stream */
         if (step instanceof Step.Generate)
@@ -71,6 +81,10 @@ final class Requirements
             return new Requirement.SameScope(required);
         if (Scopes.startsWith(waitsIn, runsIn))
             return new Requirement.Enclosing(required, runsIn.isEmpty() ? Optional.empty() : Optional.of(runsIn.getLast()));
+        if (step instanceof Step.Match)
+            return new Requirement.Matched(required, runsIn.getFirst());
+        if (step instanceof Step.AccumulateWindow)
+            return new Requirement.WindowClosed(required, runsIn.getFirst());
         if (Scopes.startsWith(runsIn, waitsIn))
             return new Requirement.StreamClosed(required, runsIn.get(waitsIn.size()));
         if (waitsIn.size() == 1 && runsIn.size() == 1 && times.isKnownBy(step.id()) && times.isKnownBy(required))

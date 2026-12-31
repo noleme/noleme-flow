@@ -1,7 +1,5 @@
 package com.noleme.flow.internal.model;
 
-import com.noleme.flow.DeadLetter;
-import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.state.FlowFingerprint;
 import com.noleme.flow.state.StepId;
 
@@ -27,22 +25,25 @@ import java.util.stream.Stream;
  * @param steps every step, by id
  * @param order the steps in an order that respects every requirement, each stream segment as one unit, nested within
  *              the segment of the stream that starts it
- * @param requirements for each step, what it waits for: its inputs, the steps it waits for through {@code waitFor(…)}, and the
- *                     time of its item if it could go on before, each classified by the scope it reaches
+ * @param requirements for each step, what it waits for: its inputs, the steps it waits for through {@code waitFor(…)}, those that
+ *                     its error branches depend on, and the time of its item if it could go on before, each classified by the
+ *                     scope it reaches
  * @param dependents for each step, the steps that wait for it
  * @param generators for each step that runs once per stream item, the generator of the innermost stream it runs in; a
  *                   generator maps to itself
  * @param enclosing for each generator of a stream started once per item of another stream, that other stream's
  *                  generator
- * @param consumers for each step, how many steps take its value as an input, once each. A {@link Step.Match} isn't one:
- *                  it takes a value as many times as it has matches
+ * @param consumers for each step, how many steps take its value, as an input or for the conditions of their error branches, once
+ *                  each. A {@link Step.Match} isn't one: it takes a value as many times as it has matches
  * @param stops for each step that ends a stream by completing, that stream's generator
  * @param users for each stream without a life of its own, the streams that use it: those made from its items, those that wait
  *              for it or read its latest value, and those it ends. It ends once they have no use for it. A stream with a sink,
  *              an accumulation or any other step that nothing takes goes on to its own end, and isn't there
  * @param times for the generator of each stream that is given a time, the {@link Step.ItemTime} step that tells it. A stream
  *              made from the items of others takes its times from theirs, and isn't there
- * @param letters for each step whose failures don't fail the run, what is told of them
+ * @param onErrors for each step whose failures don't all fail the run, what becomes of them
+ * @param branches for each step that goes on after skips, and is in error branches, the {@link Step.Caught} that start those:
+ *                 it only runs if one of them is taken
  */
 public record CompiledFlow(
     Map<NodeId, Step> steps,
@@ -55,7 +56,8 @@ public record CompiledFlow(
     Map<NodeId, NodeId> stops,
     Map<NodeId, List<NodeId>> users,
     Map<NodeId, NodeId> times,
-    Map<NodeId, Loader<DeadLetter<Object>>> letters
+    Map<NodeId, OnError> onErrors,
+    Map<NodeId, Set<NodeId>> branches
 )
 {
     public CompiledFlow
@@ -70,7 +72,8 @@ public record CompiledFlow(
         stops = Map.copyOf(stops);
         users = Map.copyOf(users);
         times = Map.copyOf(times);
-        letters = Map.copyOf(letters);
+        onErrors = Map.copyOf(onErrors);
+        branches = Map.copyOf(branches);
     }
 
     /**
@@ -90,11 +93,23 @@ public record CompiledFlow(
     }
 
     /**
-     * @return how many steps take the step's value as an input
+     * @return how many steps take the step's value
      */
     public int consumersOf(NodeId step)
     {
         return this.consumers.getOrDefault(step, 0);
+    }
+
+    /**
+     * @return whether a step that waits for another runs once that one has ended, even if it was skipped: either it goes on with
+     *         what there is, or it only has a use for that value if it fails
+     */
+    public boolean goesOnWithout(NodeId step, NodeId required)
+    {
+        if (this.steps.get(step).goesOnAfterSkips())
+            return true;
+        var onError = this.onErrors.get(step);
+        return onError != null && onError.others().contains(required) && !this.steps.get(step).inputs().contains(required);
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.noleme.flow.node;
 
 import com.noleme.flow.DeadLetter;
+import com.noleme.flow.FlowOut;
 import com.noleme.flow.Join;
 import com.noleme.flow.Pipe;
 import com.noleme.flow.Source;
@@ -146,6 +147,30 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
         this.letters = Optional.of((Loader<DeadLetter<Object>>) letters);
     }
 
+    /**
+     * @return the start of a branch, with the failures of this node's step that it takes, and that none before it does
+     * @throws IllegalStateException if it isn't clear which step that is about, if it never fails, if it would never take any, or if
+     *                               it depends on the value of this node
+     */
+    <I> FlowOut<DeadLetter<I>> branch(Marker.Caught<I> caught)
+    {
+        if (!this.canFail())
+            throw new IllegalStateException("An error branch is about a step that can fail, and " + NodeId.of(this) + " only passes a value on: say it right after the step it's about");
+        this.requireLast("An error branch");
+        if (this.letters.isPresent() || this.requiredBy.stream().anyMatch(other -> other instanceof Pipe<?, ?> pipe && pipe.getActor() instanceof Marker.Caught<?> earlier && earlier.covers(caught)))
+            throw new IllegalStateException("No failure of " + NodeId.of(this) + " would get to this error branch: what is said before it takes them all");
+        if (caught.other().filter(this::equals).isPresent())
+            throw new IllegalStateException("An error branch of " + NodeId.of(this) + " can't depend on the value of that same node: it has none when it fails");
+
+        /* Not one of those downstream: what is said next is still about this node */
+        var start = new Pipe<>(caught);
+        ((SimpleNode<?>) start).upstream = this;
+        base(start).require(this);
+        /* The condition runs as this node's step fails, which has to have its value by then */
+        caught.other().ifPresent(this::require);
+        return start;
+    }
+
     /* driftSink(…) returns the node it's called on: what is said next would be about that one */
     private void requireLast(String said)
     {
@@ -159,7 +184,7 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
             case Recipient<?> _ -> false;
             case Pipe<?, ?> pipe when pipe.getActor() instanceof Marker<?> marker -> switch (marker) {
                 case Marker.Timed<?> _, Marker.Otherwise<?> _ -> true;
-                case Marker.Waiting<?> _, Marker.Held<?> _ -> false;
+                case Marker.Waiting<?> _, Marker.Held<?> _, Marker.Caught<?> _ -> false;
             };
             case Join<?, ?, ?> join -> !(join.getActor() instanceof Either<?>);
             default -> true;

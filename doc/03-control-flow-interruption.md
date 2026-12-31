@@ -210,6 +210,94 @@ It isn't called either when an actor interrupts its branch on purpose.
 > 🚨 `nonFatal` is about a single step, the one right before it, whereas `orElse` is about everything that comes before.
 > Calling it once other nodes follow the step throws an exception, this includes calling it after `driftSink`, which returns the node it was called on.
 
+### `onError` (Experimental)
+
+`nonFatal` hands a failure over to a function, which is enough for logging it.
+When there is more to do, `onError` sends it to a branch of its own, made of nodes like the rest of the flow:
+
+```java
+var flow = orders
+    .pipe(client::fetchPrice)
+    .onError(UnknownProductException.class, errors -> errors.accumulate(Report::of).sink(mail::send))
+    .onError(errors -> errors.sink(letter -> refused.send(letter.value())))
+    .sink(new PriceLoader()) // skipped for the orders that failed
+;
+```
+
+This reads like a `try` with two `catch`: branches are tried in order, and the first one that matches takes the failure.
+For that order, nothing runs in the others, and what follows the step is skipped, as with `nonFatal`:
+
+```mermaid
+flowchart LR
+
+ORDERS(orders):::node
+PRICE(fetchPrice):::failed
+SINK(PriceLoader):::disabled
+UNKNOWN(first branch):::disabled
+OTHER(second branch):::node
+
+ORDERS --> PRICE --x SINK
+PRICE --x|UnknownProductException| UNKNOWN
+PRICE -->|any other| OTHER
+
+classDef node stroke:#0f0;
+classDef failed stroke:#f00;
+classDef disabled stroke-dasharray: 3 3;
+```
+
+`errors` is the first node of the branch, and gives the same `DeadLetter` as `nonFatal`.
+There are several ways of telling which failures a branch takes:
+
+| | It takes a failure |
+|---|---|
+| `onError(branch)` | in any case |
+| `onError(IOException.class, branch)` | of this type, subclasses included |
+| `onError(e -> e.getMessage().contains("timeout"), branch)` | that satisfies a predicate |
+| `onError((order, e) -> order.isUrgent(), branch)` | that satisfies a predicate, along with what the step was given |
+| `onError(backup, status -> status.isUp(), branch)` | if the value of another node satisfies a predicate |
+
+If no branch takes it, it goes to `nonFatal` if you called it as well, and stops the run otherwise.
+
+The last form is for a branch that depends on something else in the flow, such as a backup that may be down:
+
+```java
+var backup = Flow.from(client::backupStatus).nonFatal();
+
+var flow = orders
+    .pipe(client::send)
+    .onError(backup, status -> status.isUp(), errors -> errors.sink(letter -> client.sendToBackup(letter.value())))
+    .onError(errors -> errors.sink(letter -> refused.send(letter.value())))
+;
+```
+
+As for a [`join`](/doc/02-dag-building.md#join), the other node has to be part of the same item, or to run outside of the stream, and the step waits for it, even if nothing fails in the end.
+Unlike a `join`, the step still runs if that node was interrupted, here because the status couldn't be read: without a value to look at, the branch doesn't take anything and the next one is tried.
+
+A branch can also provide what the step couldn't, in which case [`or`](#or) brings it back to the rest of the flow.
+This is easier with `failures`, which does the same as `onError(branch)` but returns the first node of the branch:
+
+```java
+var prices = orders.pipe(client::fetchPrice);
+var fallback = prices.failures().pipe(letter -> catalogue.find(letter.value()));
+
+var flow = prices
+    .or(fallback)
+    .sink(new PriceLoader())
+;
+```
+
+Unlike the `Extractor` of an `orElse`, this fallback knows what it has to replace.
+
+There are a few things to keep in mind:
+* `onError` is about the step right before it and is available on the same ones as `nonFatal`, which has to come after it if you use both
+* conditions are a part of the step: with the `ParallelRuntime` they can be called for several items at once, and one that throws makes the run fail
+* a failure within a branch stops the run like any other, unless it's handled there in turn
+* an item isn't [done](/doc/05-streams-parallelism.md#knowing-when-an-item-is-done) before its branch is
+* an accumulator gathers the failures of the whole stream, or an empty collection if there are none, so a report comes in any case
+* in a branch that isn't taken, even an `orElse` doesn't run ; a source that is only used there does, as it doesn't depend on the step
+* an exception that is wrapped in another one isn't looked for, but a predicate can: `e -> e.getCause() instanceof IOException`
+* a [slice](/doc/06-flow-slices.md) can be the branch of several steps: `.onError(quarantine::apply)`
+
 ### `with`
 
 Some failures are worth another attempt, and some calls should not last forever.
@@ -240,7 +328,7 @@ var flow = Flow
 ```
 
 Wrappers stack up, each one goes around the ones before it: here, every attempt of the `retry` goes through the `breaker`.
-`nonFatal` goes around all of them, it only hears about a failure once the wrappers have given up.
+`nonFatal` and `onError` go around all of them, they only hear about a failure once the wrappers have given up.
 
 If several steps share the same stack, `andThen` makes a single `Wrapper` of it:
 

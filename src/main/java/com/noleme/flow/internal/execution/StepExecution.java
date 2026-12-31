@@ -5,9 +5,8 @@ import com.noleme.flow.actor.extractor.ExtractionException;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.actor.generator.Rewindable;
-import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.internal.definition.Folding;
-import com.noleme.flow.internal.model.NodeId;
+import com.noleme.flow.internal.model.OnError;
 import com.noleme.flow.internal.model.Step;
 import com.noleme.flow.interruption.InterruptionException;
 import com.noleme.flow.io.input.Input;
@@ -17,7 +16,6 @@ import org.slf4j.LoggerFactory;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
 
@@ -79,6 +77,7 @@ public final class StepExecution
                 case Step.Accumulate(_, Folding<Object, Object> folding, _) -> new Outcome.Completed(slot, inputs.isEmpty() ? folding.start() : folding.add().transform(inputs.get(0), inputs.get(1)));
                 case Step.Accumulate(_, var actor, _) -> new Outcome.Completed(slot, actor.accumulate(items(inputs.getFirst())));
                 case Step.Generate generate -> generate(generate, slot, inputs, generator, signal);
+                case Step.Caught _ -> throw new IllegalStateException("The start of an error branch doesn't run: " + slot);
             };
         }
         catch (InterruptionException _) {
@@ -90,25 +89,32 @@ public final class StepExecution
     }
 
     /**
-     * Turns the failure of a step into an interruption, if it isn't fatal. To call where the step ran, as a part of it: what is
-     * told of the failure may take a while.
+     * Turns the failure of a step into an interruption, if it isn't fatal, and finds the branch that takes it, if one does. To call
+     * where the step ran, as a part of it: what is told of the failure may take a while.
      *
      * @param inputs what the step was given
-     * @param letters what is told of the failures of each step, for those that aren't fatal
+     * @param onError what becomes of the failures of the step, if they aren't all fatal
      * @param isStopped whether the step was told to stop: it may have hidden the interrupt, and thrown something else
      * @return the same outcome for any other
      */
-    public static Outcome absorb(Outcome outcome, Step step, List<Object> inputs, Map<NodeId, Loader<DeadLetter<Object>>> letters, BooleanSupplier isStopped)
+    public static Outcome absorb(Outcome outcome, Step step, List<Object> inputs, Optional<OnError> onError, BooleanSupplier isStopped)
     {
-        if (!(outcome instanceof Outcome.Failed(var slot, var error)) || !letters.containsKey(step.id()))
+        if (!(outcome instanceof Outcome.Failed(var slot, var error)) || onError.isEmpty())
             return outcome;
         /* The run is being stopped, which isn't a failure of the step */
         if (error instanceof InterruptedException || Thread.currentThread().isInterrupted() || isStopped.getAsBoolean())
             return outcome;
 
-        logger.debug("{} failed, which isn't fatal", step.id(), error);
+        var letters = onError.get().letters();
+        var letter = new DeadLetter<>(given(step, inputs), error);
         try {
-            letters.get(step.id()).load(new DeadLetter<>(given(step, inputs), error));
+            var branch = onError.get().branchOf(letter);
+            if (branch.isEmpty() && letters.isEmpty())
+                return outcome;
+            logger.debug("{} failed, which isn't fatal", step.id(), error);
+            if (branch.isPresent())
+                return new Outcome.Caught(slot, branch.get(), letter);
+            letters.get().load(letter);
         }
         catch (InterruptionException _) {
             /* What follows is skipped anyway */

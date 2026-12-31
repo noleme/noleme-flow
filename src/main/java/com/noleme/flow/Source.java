@@ -8,6 +8,7 @@ import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.io.output.Recipient;
+import com.noleme.flow.node.Fallible;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.node.SimpleNode;
 import com.noleme.flow.stream.StreamAccumulator;
@@ -23,7 +24,7 @@ import java.util.List;
  * @author Pierre Lecerf (plecerf@lumiomedical.com)
  * Created on 2020/02/28
  */
-public final class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut<O>
+public final class Source<O> extends SimpleNode<Extractor<O>> implements FlowOut<O>, Fallible<Void, Source<O>>
 {
     /**
      *

@@ -14,6 +14,7 @@ import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.io.output.Recipient;
+import com.noleme.flow.node.Fallible;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.node.SimpleNode;
 
@@ -25,7 +26,7 @@ import java.util.Objects;
  * Accumulates a stream window by window, and starts a stream of its own: one item per window that has items, in order.
  */
 @Experimental
-public final class WindowAccumulator<I, O> extends SimpleNode<BiTransformer<Instant, Collection<I>, O>> implements FlowIn<I>, FlowOut<O>
+public final class WindowAccumulator<I, O> extends SimpleNode<BiTransformer<Instant, Collection<I>, O>> implements FlowIn<I>, FlowOut<O>, Fallible<Collection<I>, WindowAccumulator<I, O>>
 {
     private final Window.Tumbling window;
 

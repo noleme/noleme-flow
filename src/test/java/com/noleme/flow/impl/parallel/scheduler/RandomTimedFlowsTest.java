@@ -1,6 +1,7 @@
 package com.noleme.flow.impl.parallel.scheduler;
 
 import com.noleme.flow.Concurrency;
+import com.noleme.flow.DeadLetter;
 import com.noleme.flow.Endable;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
@@ -488,7 +489,7 @@ class RandomTimedFlowsTest
             var window = new Window.OfValues<>(seconds(before), seconds(after), other.node);
             String described = "(" + before + " s before to " + after + " s after, " + other.name + ")";
 
-            switch (this.random.nextInt(13)) {
+            switch (this.random.nextInt(17)) {
                 case 0, 1 -> {
                     /* Each match can match in turn */
                     if (step.items.size() * other.items.size() > 1_500)
@@ -596,6 +597,62 @@ class RandomTimedFlowsTest
                     Predicate<Item> isLeftOut = item -> Math.floorMod(item.id.hashCode(), 5) == 0;
                     var node = step.node.interruptIf(isLeftOut::test).orElse(() -> fallback).interruptIf(item -> item == fallback);
                     this.tell(name, node, step.items.stream().filter(isLeftOut.negate()).toList(), step, step.name + " but a fifth, or a fallback, left out next");
+                }
+                case 12, 13 -> {
+                    /* A quarter fails, and goes on in a branch, where some are skipped and go on again. Nothing of it is there for the others */
+                    int left = this.random.nextInt(4);
+                    Predicate<Item> fails = item -> Math.floorMod(item.id.hashCode(), 4) == left;
+                    List<FlowOut<DeadLetter<Item>>> errors = new ArrayList<>();
+                    var node = step.node
+                        .pipe(item -> {
+                            if (fails.test(item))
+                                throw new IOException("refused");
+                            return item;
+                        })
+                        .onError(IllegalStateException.class, none -> none.sink(letter -> this.problems.add(letter + " went to a branch of another type")))
+                        .onError(IOException.class, errors::add)
+                    ;
+                    var branch = errors.getFirst()
+                        .interruptIf(letter -> letter.value().key == 0).orElse(() -> new DeadLetter<>(null, null))
+                        .join(step.node, (_, item) -> {
+                            if (!fails.test(item))
+                                this.problems.add("the branch of " + name + " goes on for " + item + ", which didn't fail");
+                            return item;
+                        })
+                    ;
+                    this.tell(name, node, step.items.stream().filter(fails.negate()).toList(), step, step.name + " but a quarter, which fails");
+                    /* What a branch does with the failures of a stream doesn't keep that one going */
+                    this.ends.add(this.sink("sink of what passes " + name, this.told.getLast()));
+                    this.tell(name + "e", branch, step.items.stream().filter(fails).toList(), step, "the quarter of " + step.name + " that fails in " + name);
+                }
+                case 14, 15 -> {
+                    /* A quarter fails, and goes where another step of the stream tells, if it has something for them */
+                    var same = this.told.stream().filter(one -> one.stream == step.stream).toList();
+                    var second = same.get(this.random.nextInt(same.size()));
+                    int left = this.random.nextInt(4);
+                    Predicate<Item> fails = item -> Math.floorMod(item.id.hashCode(), 4) == left;
+                    Predicate<Item> isTold = item -> item.key != 0 && second.items.contains(item);
+                    List<FlowOut<DeadLetter<Item>>> errors = new ArrayList<>();
+                    var node = step.node
+                        .pipe(item -> {
+                            if (fails.test(item))
+                                throw new IOException("refused");
+                            return item;
+                        })
+                        .onError(second.node, item -> item.key != 0, errors::add)
+                        .onError(errors::add)
+                    ;
+                    boolean isAggregate = step.isAggregate || second.isAggregate;
+                    this.told.add(new Told(name, node, step.items.stream().filter(fails.negate()).toList(), step.stream, isAggregate));
+                    this.text.add(name + " = " + step.name + " but a quarter, which fails");
+                    /* As above */
+                    this.ends.add(this.sink("sink of what passes " + name, this.told.getLast()));
+                    for (boolean is : List.of(true, false))
+                    {
+                        var items = step.items.stream().filter(fails).filter(item -> isTold.test(item) == is).toList();
+                        this.told.add(new Told(name + (is ? "t" : "o"), errors.removeFirst().pipe(DeadLetter::value), items, step.stream, isAggregate));
+                        this.text.add(name + (is ? "t = those that fail in " + name + ", and that " + second.name + " tells of" : "o = the others that fail in " + name));
+                    }
                 }
                 default -> {
                     var node = step.node
