@@ -332,13 +332,21 @@ class RunningFlowContractTest
     void testAnInterruptedRunFailsOnceNothingOfItRuns(Runtimes runtimes) throws Exception
     {
         var queue = new Queue(1);
-        var run = runtimes.compile(Flow.stream(() -> queue).setMaxParallelism(4).sink(_ -> Thread.sleep(5))).start();
-        queue.await(10);
+        var isUnderway = new CountDownLatch(1);
+        var run = runtimes.compile(Flow.stream(() -> queue).setMaxParallelism(4).sink(i -> {
+            if (i >= 10)
+            {
+                isUnderway.countDown();
+                Thread.sleep(60_000);
+            }
+        })).start();
+        isUnderway.await();
         run.interrupt();
 
         assertInterrupted(run);
         Assertions.assertEquals(1, queue.closings.get());
-        Assertions.assertTrue(queue.done.size() < queue.given.get());
+        /* From item 10 on, the sink sleeps until it's interrupted: none of these items can be acknowledged */
+        Assertions.assertTrue(queue.done.stream().allMatch(i -> i < 10), queue.done::toString);
     }
 
     /* None of its steps ever wait, so none of them throws an InterruptedException */
