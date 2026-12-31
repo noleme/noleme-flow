@@ -14,7 +14,7 @@ public final class Resources
     private final RunSignal signal;
 
     /**
-     * @param signal passed on to what can end, for as long as it's open
+     * @param signal notifies the resources that are {@code Endable} when the run has to end, for as long as they are open
      */
     public Resources(RunSignal signal)
     {

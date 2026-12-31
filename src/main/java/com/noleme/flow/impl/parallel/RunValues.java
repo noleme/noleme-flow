@@ -111,7 +111,8 @@ final class RunValues
     }
 
     /**
-     * @return what becomes of a step's failures, if they don't all fail the run, with the values that it depends on
+     * @return how the failures of the step are handled, along with the values that its conditions need; empty if they all
+     *         fail the run
      */
     Optional<OnError> onError(Slot slot)
     {

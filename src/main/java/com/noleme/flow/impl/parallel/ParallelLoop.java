@@ -88,7 +88,7 @@ final class ParallelLoop
     }
 
     /**
-     * @param signal what the run is told from the outside
+     * @param signal tells the run that it has to end, or that it is interrupted
      */
     void run(Input input, WriteableOutput output, Executor executor, OptionalInt maxConcurrency, Watch watch, RunSignal signal) throws RunException
     {

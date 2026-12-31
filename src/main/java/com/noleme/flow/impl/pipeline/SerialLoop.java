@@ -91,7 +91,7 @@ final class SerialLoop
     }
 
     /**
-     * @param signal what the run is told from the outside
+     * @param signal tells the run that it has to end, or that it is interrupted
      */
     void run(Input input, WriteableOutput output, Watch watch, RunSignal signal) throws StepFailure
     {

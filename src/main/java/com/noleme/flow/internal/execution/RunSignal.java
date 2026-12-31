@@ -13,7 +13,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
- * What a run is told from the outside, and what it passes it on to. Any thread gives it, and those of the run look at it.
+ * Tells a run that it has to end, or that it is interrupted, and notifies the generators and opened resources that are
+ * {@link Endable}. Any thread can use it to end or interrupt the run, and the threads of the run check it.
  */
 public final class RunSignal
 {
@@ -21,21 +22,22 @@ public final class RunSignal
 
     private volatile boolean isEnding;
     private volatile boolean isInterrupted;
-    /* By identity: a generator may be a record */
+    /* The generators that were already notified, compared by identity since a generator can be a record */
     private final Set<Object> told = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
     private final Set<Opened> opened = ConcurrentHashMap.newKeySet();
-    /* Those that are running a step, other than the thread of the run */
+    /* The threads that are running a step, apart from the thread of the run */
     private final Set<Thread> workers = ConcurrentHashMap.newKeySet();
 
     void end()
     {
         this.isEnding = true;
-        /* Each on a thread of its own: it waits for the step that it has to end if both are synchronized, and nobody else should */
+        /* Each resource is notified on its own thread: if its end() is synchronized with the step that uses it, only that thread
+           has to wait for the step */
         this.opened.forEach(resource -> Thread.startVirtualThread(resource::end));
     }
 
     /**
-     * To call before the thread of the run is interrupted: a step that catches the interrupt hides it from the run.
+     * Has to be called before interrupting the thread of the run: a step may catch the interrupt, which the run would then miss.
      */
     void interrupt()
     {
@@ -53,7 +55,7 @@ public final class RunSignal
     }
 
     /**
-     * Runs a step on another thread than the run's, which {@link #isRunBy} knows about meanwhile.
+     * Runs a step on a thread other than the run's own. {@link #isRunBy} returns true for this thread in the meantime.
      */
     public <O> O within(Supplier<O> step)
     {
@@ -72,7 +74,8 @@ public final class RunSignal
     }
 
     /**
-     * To call where the generator is about to run: it never has to deal with two threads at once.
+     * Notifies a generator if the run has to end. This has to be called right before the generator runs and on the same thread, so
+     * that two threads never use the generator at once.
      */
     void tell(Generator<?> generator)
     {
@@ -81,9 +84,10 @@ public final class RunSignal
     }
 
     /**
-     * To call before anything uses the resource: from then on, it's told at any time.
+     * Registers a resource, which is notified when the run has to end, or immediately if the run is already ending. This has to be
+     * called before any step uses the resource.
      *
-     * @return what closes it, and has it told nothing more
+     * @return an object that closes the resource, which isn't notified anymore after that
      */
     AutoCloseable opened(NodeId step, AutoCloseable resource)
     {
@@ -98,7 +102,8 @@ public final class RunSignal
     }
 
     /**
-     * Something that a step opened, and that can end. It isn't told once it's closed: by then, it may serve someone else.
+     * An {@link Endable} resource that was opened by a step. It isn't notified once it's closed, as something else may already be
+     * using it, e.g. if it comes from a pool.
      */
     private final class Opened implements AutoCloseable
     {
@@ -123,7 +128,7 @@ public final class RunSignal
                 this.endable.end();
             }
             catch (Throwable e) {
-                logger.warn("What {} opened failed to end, so it goes on until it's done", this.step, e);
+                logger.warn("The resource opened by {} has thrown an exception when asked to end, the steps using it will run until they are done", this.step, e);
             }
         }
 

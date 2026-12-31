@@ -38,19 +38,20 @@ final class Steps
 
     /**
      * @param ids gives the id of each node of the graph
-     * @throws CompilationException if the node's actor is {@link Endable}: runs share it, and would end each other
+     * @throws CompilationException if the node's actor is {@link Endable}: all the runs share this actor, so ending one of them
+     *                              would also end the others
      */
     static Step of(Node node, NodeId id, Function<Node, NodeId> ids)
     {
         if (Names.actorOf(node).filter(Endable.class::isInstance).isPresent())
-            throw new CompilationException("Node " + id + " is Endable, but every run would share it: ending one would end the others. Create it with open(…) instead, so that each run has its own");
+            throw new CompilationException("Node " + id + " has an actor that is Endable, but all the runs of the flow would share it: ending one of them would also end the others. Create it with open(…) instead, so that each run has its own instance");
 
         var step = unwrapped(node, id, ids);
         return node.getWrapper().map(wrapper -> new Wrapping(wrapper).around(step)).orElse(step);
     }
 
     /**
-     * @return what becomes of the failures of the node's step, unless they all fail the run
+     * @return how the failures of the node's step are handled, empty if they all fail the run
      */
     static Optional<OnError> onErrorOf(Node node, Function<Node, NodeId> ids)
     {

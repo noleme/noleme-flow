@@ -166,7 +166,7 @@ final class Topology
     }
 
     /**
-     * @return whether the slot runs once one that it requires has ended, even if that one was skipped
+     * @return whether the slot runs once the required slot has ended, even if the latter was skipped
      */
     boolean goesOnWithout(Slot slot, Slot required)
     {
@@ -174,7 +174,7 @@ final class Topology
     }
 
     /**
-     * @return whether the slot starts an error branch, which it only does if the step before it fails
+     * @return whether the slot is the first one of an error branch, which only has a value if the step before it fails
      */
     boolean startsBranch(Slot slot)
     {
@@ -182,8 +182,8 @@ final class Topology
     }
 
     /**
-     * @param isTaken whether an error branch is, given the slot that starts it, which has ended
-     * @return whether the slot would go on after a skip, but is in error branches that aren't taken
+     * @param isTaken tells whether an error branch is used, based on its first slot, which has already ended
+     * @return whether the slot can run after an interruption, but belongs to error branches that aren't used
      */
     boolean isOutOfBranch(Slot slot, Predicate<Slot> isTaken)
     {

@@ -61,7 +61,7 @@ public final class Scheduler
     /* What applying one event produced */
     private final List<Command> commands = new ArrayList<>();
     private boolean started;
-    /* For each step, its part of the flow, and those of which something was dispatched */
+    /* The part of the flow that each step belongs to, and the parts in which at least one slot was dispatched */
     private final Map<NodeId, NodeId> parts;
     private final Set<NodeId> startedParts = new HashSet<>();
 
@@ -119,8 +119,8 @@ public final class Scheduler
     }
 
     /**
-     * The run has to end: each part of the flow of which nothing was dispatched is left out, its accumulators included. The
-     * others go on.
+     * Called when the run has to end: the parts of the flow in which nothing was dispatched yet are skipped, including their
+     * accumulators, and the other parts run until they are done.
      *
      * @return the commands that follow
      */
@@ -162,7 +162,7 @@ public final class Scheduler
             }
             case Event.Ended(var slot, var ending) when ending == Ending.COMPLETED -> this.complete(slot, null);
             case Event.Ended(var slot, var ending) -> this.slots.end(slot, ending);
-            /* Its branch first: the step takes the others with it as it ends */
+            /* The branch has to start first: ending the step that failed blocks all of its branches that haven't started yet */
             case Event.Caught(var slot, var start) -> {
                 this.complete(new Slot(start, slot.scope()), null);
                 this.slots.end(slot, Ending.INTERRUPTED);

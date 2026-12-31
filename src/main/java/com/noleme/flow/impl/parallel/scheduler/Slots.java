@@ -15,8 +15,9 @@ import java.util.SequencedSet;
 /**
  * What each slot of a run waits for, and how it ended. A slot is released once each of its requirements ended, and lost if
  * one of them ended without completing: the loss spreads to the slots that wait for it. Only an abandoned one loses those that
- * go on without it. What starts an error branch is always lost: {@link #end} is called for the one that is taken, before the
- * step that failed ends.
+ * go on without it. The first slot of an error branch is lost as soon as the step before it ends, whether this step failed or
+ * not. If the branch handles the failure, {@link #end} therefore has to be called for this first slot, and only then for the
+ * step that failed.
  */
 final class Slots
 {

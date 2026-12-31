@@ -191,7 +191,7 @@ class ParallelStressTest
         }
     }
 
-    /* Wherever it ends, all that the stream gave went through both branches, and the import next to it is whole or absent */
+    /* Whenever the run ends, all the items of the stream went through both branches, and the independent import is complete or absent */
     @Test
     void testEndingAtAnyTime() throws Exception
     {
@@ -226,7 +226,7 @@ class ParallelStressTest
                 whole += output.has(imported) ? 1 : 0;
             }
         }
-        Assertions.assertTrue(whole > RUNS / 2, whole + " imports only");
+        Assertions.assertTrue(whole > RUNS / 2, "only " + whole + " imports were complete");
     }
 
     /* Closing a generator counts against the cap as a step does, and none is left open */
@@ -341,7 +341,7 @@ class ParallelStressTest
     }
 
     /**
-     * Goes on until it's told to end, which never overlaps a call either.
+     * Provides items until it's asked to end, and checks that end() is never called at the same time as next().
      */
     private static final class Endless implements Generator<Integer>, Endable
     {

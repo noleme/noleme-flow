@@ -45,11 +45,13 @@ final class Layout
     final int[] segmentSizes;
     /* For each step, those of them that don't run once it is interrupted */
     final int[][] blocks;
-    /* For each step, what becomes of its failures: null if they all fail the run */
+    /* For each step, how its failures are handled, or null if they all fail the run */
     final OnError[] onErrors;
-    /* For each step, those that start its error branches: null if it has none */
+    /* For each step, the first steps of its error branches, or null if it has none */
     final int[][] branches;
-    /* For each step that goes on after skips, and only runs if some error branches are taken, those that start them: all of those of one set. None for those themselves, and null for any other */
+    /* For each step that can run after an interruption and belongs to error branches, one or several sets of branches, identified by
+       their first steps: the step only runs if all the branches of at least one set are used. Empty for the first steps themselves,
+       and null for any other step */
     final int[][][] starts;
     /* For an accumulator, the index of its stream's generator */
     final int[] streams;
@@ -74,7 +76,7 @@ final class Layout
     /* How many levels the flow's scopes have, the root one included */
     final int depth;
 
-    /* For each step, the first one of its part of the flow */
+    /* For each step, the first step of the part of the flow it belongs to */
     final int[] parts;
 
     private final Map<NodeId, Integer> index = new HashMap<>();

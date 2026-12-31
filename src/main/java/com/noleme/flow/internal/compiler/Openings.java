@@ -67,7 +67,7 @@ final class Openings
             switch (graph.step(next)) {
                 case Step.ItemTime(_, _, var input, _) -> left.add(input);
                 case Step.FirstOf(_, var candidates, _) -> left.addAll(candidates);
-                /* A letter has what the step was given */
+                /* The DeadLetter of a failure holds the first input of the step that failed */
                 case Step.Caught(_, var from) -> graph.step(from).inputs().stream().findFirst().ifPresent(left::add);
                 case Step.Transform(_, Object actor, var input) when actor instanceof Marker<?> || actor instanceof Interruption<?> -> left.add(input);
                 default -> origins.add(next);

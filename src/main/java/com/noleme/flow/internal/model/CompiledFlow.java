@@ -25,26 +25,28 @@ import java.util.stream.Stream;
  * @param steps every step, by id
  * @param order the steps in an order that respects every requirement, each stream segment as one unit, nested within
  *              the segment of the stream that starts it
- * @param requirements for each step, what it waits for: its inputs, the steps it waits for through {@code waitFor(…)}, those that
- *                     its error branches depend on, and, if it could go on before, the time of its item and what starts the
- *                     error branches it's in, each classified by the scope it reaches
+ * @param requirements for each step, what it waits for: its inputs, the steps it waits for through {@code waitFor(…)}, and the
+ *                     steps that its error branches depend on. A step that can run after an interruption also waits for the time
+ *                     of its item, and for the first steps of the error branches it belongs to. Each requirement is classified by
+ *                     the scope it reaches
  * @param dependents for each step, the steps that wait for it
  * @param generators for each step that runs once per stream item, the generator of the innermost stream it runs in; a
  *                   generator maps to itself
  * @param enclosing for each generator of a stream started once per item of another stream, that other stream's
  *                  generator
- * @param consumers for each step, how many steps take its value, as an input or for the conditions of their error branches, once
- *                  each. A {@link Step.Match} isn't one: it takes a value as many times as it has matches
+ * @param consumers for each step, how many steps use its value, as an input or in the conditions of their error branches. Each of
+ *                  them counts once, apart from a {@link Step.Match}, which isn't counted as it reads a value once per match
  * @param stops for each step that ends a stream by completing, that stream's generator
  * @param users for each stream without a life of its own, the streams that use it: those made from its items, those that wait
  *              for it or read its latest value, and those it ends. It ends once they have no use for it. A stream with a sink,
  *              an accumulation or any other step that nothing takes goes on to its own end, and isn't there
  * @param times for the generator of each stream that is given a time, the {@link Step.ItemTime} step that tells it. A stream
  *              made from the items of others takes its times from theirs, and isn't there
- * @param onErrors for each step whose failures don't all fail the run, what becomes of them
- * @param branches for each step that goes on after skips, and is in error branches, what starts those: it only runs if all the
- *                 starts of one of the sets are taken. Each is a {@link Step.Caught}, or a {@link Step.FirstOf} that is also there,
- *                 which is taken if it runs: branches meet there, and go on as one
+ * @param onErrors for each step whose failures don't all fail the run, how they are handled
+ * @param branches for each step that can run after an interruption and belongs to error branches, one or several sets of branches,
+ *                 identified by their first steps: the step only runs if all the branches of at least one set are used. A first
+ *                 step is either a {@link Step.Caught}, or a {@link Step.FirstOf} that merges several branches into one, which is
+ *                 used if it runs
  */
 public record CompiledFlow(
     Map<NodeId, Step> steps,
@@ -94,7 +96,7 @@ public record CompiledFlow(
     }
 
     /**
-     * @return how many steps take the step's value
+     * @return how many steps use the step's value
      */
     public int consumersOf(NodeId step)
     {
@@ -102,8 +104,8 @@ public record CompiledFlow(
     }
 
     /**
-     * @return whether a step that waits for another runs once that one has ended, even if it was skipped: either it goes on with
-     *         what there is, or it only has a use for that value if it fails
+     * @return whether the step runs once the required step has ended, even if the latter was skipped: this is the case if the step
+     *         can run after an interruption, or if it only uses this value in the conditions of its error branches
      */
     public boolean goesOnWithout(NodeId step, NodeId required)
     {
@@ -191,8 +193,11 @@ public record CompiledFlow(
     }
 
     /**
-     * @return for each step, the first one of its part of the flow, in the order: the steps that it is connected to, by what they
-     *         take, wait for or read. What runs in one part never changes anything in another
+     * Splits the flow into independent parts. Two steps are in the same part if they are connected, directly or not: one of them
+     * uses or waits for the value of the other, or their streams are related, e.g. by a window. Running a part never affects the
+     * others.
+     *
+     * @return for each step, the first step of its part, according to the order of the flow
      */
     public Map<NodeId, NodeId> parts()
     {

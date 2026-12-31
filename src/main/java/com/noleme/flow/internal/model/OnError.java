@@ -9,12 +9,13 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What becomes of the failures of a step, if they don't all fail the run.
+ * How the failures of a step are handled, when they don't all fail the run.
  *
- * @param branches those that take some of them: the first that matches does
- * @param letters what is told of the ones that no branch takes. Without it, they fail the run
- * @param others the steps whose values the conditions look at, once each. The step waits for them, and isn't blocked by them
- * @param values what the others gave, which is only known once the step runs: one that was skipped has none
+ * @param branches the error branches of the step: the first one that matches handles the failure
+ * @param letters the loader of {@code nonFatal(…)}, which receives the failures that no branch handles; if empty, these fail the run
+ * @param others the steps whose values are used by the conditions, without duplicates. The step waits for them, but still runs if
+ *               they are skipped
+ * @param values the values of these other steps, which are only known once the step runs. A step that was skipped has none
  */
 public record OnError(List<Branch> branches, Optional<Loader<DeadLetter<Object>>> letters, List<NodeId> others, Map<NodeId, Object> values)
 {
@@ -30,7 +31,8 @@ public record OnError(List<Branch> branches, Optional<Loader<DeadLetter<Object>>
     }
 
     /**
-     * @return whether the step only waits for the other one in case it fails: it runs without its value, unless it's also given it
+     * @return whether the step only uses the value of the other one in its conditions, in which case it can run without it. This
+     *         isn't the case if this value is also one of its inputs
      */
     public boolean isOnlyFor(NodeId other, Step step)
     {
@@ -38,7 +40,7 @@ public record OnError(List<Branch> branches, Optional<Loader<DeadLetter<Object>>
     }
 
     /**
-     * To call before {@link #branchOf}, if there are others.
+     * Provides the values of the other steps. If there are other steps, this has to be called before {@link #branchOf}.
      */
     public OnError given(Map<NodeId, Object> values)
     {
@@ -46,8 +48,8 @@ public record OnError(List<Branch> branches, Optional<Loader<DeadLetter<Object>>
     }
 
     /**
-     * @return the start of the branch that takes a failure, if one does
-     * @throws Exception if a condition fails
+     * @return the first step of the branch that handles the failure, empty if there is none
+     * @throws Exception if a condition throws one
      */
     public Optional<NodeId> branchOf(DeadLetter<Object> letter) throws Exception
     {
@@ -60,11 +62,11 @@ public record OnError(List<Branch> branches, Optional<Loader<DeadLetter<Object>>
     }
 
     /**
-     * @param start the {@link Step.Caught} that starts it
-     * @param type the failures it takes
-     * @param condition tells which ones of those, from what the step was given, or from the value of {@code other} if there is
-     *                  one; all of them without it
-     * @param other the step whose value the condition looks at: if it has none, the branch takes nothing
+     * @param start the {@link Step.Caught} at the start of the branch
+     * @param type the type of the exceptions that the branch handles
+     * @param condition checks whether the branch handles an exception of this type, based on the value of {@code other} if there
+     *                  is one, or on the value the step was given otherwise; if empty, the branch handles all of them
+     * @param other the step whose value is given to the condition; if this step was skipped, the branch is ignored
      */
     public record Branch(NodeId start, Class<? extends Exception> type, Optional<BiTransformer<Object, Exception, Boolean>> condition, Optional<NodeId> other)
     {

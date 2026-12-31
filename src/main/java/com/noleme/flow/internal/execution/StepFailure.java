@@ -22,7 +22,7 @@ public final class StepFailure extends Exception
     }
 
     /**
-     * @param slot what would have run next, and has thrown nothing
+     * @param slot the slot that was about to run, which hasn't thrown anything
      */
     public static StepFailure interrupted(Slot slot)
     {

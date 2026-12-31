@@ -75,7 +75,7 @@ class RandomSkipsTest
     /**
      * @param streams the streams it runs in, the outermost first
      * @param after the streams that have to be over before it runs
-     * @param taken whether the error branch it's in is taken, for an item: always, if it isn't in one
+     * @param taken whether the error branch that the node belongs to is used for an item, always true if it doesn't belong to one
      * @param value what it gives for an item, known by its index in each of these streams, if it isn't skipped
      */
     private record Told(String name, FlowOut<Integer> node, List<Stream> streams, Set<Stream> after, Predicate<List<Integer>> taken, Function<List<Integer>, Optional<Integer>> value)
@@ -215,7 +215,7 @@ class RandomSkipsTest
                     streams.add(stream);
                     this.tell(name, node, streams, step.after, step::isTaken, item -> step.of(item).map(origin -> origin + item.getLast()), "stream of " + step.name + ", " + parallelism + " at once");
                 }
-                /* It fails in two ways, and each has a branch of its own */
+                /* The step can fail in two ways, each of which has its own error branch */
                 case 9, 10 -> {
                     int second = (rest + 1) % 3;
                     List<FlowOut<DeadLetter<Integer>>> errors = new ArrayList<>();
@@ -228,16 +228,16 @@ class RandomSkipsTest
                         })
                         .onError(IOException.class, errors::add)
                         .onError((i, _) -> Math.floorMod(i, 3) == second, errors::add)
-                        .onError(nothing -> nothing.sink(letter -> this.problems.add("nothing was left to take, and it got " + letter)))
+                        .onError(nothing -> nothing.sink(letter -> this.problems.add("the previous branches handle all the failures, but the last one received " + letter)))
                     ;
                     this.tell(name, node, step.streams, step.after, step::isTaken, item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest && Math.floorMod(i, 3) != second).map(i -> i + 1), step.name + " + 1, which fails if it's " + rest + " or " + second + " modulo 3");
                     for (int modulo : List.of(rest, second))
                     {
                         Function<List<Integer>, Optional<Integer>> failed = item -> step.of(item).filter(i -> Math.floorMod(i, 3) == modulo);
-                        this.tell(name + "e" + modulo, errors.removeFirst().pipe(DeadLetter::value), step.streams, step.after, item -> failed.apply(item).isPresent(), failed, "what failed in " + name + " as it's " + modulo + " modulo 3");
+                        this.tell(name + "e" + modulo, errors.removeFirst().pipe(DeadLetter::value), step.streams, step.after, item -> failed.apply(item).isPresent(), failed, "the failures of " + name + " whose value is " + modulo + " modulo 3");
                     }
                 }
-                /* It fails, and what another step gives tells where that goes, if it gives anything */
+                /* The step fails, and the value of another step, if it has one, determines which branch handles the failure */
                 case 11, 12 -> {
                     if (!step.isWithin(other))
                         return;
@@ -254,7 +254,7 @@ class RandomSkipsTest
                     for (boolean isEven : List.of(true, false))
                     {
                         Function<List<Integer>, Optional<Integer>> failed = item -> step.of(item).filter(i -> Math.floorMod(i, 3) != rest && other.of(item).filter(told -> Math.floorMod(told, 2) == 0).isPresent() == isEven);
-                        this.tell(name + (isEven ? "even" : "odd"), errors.removeFirst().pipe(DeadLetter::value), step.streams, both, item -> failed.apply(item).isPresent(), failed, "what failed in " + name + (isEven ? ", if " : ", unless ") + other.name + " is even");
+                        this.tell(name + (isEven ? "even" : "odd"), errors.removeFirst().pipe(DeadLetter::value), step.streams, both, item -> failed.apply(item).isPresent(), failed, "the failures of " + name + (isEven ? ", if " : ", unless ") + other.name + " is even");
                     }
                 }
                 default -> {

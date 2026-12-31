@@ -45,7 +45,7 @@ public final class StepExecution
      *               has added up and one more item, or nothing to make what it starts with
      * @param input the run's input, read by {@link Step.ReadInput}
      * @param generator for a {@link Step.Generate}, the generator a previous activation created, if any
-     * @param signal told to a generator before it's asked for its next item
+     * @param signal notifies the generator, before it's asked for its next item, if the run has to end
      */
     public static Outcome execute(Step step, Slot slot, List<Object> inputs, Input input, Optional<Generator<?>> generator, RunSignal signal)
     {
@@ -77,7 +77,7 @@ public final class StepExecution
                 case Step.Accumulate(_, Folding<Object, Object> folding, _) -> new Outcome.Completed(slot, inputs.isEmpty() ? folding.start() : folding.add().transform(inputs.get(0), inputs.get(1)));
                 case Step.Accumulate(_, var actor, _) -> new Outcome.Completed(slot, actor.accumulate(items(inputs.getFirst())));
                 case Step.Generate generate -> generate(generate, slot, inputs, generator, signal);
-                case Step.Caught _ -> throw new IllegalStateException("The start of an error branch doesn't run: " + slot);
+                case Step.Caught _ -> throw new IllegalStateException("The first step of an error branch is never executed: " + slot);
             };
         }
         catch (InterruptionException _) {
@@ -89,13 +89,14 @@ public final class StepExecution
     }
 
     /**
-     * Turns the failure of a step into an interruption, if it isn't fatal, and finds the branch that takes it, if one does. To call
-     * where the step ran, as a part of it: what is told of the failure may take a while.
+     * Handles the failure of a step if it isn't fatal: the failure is given to the error branch that handles it or to the loader of
+     * {@code nonFatal(…)}, and the step ends as interrupted. This has to be called on the thread that ran the step, as a part of
+     * this step, since conditions and loaders may take a while.
      *
-     * @param inputs what the step was given
-     * @param onError what becomes of the failures of the step, if they aren't all fatal
-     * @param isStopped whether the step was told to stop: it may have hidden the interrupt, and thrown something else
-     * @return the same outcome for any other
+     * @param inputs the values the step was given
+     * @param onError how the failures of the step are handled, empty if they are all fatal
+     * @param isStopped whether the step was asked to stop: it may have caught the interrupt, and thrown another exception instead
+     * @return the outcome once the failure is handled; any other outcome is returned as is
      */
     public static Outcome absorb(Outcome outcome, Step step, List<Object> inputs, Optional<OnError> onError, BooleanSupplier isStopped)
     {

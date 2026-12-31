@@ -35,7 +35,7 @@ final class Names
     }
 
     /**
-     * @return empty for a node that has nothing to run but the library's own
+     * @return the actor provided by the user, empty if the node only runs code from the library
      */
     static Optional<Object> actorOf(Node node)
     {
