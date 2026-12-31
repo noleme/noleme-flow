@@ -30,6 +30,11 @@ public final class StepExecution
 
     private StepExecution() {}
 
+    public static Outcome execute(Step step, Slot slot, List<Object> inputs, Input input, Optional<Generator<?>> generator)
+    {
+        return execute(step, slot, inputs, input, generator, new RunSignal());
+    }
+
     /**
      * Total: every step kind, and every way its actor can end, maps to an outcome. An actor's {@link Error} isn't caught,
      * and propagates as is.
@@ -41,8 +46,9 @@ public final class StepExecution
      *               has added up and one more item, or nothing to make what it starts with
      * @param input the run's input, read by {@link Step.ReadInput}
      * @param generator for a {@link Step.Generate}, the generator a previous activation created, if any
+     * @param signal told to a generator before it's asked for its next item
      */
-    public static Outcome execute(Step step, Slot slot, List<Object> inputs, Input input, Optional<Generator<?>> generator)
+    public static Outcome execute(Step step, Slot slot, List<Object> inputs, Input input, Optional<Generator<?>> generator, RunSignal signal)
     {
         try {
             return switch (step) {
@@ -71,7 +77,7 @@ public final class StepExecution
                 case Step.Collect _ -> new Outcome.Completed(slot, inputs.getFirst());
                 case Step.Accumulate(_, Folding<Object, Object> folding, _) -> new Outcome.Completed(slot, inputs.isEmpty() ? folding.start() : folding.add().transform(inputs.get(0), inputs.get(1)));
                 case Step.Accumulate(_, var actor, _) -> new Outcome.Completed(slot, actor.accumulate(items(inputs.getFirst())));
-                case Step.Generate generate -> generate(generate, slot, inputs, generator);
+                case Step.Generate generate -> generate(generate, slot, inputs, generator, signal);
             };
         }
         catch (InterruptionException _) {
@@ -125,12 +131,13 @@ public final class StepExecution
      * The first activation creates the generator, so that a supplier failure is an outcome like any other, and a
      * supplier that interrupts yields an empty stream. Then one call to {@code next()}.
      */
-    private static Outcome generate(Step.Generate step, Slot slot, List<Object> inputs, Optional<Generator<?>> existing) throws Exception
+    private static Outcome generate(Step.Generate step, Slot slot, List<Object> inputs, Optional<Generator<?>> existing, RunSignal signal) throws Exception
     {
         /* A generator without an upstream gets a null input, as its supplier ignores it */
         Generator<?> generator = existing.isPresent() ? existing.get() : step.supplier().transform(inputs.isEmpty() ? null : inputs.getFirst());
 
         try {
+            signal.tell(generator);
             var next = generator.next();
             if (next == null)
                 throw new IllegalStateException("The generator of " + step.id() + " returned null from next(): it returns Next.end() to end its stream");

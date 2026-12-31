@@ -5,6 +5,7 @@ import com.noleme.flow.internal.execution.Slot;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -38,6 +39,14 @@ final class Dispatches
     void cancel(Slot slot)
     {
         this.ready.removeIf(ready -> ready.slot().equals(slot));
+    }
+
+    /**
+     * @return the slots that are ready, oldest first
+     */
+    List<Slot> ready()
+    {
+        return this.ready.stream().map(Ready::slot).toList();
     }
 
     /**

@@ -20,8 +20,9 @@ This directory is for centralizing the design decisions behind `noleme-flow`.
 * [20261221-02 - Relating endless streams](20261221-02.endless-streams.md)
 * [20261222-01 - Keeping encoded values in a store](20261222-01.state-storage.md)
 * [20261222-02 - Closing what nodes open](20261222-02.opened-resources.md)
+* [20261231-01 - Ending a run from the outside](20261231-01.ending-a-run.md)
 
-ADRs from December 2026 cover the rewrite of runtimes for `0.19`, and were written while this version was still in development.
+ADRs from the 18th to the 22nd of December 2026 cover the rewrite of runtimes for `0.19`, and were written while this version was still in development.
 
 ## About Retrospective ADRs
 

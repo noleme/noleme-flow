@@ -190,6 +190,54 @@ A few things to keep in mind:
 > Collecting it, accumulating it or relating it to another stream makes the compilation throw a `CompilationException`: read it first, and pass on what you have read.
 > The compiler only sees the opened value itself: if a `pipe` wraps it in something else, or returns something lazy such as `reader.lines()`, it is up to you to consume it in time.
 
+### Ending a Long Step (Experimental)
+
+Some steps take long, but have something to give before they are done, e.g. when training a model or looking for the best route.
+If what they use was opened and is `Endable`, it is told when [the run has to end](/doc/04-runtime-management.md#starting-a-run-experimental), and the step can return what it has:
+
+```java
+public class Trainer implements Endable, AutoCloseable
+{
+    private volatile boolean isEnding; // end() is called by another thread, while train() runs
+
+    public Model train(List<Row> rows)
+    {
+        var model = new Model();
+        do {
+            model.learn(rows);
+        } while (!this.isEnding && !model.isAccurate());
+        return model;
+    }
+
+    @Override
+    public void end()
+    {
+        this.isEnding = true;
+    }
+
+    @Override
+    public void close() {}
+}
+
+var saved = Flow
+    .open(Trainer::new)
+    .join(rows, Trainer::train)
+    .sink(models::save) // the model as it was by then
+;
+```
+
+The nodes that follow run with that result, as they would with a complete one.
+If it isn't worth keeping, the step can [interrupt](/doc/03-control-flow-interruption.md#from-an-actor) instead, and what follows is skipped.
+
+A few things to keep in mind:
+* `end` is called once at most, and never after `close`
+* what is opened once the run has to end is told before anything uses it
+* if `end` throws, this is logged, and the step goes on until it's done
+
+> 🚨 Each run has to open its own: a run that ends would otherwise end the others.
+> This is why an actor can't be `Endable` itself, `.pipe(new Trainer())` makes the compilation throw a `CompilationException`.
+> The compiler only sees the actor though: with a `Trainer` created outside of the flow, `.pipe(trainer::train)` goes unnoticed, and nothing tells it that a run has to end.
+
 ## Collecting Data
 
 ### `collect`

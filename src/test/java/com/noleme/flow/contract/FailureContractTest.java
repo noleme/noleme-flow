@@ -6,6 +6,7 @@ import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.parallel.ParallelRunException;
 import com.noleme.flow.impl.pipeline.PipelineRunException;
@@ -231,6 +232,79 @@ class FailureContractTest
         Assertions.assertInstanceOf(RunException.class, thrown.get());
         Assertions.assertTrue(isStillInterrupted.get(), "the caller's interrupt flag was lost");
         Assertions.assertEquals(List.of(), absorbed);
+    }
+
+    /* A step that only computes doesn't look at the flag, so it goes on to its end */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testAnInterruptedRunStartsNoOtherStep(Runtimes runtime) throws Exception
+    {
+        var computing = new CountDownLatch(1);
+        var isInterrupted = new AtomicBoolean();
+        var computed = new CopyOnWriteArrayList<Integer>();
+        var next = new CopyOnWriteArrayList<Integer>();
+        var thrown = new AtomicReference<Exception>();
+        var caller = start(runtime.compile(Flow.from(() -> List.of(1, 2, 3)).stream(IterableGenerator::new)
+            .pipe(i -> {
+                computing.countDown();
+                while (!isInterrupted.get())
+                    Thread.onSpinWait();
+                computed.add(i);
+                return i;
+            })
+            .sink(next::add)
+        ), thrown);
+
+        computing.await();
+        caller.interrupt();
+        isInterrupted.set(true);
+        caller.join();
+
+        var failure = Assertions.assertInstanceOf(RunException.class, thrown.get());
+        Assertions.assertInstanceOf(InterruptedException.class, failure.getCause());
+        Assertions.assertEquals("The run was interrupted", failure.getMessage());
+        Assertions.assertEquals(List.of(1), computed);
+        Assertions.assertEquals(List.of(), next);
+    }
+
+    /* Such as one that takes the first interrupt for a failure like any other, and tries again */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testEveryInterruptReachesTheStepThatRuns(Runtimes runtime) throws Exception
+    {
+        var firstTry = new CountDownLatch(1);
+        var secondTry = new CountDownLatch(1);
+        var thrown = new AtomicReference<Exception>();
+        var caller = start(runtime.compile(Flow.from(() -> 1).sink(_ -> {
+            firstTry.countDown();
+            try {
+                Thread.sleep(60_000);
+            }
+            catch (InterruptedException _) {
+                secondTry.countDown();
+                Thread.sleep(60_000);
+            }
+        })), thrown);
+
+        firstTry.await();
+        caller.interrupt();
+        secondTry.await();
+        caller.interrupt();
+        caller.join();
+
+        Assertions.assertInstanceOf(InterruptedException.class, Assertions.assertInstanceOf(RunException.class, thrown.get()).getCause());
+    }
+
+    private static Thread start(FlowRuntime flow, AtomicReference<Exception> thrown)
+    {
+        return Thread.ofPlatform().daemon().start(() -> {
+            try {
+                flow.run();
+            }
+            catch (Exception e) {
+                thrown.set(e);
+            }
+        });
     }
 
     /* A window looks for it, which isn't a step */

@@ -1,14 +1,20 @@
 package com.noleme.flow.contract;
 
 import com.noleme.flow.Concurrency;
+import com.noleme.flow.Endable;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.ParallelOptions;
 import com.noleme.flow.PipelineOptions;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
+import com.noleme.flow.actor.accumulator.Accumulator;
+import com.noleme.flow.actor.extractor.Extractor;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.actor.loader.Loader;
+import com.noleme.flow.actor.transformer.BiTransformer;
+import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.compiler.RunException;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
@@ -30,6 +36,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -368,6 +375,70 @@ class OpenContractTest
         {
             var thrown = Assertions.assertThrows(CompilationException.class, () -> Flow.createPipeline(keeping));
             Assertions.assertTrue(thrown.getMessage().contains("keeps what opened(OpenContractTest.java:"), thrown.getMessage());
+        }
+    }
+
+    /* One run that ends would end the others */
+    @Test
+    void testWhatCanEndIsNeverSharedByRuns()
+    {
+        class Shared implements Extractor<Integer>, Transformer<Integer, Integer>, BiTransformer<Integer, Integer, Integer>, Loader<Integer>, Accumulator<Integer, Integer>, Endable
+        {
+            @Override
+            public Integer extract()
+            {
+                return 1;
+            }
+
+            @Override
+            public Integer transform(Integer input)
+            {
+                return input;
+            }
+
+            @Override
+            public Integer transform(Integer left, Integer right)
+            {
+                return left;
+            }
+
+            @Override
+            public void load(Integer input) {}
+
+            @Override
+            public Integer accumulate(Collection<Integer> items)
+            {
+                return items.size();
+            }
+
+            @Override
+            public void end() {}
+        }
+        class Opener implements Extractor<File>, Endable
+        {
+            @Override
+            public File extract()
+            {
+                return OpenContractTest.this.desk.open("file");
+            }
+
+            @Override
+            public void end() {}
+        }
+        var shared = new Shared();
+
+        for (Node sharing : List.of(
+            Flow.from(shared).name("shared"),
+            Flow.from(() -> 1).pipe(shared).name("shared"),
+            Flow.from(() -> 1).pipe(shared).name("shared").with(Callable::call),
+            Flow.from(() -> 1).join(Flow.from(() -> 2), shared).name("shared"),
+            Flow.from(() -> 1).sink(shared).name("shared"),
+            Flow.stream(() -> new IterableGenerator<>(List.of(1))).accumulate(shared).name("shared"),
+            Flow.open(new Opener()).name("shared")
+        ))
+        {
+            var thrown = Assertions.assertThrows(CompilationException.class, () -> Flow.createPipeline(sharing));
+            Assertions.assertTrue(thrown.getMessage().startsWith("Node shared(OpenContractTest.java:") && thrown.getMessage().contains("is Endable"), thrown.getMessage());
         }
     }
 

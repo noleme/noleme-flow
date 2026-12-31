@@ -34,7 +34,10 @@ final class Names
         );
     }
 
-    private static Optional<Object> actorOf(Node node)
+    /**
+     * @return empty for a node that has nothing to run but the library's own
+     */
+    static Optional<Object> actorOf(Node node)
     {
         return switch (node) {
             case Recipient<?> _ -> Optional.empty();

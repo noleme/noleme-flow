@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -173,6 +174,40 @@ public record CompiledFlow(
     public boolean nests()
     {
         return !this.enclosing.isEmpty();
+    }
+
+    /**
+     * @return for each step, the first one of its part of the flow, in the order: the steps that it is connected to, by what they
+     *         take, wait for or read. What runs in one part never changes anything in another
+     */
+    public Map<NodeId, NodeId> parts()
+    {
+        Map<NodeId, Set<NodeId>> connected = new HashMap<>();
+        BiConsumer<NodeId, NodeId> connect = (one, other) -> {
+            connected.computeIfAbsent(one, _ -> new HashSet<>()).add(other);
+            connected.computeIfAbsent(other, _ -> new HashSet<>()).add(one);
+        };
+        this.requirements.forEach((step, required) -> required.forEach(requirement -> connect.accept(step, requirement.step())));
+        for (Unit unit : this.order)
+        {
+            if (unit instanceof Unit.Group(var segments))
+                segments.forEach(segment -> connect.accept(segments.getFirst().generator(), segment.generator()));
+        }
+
+        Map<NodeId, NodeId> parts = new HashMap<>();
+        Unit.steps(this.order).forEach(first -> {
+            Deque<NodeId> left = new ArrayDeque<>(List.of(first));
+            while (!left.isEmpty())
+            {
+                NodeId step = left.poll();
+                if (!parts.containsKey(step))
+                {
+                    parts.put(step, first);
+                    left.addAll(connected.getOrDefault(step, Set.of()));
+                }
+            }
+        });
+        return parts;
     }
 
     /**

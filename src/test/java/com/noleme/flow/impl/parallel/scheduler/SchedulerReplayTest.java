@@ -3,11 +3,13 @@ package com.noleme.flow.impl.parallel.scheduler;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.Pipe;
+import com.noleme.flow.PipelineOptions;
 import com.noleme.flow.Watermarks;
 import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.actor.generator.Rewindable;
+import com.noleme.flow.compiler.RunningFlow;
 import com.noleme.flow.impl.pipeline.SerialRun;
 import com.noleme.flow.impl.pipeline.stream.IterableGenerator;
 import com.noleme.flow.internal.compiler.Compiler;
@@ -28,6 +30,7 @@ import com.noleme.flow.internal.model.Unit;
 import com.noleme.flow.internal.watch.Watch;
 import com.noleme.flow.io.input.Input;
 import com.noleme.flow.io.output.OutputMap;
+import com.noleme.flow.listener.FlowEvent;
 import com.noleme.flow.node.Node;
 import com.noleme.flow.stream.StreamAccumulator;
 import org.junit.jupiter.api.Assertions;
@@ -41,6 +44,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -53,12 +57,15 @@ import java.util.OptionalLong;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntSupplier;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static com.noleme.flow.interruption.InterruptionException.interrupt;
 
@@ -307,6 +314,101 @@ class SchedulerReplayTest
             for (int seed = 0; seed < SEEDS; seed++)
                 replay(all, seed, "seed " + seed);
         }
+    }
+
+    /* Whenever it is told to end, a run leaves out the parts of which nothing was dispatched, and the others are whole */
+    @Test
+    void testEndingAtAnyMoment() throws Exception
+    {
+        var parts = partsToEnd();
+        var related = relatedPartsToEnd();
+        int leftOut = 0;
+        int whole = 0;
+        for (OptionalInt maxConcurrency : List.of(OptionalInt.empty(), OptionalInt.of(1), OptionalInt.of(3)))
+        {
+            /* Each part gets to be among the first ones */
+            for (int turn = 0; turn < parts.size(); turn += 4)
+            {
+                Collections.rotate(parts, 4);
+                Collections.rotate(related, 4);
+                for (Case flow : List.of(Case.of("all", maxConcurrency, parts.toArray(Part[]::new)), Case.modelled("related", maxConcurrency, related.toArray(Part[]::new))))
+                {
+                    for (int endsAfter = 0; endsAfter < (maxConcurrency.isEmpty() ? 2 : 40); endsAfter++)
+                    {
+                        for (int seed = 0; seed < 3; seed++)
+                        {
+                            var random = new Random(seed);
+                            var replay = new Replay(flow, random::nextInt, () -> Integer.MAX_VALUE, "ends after " + endsAfter + " events, seed " + seed);
+                            replay.endsAfter = endsAfter;
+                            replay.run();
+                            leftOut += replay.partsLeftOut();
+                            whole += replay.startedParts.size();
+                        }
+                    }
+                }
+            }
+        }
+        Assertions.assertTrue(leftOut > 1_000 && whole > 1_000, leftOut + " parts were left out, and " + whole + " were whole");
+    }
+
+    /* The same on the real pipeline, which has nothing to replay: its listener has it end after a given step */
+    @Test
+    void testEndingThePipelineAtAnyMoment() throws Exception
+    {
+        int leftOut = 0;
+        int whole = 0;
+        for (List<Part> parts : List.of(partsToEnd(), relatedPartsToEnd()))
+        {
+            for (int turn = 0; turn < parts.size(); turn += 4)
+            {
+                Collections.rotate(parts, 4);
+                var all = Case.of("all", OptionalInt.empty(), parts.toArray(Part[]::new));
+                var nodes = parts.stream().flatMap(part -> part.nodes().stream()).toArray(Node[]::new);
+                /* What each part of the flow collects */
+                var collected = all.flow().steps().values().stream()
+                    .flatMap(step -> step instanceof Step.Collect(var id, var name, _) && all.expected().has(name) ? Stream.of(Map.entry(all.flow().parts().get(id), name)) : Stream.empty())
+                    .collect(Collectors.groupingBy(Map.Entry::getKey, Collectors.mapping(Map.Entry::getValue, Collectors.toSet())))
+                ;
+                for (int endsAfter = 1; endsAfter < 150; endsAfter += 3)
+                {
+                    int last = endsAfter;
+                    var steps = new AtomicInteger();
+                    var run = new CompletableFuture<RunningFlow>();
+                    run.complete(Flow.createPipeline(new PipelineOptions().withListener(event -> {
+                        if (event instanceof FlowEvent.StepRan && steps.incrementAndGet() == last)
+                            run.join().end();
+                    }), nodes).start());
+                    var output = run.join().output();
+
+                    for (var names : collected.values())
+                    {
+                        var present = names.stream().filter(output::has).collect(Collectors.toSet());
+                        Assertions.assertTrue(present.isEmpty() || present.equals(names), () -> present + " only, of " + names + ", ending after " + last + " steps");
+                        for (String name : present)
+                            Assertions.assertEquals(all.expected().get(name), output.get(name), () -> name + ", ending after " + last + " steps");
+                        leftOut += present.isEmpty() ? 1 : 0;
+                        whole += present.isEmpty() ? 0 : 1;
+                    }
+                }
+            }
+        }
+        Assertions.assertTrue(leftOut > 1_000 && whole > 1_000, leftOut + " parts were left out, and " + whole + " were whole");
+    }
+
+    private static List<Part> partsToEnd()
+    {
+        return new ArrayList<>(List.of(
+            orders(3, 2), blocked(3), diamond(), emptyJoin(2), direct(3, 2), waitingStream(3, 2), lostJoin(3, 2), twoAccumulators(3, 2), nested(2, 2, 2),
+            fallbacks(3, 2), branches(3, 2), nestedFallbacks(2, 2), timedFallbacks(3, 2), timedAccumulations(3, 2), folds(20, 2), nestedFolds(2, 20, 2)
+        ));
+    }
+
+    private static List<Part> relatedPartsToEnd()
+    {
+        return new ArrayList<>(List.of(
+            signalAndLatest(4, 3, 2, 2), ownSignal(4, 2), chain(3, 2), lateStart(2), twoServed(3, 2), windowJoin(3, 3, 2), windowWait(3, 3), stoppedWindow(3),
+            latestOfKey(3, 2, 1), allOfKey(3, 2, 1), soFarOfKey(3, 2, 1), latestOfAll(3, 2), abandonedFallbacks(3), abandonedAccumulations(3), lanesJoin(3, 2)
+        ));
     }
 
     /* Accumulators that take items one by one get each of them once, in order, whatever happens meanwhile */
@@ -1574,6 +1676,12 @@ class SchedulerReplayTest
         int batches;
         private boolean failed;
         private int restarts;
+        /* After how many events the run is told to end, if it is, and the parts of the flow of which something was dispatched */
+        int endsAfter = -1;
+        private int events;
+        private boolean isEnding;
+        private final Map<NodeId, NodeId> parts;
+        final Set<NodeId> startedParts = new HashSet<>();
 
         Replay(Case flow, IntUnaryOperator choose, IntSupplier capacity, String order)
         {
@@ -1592,6 +1700,7 @@ class SchedulerReplayTest
             this.generators = new Generators(flow.flow().followers(), Restarts.of(flow.flow()));
             this.scheduler = new Scheduler(flow.flow(), clock, holds, Watch.NONE, flow.batch());
             this.windows = flow.flow().windows();
+            this.parts = flow.flow().parts();
             for (Step step : flow.flow().steps().values())
             {
                 if (step instanceof Step.Accumulate(_, _, var input))
@@ -1613,11 +1722,13 @@ class SchedulerReplayTest
         {
             try {
                 this.handle(this.scheduler.start());
+                this.endIfTold();
                 this.dispatch();
                 /* As the loop, which tells the scheduler nothing more once a step failed */
                 while (!this.failed && this.scheduler.status() == Scheduler.Status.RUNNING)
                 {
                     this.deliver(this.inFlight.remove(this.choose.applyAsInt(this.inFlight.size())));
+                    this.endIfTold();
                     this.dispatch();
                 }
                 this.checkEnd();
@@ -1627,6 +1738,20 @@ class SchedulerReplayTest
             }
         }
 
+        private void endIfTold() throws StepFailure
+        {
+            if (this.events++ != this.endsAfter)
+                return;
+            this.isEnding = true;
+            this.log.add("end");
+            this.handle(this.scheduler.end());
+        }
+
+        int partsLeftOut()
+        {
+            return Set.copyOf(this.parts.values()).size() - this.startedParts.size();
+        }
+
         private void dispatch()
         {
             if (this.failed)
@@ -1634,6 +1759,8 @@ class SchedulerReplayTest
             for (Command.Dispatch dispatch : this.scheduler.poll(Math.min(this.capacity.getAsInt(), this.flow.maxConcurrency().orElse(Integer.MAX_VALUE) - this.inFlight.size())))
             {
                 this.log.add("dispatch " + dispatch);
+                boolean isNew = this.startedParts.add(this.parts.get(dispatch.slot().step()));
+                Assertions.assertFalse(this.isEnding && isNew, () -> dispatch.slot() + " starts a part of the flow once the run has to end");
                 this.checkDispatch(dispatch);
                 this.inFlight.add(this.execute(dispatch));
             }
@@ -2327,7 +2454,9 @@ class SchedulerReplayTest
             var expected = this.flow.oracle() == Oracle.TURNS ? this.followed() : this.flow.expected();
             for (String identifier : this.flow.collected())
             {
-                Assertions.assertEquals(expected.has(identifier), this.output.has(identifier), identifier);
+                var collect = this.flow.flow().steps().values().stream().filter(step -> step instanceof Step.Collect(_, var name, _) && name.equals(identifier)).findFirst().orElseThrow();
+                boolean isLeftOut = this.isEnding && !this.startedParts.contains(this.parts.get(collect.id()));
+                Assertions.assertEquals(!isLeftOut && expected.has(identifier), this.output.has(identifier), identifier);
                 if (this.output.has(identifier) && this.flow.oracle() != Oracle.MODEL)
                     Assertions.assertEquals(expected.get(identifier), this.output.get(identifier), () -> identifier + ", after the turns " + this.turns + " then " + this.signals);
             }

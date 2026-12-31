@@ -3,6 +3,9 @@ package com.noleme.flow.impl.parallel;
 import com.noleme.flow.ParallelOptions;
 import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.compiler.RunException;
+import com.noleme.flow.compiler.RunningFlow;
+import com.noleme.flow.internal.execution.RunSignal;
+import com.noleme.flow.internal.execution.StartedRun;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.model.CompiledFlow;
 import com.noleme.flow.internal.watch.RunWatch;
@@ -49,11 +52,22 @@ public final class ParallelRuntime implements FlowRuntime
     @Override
     public Output run(Input input) throws RunException
     {
+        return this.run(input, new RunSignal());
+    }
+
+    @Override
+    public RunningFlow start(Input input)
+    {
+        return StartedRun.of(signal -> this.run(input, signal));
+    }
+
+    private Output run(Input input, RunSignal signal) throws RunException
+    {
         var output = new OutputMap();
         output.setStartTime(Instant.now());
 
         try {
-            this.watched(input, output, this.watches.get());
+            this.watched(input, output, this.watches.get(), signal);
             output.setEndTime(Instant.now());
             logger.info("Ran pipeline in {}", output.elapsedTimeString());
             return output;
@@ -67,18 +81,18 @@ public final class ParallelRuntime implements FlowRuntime
         }
     }
 
-    private void watched(Input input, OutputMap output, Watch watch) throws RunException
+    private void watched(Input input, OutputMap output, Watch watch, RunSignal signal) throws RunException
     {
         try {
             if (this.options.executor().isEmpty())
             {
                 try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                     /* Nothing else can shut it down: the loop doesn't have to look whether it was, which takes time */
-                    this.loop.run(input, output, executor::execute, this.options.concurrency().cap(), watch);
+                    this.loop.run(input, output, executor::execute, this.options.concurrency().cap(), watch, signal);
                 }
             }
             else
-                this.loop.run(input, output, this.executor(), this.options.concurrency().cap(), watch);
+                this.loop.run(input, output, this.executor(), this.options.concurrency().cap(), watch, signal);
             watch.ended(Optional.empty());
         }
         catch (Throwable e) {

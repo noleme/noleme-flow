@@ -1,6 +1,7 @@
 package com.noleme.flow.impl.parallel;
 
 import com.noleme.flow.Concurrency;
+import com.noleme.flow.Endable;
 import com.noleme.flow.Flow;
 import com.noleme.flow.Window;
 import com.noleme.flow.actor.generator.Generator;
@@ -190,6 +191,44 @@ class ParallelStressTest
         }
     }
 
+    /* Wherever it ends, all that the stream gave went through both branches, and the import next to it is whole or absent */
+    @Test
+    void testEndingAtAnyTime() throws Exception
+    {
+        var latest = new AtomicReference<Endless>();
+        var stream = Flow.stream(() -> {
+            latest.set(new Endless());
+            return latest.get();
+        }).setMaxParallelism(4).pipe(ParallelStressTest::jitter);
+        var all = stream.accumulate(List::copyOf).collect();
+        var count = stream.interruptIf(i -> i % 2 == 0).<Integer>accumulate(() -> 0, (sum, _) -> sum + 1).collect();
+        var imported = Flow.from(() -> jitter(32)).stream(Confined::new).setMaxParallelism(4).pipe(ParallelStressTest::jitter).accumulate(Collection::size).collect();
+        int whole = 0;
+        for (var concurrency : List.of(Concurrency.Strategy.UNBOUNDED, Concurrency.of(1), Concurrency.of(3)))
+        {
+            var runtime = Flow.createParallel(concurrency, all, count, imported);
+            for (int run = 0; run < RUNS; run++)
+            {
+                var started = runtime.start();
+                LockSupport.parkNanos(run * 20_000L);
+                started.end();
+                var output = started.output();
+
+                Assertions.assertEquals(output.has(all), output.has(count));
+                if (output.has(all))
+                {
+                    int items = latest.get().items.next;
+                    Assertions.assertEquals(IntStream.range(0, items).boxed().toList(), output.get(all));
+                    Assertions.assertEquals(items / 2, output.get(count));
+                }
+                if (output.has(imported))
+                    Assertions.assertEquals(32, output.get(imported));
+                whole += output.has(imported) ? 1 : 0;
+            }
+        }
+        Assertions.assertTrue(whole > RUNS / 2, whole + " imports only");
+    }
+
     /* Closing a generator counts against the cap as a step does, and none is left open */
     @Test
     void testClosingsCountAgainstTheConcurrencyCap() throws Exception
@@ -298,6 +337,27 @@ class ParallelStressTest
             finally {
                 this.inside.set(null);
             }
+        }
+    }
+
+    /**
+     * Goes on until it's told to end, which never overlaps a call either.
+     */
+    private static final class Endless implements Generator<Integer>, Endable
+    {
+        private final Confined items = new Confined(Integer.MAX_VALUE);
+        private boolean isEnding;
+
+        @Override
+        public void end()
+        {
+            this.isEnding = this.items.enter(() -> true);
+        }
+
+        @Override
+        public Next<Integer> next()
+        {
+            return this.isEnding ? Next.stop() : this.items.next();
         }
     }
 

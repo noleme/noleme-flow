@@ -3,6 +3,7 @@ package com.noleme.flow.internal.watch;
 import com.noleme.flow.DeadLetter;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.loader.Loader;
+import com.noleme.flow.internal.execution.RunSignal;
 import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.execution.StepExecution;
@@ -40,11 +41,12 @@ public interface Watch
         List<Object> inputs,
         Input input,
         Optional<Generator<?>> generator,
+        RunSignal signal,
         Map<NodeId, Loader<DeadLetter<Object>>> letters,
         OptionalLong readyAt
     )
     {
-        return StepExecution.absorb(StepExecution.execute(step, slot, inputs, input, generator), step, inputs, letters);
+        return StepExecution.absorb(StepExecution.execute(step, slot, inputs, input, generator, signal), step, inputs, letters);
     }
 
     /**
@@ -83,7 +85,7 @@ public interface Watch
 
     private Outcome execute(Step step, Slot slot, List<Object> inputs, OptionalLong readyAt)
     {
-        return this.execute(step, slot, inputs, Input.empty(), Optional.empty(), Map.of(), readyAt);
+        return this.execute(step, slot, inputs, Input.empty(), Optional.empty(), new RunSignal(), Map.of(), readyAt);
     }
 
     /**

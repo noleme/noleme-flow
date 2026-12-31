@@ -11,13 +11,22 @@ public final class Resources
 {
     /* In the order they were opened: one may use those before it, which close after it */
     private final List<Closing> open = new ArrayList<>();
+    private final RunSignal signal;
+
+    /**
+     * @param signal passed on to what can end, for as long as it's open
+     */
+    public Resources(RunSignal signal)
+    {
+        this.signal = signal;
+    }
 
     /**
      * @param resource what the step opened
      */
     public void opened(Slot slot, Object resource)
     {
-        this.open.add(new Closing(slot, (AutoCloseable) resource));
+        this.open.add(new Closing(slot, this.signal.opened(slot.step(), (AutoCloseable) resource)));
     }
 
     public boolean isOpenIn(Scope.Item item)
