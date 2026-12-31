@@ -209,7 +209,7 @@ final class ParallelRun
 
     private Worker.Task task(Slot slot, Step step, List<Object> inputs, Optional<Generator<?>> generator, long readyAt)
     {
-        return _ -> this.watch.execute(step, slot, inputs, this.input, generator, this.signal, this.uses.flow().letters(), OptionalLong.of(readyAt));
+        return isStopped -> this.watch.execute(step, slot, inputs, this.input, generator, this.signal, this.uses.flow().letters(), OptionalLong.of(readyAt), isStopped);
     }
 
     private Step stepOf(Slot slot)

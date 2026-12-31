@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.function.BooleanSupplier;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -100,15 +101,16 @@ public final class RunWatch implements Watch, FlowRun
         Optional<Generator<?>> generator,
         RunSignal signal,
         Map<NodeId, Loader<DeadLetter<Object>>> letters,
-        OptionalLong readyAt
+        OptionalLong readyAt,
+        BooleanSupplier isStopped
     )
     {
         if (!runsAnActor(step, inputs))
-            return Watch.super.execute(step, slot, inputs, input, generator, signal, letters, readyAt);
+            return Watch.super.execute(step, slot, inputs, input, generator, signal, letters, readyAt, isStopped);
 
         long begun = System.nanoTime();
         try {
-            var outcome = Watch.super.execute(step, slot, inputs, input, generator, signal, letters, readyAt);
+            var outcome = Watch.super.execute(step, slot, inputs, input, generator, signal, letters, readyAt, isStopped);
             if (!isStart(step, inputs) || outcome instanceof Outcome.Failed)
                 this.ran(step, begun, readyAt, ending(outcome), error(outcome));
             return outcome;

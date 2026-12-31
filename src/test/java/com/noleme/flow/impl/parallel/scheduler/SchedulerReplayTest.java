@@ -2111,7 +2111,7 @@ class SchedulerReplayTest
                 else
                     {
                     var inputs = this.consume(step, slot.scope());
-                    outcome = StepExecution.absorb(StepExecution.execute(step, slot, inputs, Input.empty(), Optional.empty()), step, inputs, this.flow.flow().letters());
+                    outcome = StepExecution.absorb(StepExecution.execute(step, slot, inputs, Input.empty(), Optional.empty()), step, inputs, this.flow.flow().letters(), () -> false);
                 }
 
                 return new Flight(slot, Optional.of(outcome), Event.of(outcome, step));

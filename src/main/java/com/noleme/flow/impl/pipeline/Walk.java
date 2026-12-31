@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /**
@@ -47,6 +48,7 @@ final class Walk
     private final Interruptions interruptions;
     private final Watch watch;
     private final RunSignal signal;
+    private final BooleanSupplier isStopped;
     /* The parts of the flow of which something ran */
     private final BitSet started = new BitSet();
     /*
@@ -66,6 +68,7 @@ final class Walk
     {
         this.watch = watch;
         this.signal = signal;
+        this.isStopped = signal::isInterrupted;
         this.layout = layout;
         this.input = input;
         this.output = output;
@@ -154,7 +157,7 @@ final class Walk
     {
         this.checkInterrupted(slot);
         var step = this.layout.steps[index];
-        return this.watch.execute(step, slot, inputs, this.input, Optional.empty(), this.signal, this.layout.flow.letters(), OptionalLong.empty());
+        return this.watch.execute(step, slot, inputs, this.input, Optional.empty(), this.signal, this.layout.flow.letters(), OptionalLong.empty(), this.isStopped);
     }
 
     private List<Object> inputs(int index, Scope scope)
@@ -221,7 +224,7 @@ final class Walk
         var scope = new Scope.Item(parent, id, this.items[index]);
         var slot = new Slot(id, scope);
         this.checkInterrupted(slot);
-        switch (this.watch.execute(this.layout.steps[index], slot, inputs, this.input, generator, this.signal, this.layout.flow.letters(), OptionalLong.empty())) {
+        switch (this.watch.execute(this.layout.steps[index], slot, inputs, this.input, generator, this.signal, this.layout.flow.letters(), OptionalLong.empty(), this.isStopped)) {
             case Outcome.Failed(_, var error) -> throw new StepFailure(slot, error);
             /* The supplier itself interrupted: the stream doesn't start */
             case Outcome.Interrupted _ -> this.stopped(index);
