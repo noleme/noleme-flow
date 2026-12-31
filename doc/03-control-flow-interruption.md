@@ -295,6 +295,7 @@ There are a few things to keep in mind:
 * an item isn't [done](/doc/05-streams-parallelism.md#knowing-when-an-item-is-done) before its branch is
 * an accumulator gathers the failures of the whole stream, or an empty collection if there are none, so a report comes in any case
 * in a branch that isn't taken, even an `orElse` doesn't run ; a source that is only used there does, as it doesn't depend on the step
+* what joins a node of a branch or waits for it is a part of that branch, in any order: neither `orders.join(errors, …)` nor an `orElse` right after it runs for the orders that didn't fail
 * an exception that is wrapped in another one isn't looked for, but a predicate can: `e -> e.getCause() instanceof IOException`
 * a [slice](/doc/06-flow-slices.md) can be the branch of several steps: `.onError(quarantine::apply)`
 

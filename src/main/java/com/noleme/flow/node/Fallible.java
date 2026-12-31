@@ -28,8 +28,8 @@ import java.util.function.Consumer;
  * and the item isn't over before its branch is. What depends on the step is skipped, as for an interruption:
  * {@link FlowOut#orElse orElse} and {@link FlowOut#or or} go on.
  * <p>
- * Nothing in a branch that isn't taken runs, what would go on after a skip included. A failure in the branch is a failure as
- * any other.
+ * Nothing in a branch that isn't taken runs, what would go on after a skip included. What joins or waits for something of a branch
+ * is in it too. A failure in the branch is a failure as any other.
  * <p>
  * To say right after the step, and after {@code with(…)}: a branch is taken once the wrappers have given up. A step that
  * interrupts isn't a failure, neither is one that ends because the run is being stopped.

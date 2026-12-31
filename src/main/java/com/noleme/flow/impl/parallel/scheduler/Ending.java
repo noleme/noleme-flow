@@ -9,7 +9,7 @@ public enum Ending
     COMPLETED,
     /** Its actor ran and asked to interrupt: the slots that take its value are blocked. */
     INTERRUPTED,
-    /** It never ran, because a value it takes was interrupted or blocked. */
+    /** It never ran, because a value it takes was interrupted or blocked, or because it's in an error branch that isn't taken. */
     BLOCKED,
     /** It never ran, because it waited for what another stream doesn't bring in this run, or takes a value that did. */
     ABANDONED,

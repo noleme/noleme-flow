@@ -76,6 +76,23 @@ class CompilerTest
         assertRespectsRequirements(flow);
     }
 
+    /* What tells whether a step runs doesn't grow with how many ways there are to get there: 2^30 of them here */
+    @Test
+    void testStackedBranchesCompileInLinearTime()
+    {
+        var given = Flow.from(() -> 0);
+        FlowOut<Integer> current = given;
+        for (int i = 0; i < 30; i++)
+            current = current.join(failing(given).or(failing(given)), Math::max);
+        Node last = current.orElse(() -> 1).name("last");
+
+        var flow = Assertions.assertTimeoutPreemptively(Duration.ofSeconds(1), () -> Compiler.compile(List.of(last)));
+
+        /* One of the two branches of each level */
+        Assertions.assertEquals(List.of(30), flow.branches().get(id(flow, "last")).stream().map(Set::size).toList());
+        assertRespectsRequirements(flow);
+    }
+
     @Test
     void testStreamJoinedToASingleValueComesAfterIt() throws Exception
     {
@@ -649,6 +666,11 @@ class CompilerTest
             var gen = stream("gen");
             return gen.join(Window.soFar(gen.pipe(i -> i)), (i, _) -> i);
         });
+    }
+
+    private static FlowOut<Integer> failing(FlowOut<Integer> given)
+    {
+        return given.pipe(i -> i / 0).failures().pipe(_ -> 1);
     }
 
     private static StreamGenerator<?, Integer> stream(String name)

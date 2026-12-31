@@ -26,8 +26,8 @@ import java.util.stream.Stream;
  * @param order the steps in an order that respects every requirement, each stream segment as one unit, nested within
  *              the segment of the stream that starts it
  * @param requirements for each step, what it waits for: its inputs, the steps it waits for through {@code waitFor(…)}, those that
- *                     its error branches depend on, and the time of its item if it could go on before, each classified by the
- *                     scope it reaches
+ *                     its error branches depend on, and, if it could go on before, the time of its item and what starts the
+ *                     error branches it's in, each classified by the scope it reaches
  * @param dependents for each step, the steps that wait for it
  * @param generators for each step that runs once per stream item, the generator of the innermost stream it runs in; a
  *                   generator maps to itself
@@ -42,8 +42,9 @@ import java.util.stream.Stream;
  * @param times for the generator of each stream that is given a time, the {@link Step.ItemTime} step that tells it. A stream
  *              made from the items of others takes its times from theirs, and isn't there
  * @param onErrors for each step whose failures don't all fail the run, what becomes of them
- * @param branches for each step that goes on after skips, and is in error branches, the {@link Step.Caught} that start those:
- *                 it only runs if one of them is taken
+ * @param branches for each step that goes on after skips, and is in error branches, what starts those: it only runs if all the
+ *                 starts of one of the sets are taken. Each is a {@link Step.Caught}, or a {@link Step.FirstOf} that is also there,
+ *                 which is taken if it runs: branches meet there, and go on as one
  */
 public record CompiledFlow(
     Map<NodeId, Step> steps,
@@ -57,7 +58,7 @@ public record CompiledFlow(
     Map<NodeId, List<NodeId>> users,
     Map<NodeId, NodeId> times,
     Map<NodeId, OnError> onErrors,
-    Map<NodeId, Set<NodeId>> branches
+    Map<NodeId, Set<Set<NodeId>>> branches
 )
 {
     public CompiledFlow
@@ -106,10 +107,8 @@ public record CompiledFlow(
      */
     public boolean goesOnWithout(NodeId step, NodeId required)
     {
-        if (this.steps.get(step).goesOnAfterSkips())
-            return true;
         var onError = this.onErrors.get(step);
-        return onError != null && onError.others().contains(required) && !this.steps.get(step).inputs().contains(required);
+        return this.steps.get(step).goesOnAfterSkips() || onError != null && onError.isOnlyFor(required, this.steps.get(step));
     }
 
     /**
