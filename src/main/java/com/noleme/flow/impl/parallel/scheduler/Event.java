@@ -61,9 +61,10 @@ public sealed interface Event
     }
 
     /**
-     * The slot's step failed, and an error branch takes that: what starts the branch has a value, and the slot is interrupted.
+     * The slot's step failed, and an error branch handles the failure: the first step of this branch has a value, and the slot
+     * ends as interrupted.
      *
-     * @param start the {@link Step.Caught} that starts it
+     * @param start the {@link Step.Caught} at the start of the branch
      */
     record Caught(Slot slot, NodeId start) implements Event
     {

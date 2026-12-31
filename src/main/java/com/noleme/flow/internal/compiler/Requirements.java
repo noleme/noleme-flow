@@ -22,9 +22,9 @@ final class Requirements
     private Requirements() {}
 
     /**
-     * @param branches for each step that goes on after skips, and is in error branches, what starts those
+     * @param branches the error branches of each step that can run after an interruption, as in {@link Branches#ofThoseThatGoOn}
      * @throws CompilationException if a required step runs in a stream that doesn't enclose the waiting step, and one of
-     *                              the two has no time, or if an error branch depends on such a step
+     *                              the two has no time, or if the condition of an error branch uses the value of such a step
      */
     static Map<NodeId, List<Requirement>> of(StepGraph graph, Scopes scopes, Times times, Map<NodeId, Set<Set<NodeId>>> branches)
     {
@@ -32,7 +32,7 @@ final class Requirements
         for (NodeId id : graph.order())
         {
             checkOthers(graph, id, scopes);
-            /* What goes on after a skip has to know whether its branch is taken, which may take longer than the skip */
+            /* A step that can run after an interruption still has to wait until it's known whether its error branch is used */
             var starts = branches.getOrDefault(id, Set.of()).stream().flatMap(Set::stream);
             requirements.put(id, Stream.of(graph.requirements().get(id).stream(), timeOf(graph.step(id), scopes, times), starts)
                 .flatMap(required -> required)
@@ -45,7 +45,8 @@ final class Requirements
     }
 
     /**
-     * The conditions of a step look at one value of each other step.
+     * Checks that the steps used by the conditions of error branches have a single value: they have to run for the same item, for
+     * an enclosing one, or once per run.
      */
     private static void checkOthers(StepGraph graph, NodeId id, Scopes scopes)
     {
@@ -54,7 +55,7 @@ final class Requirements
         for (NodeId other : graph.onErrors().get(id).others())
         {
             if (!Scopes.startsWith(scopes.of(id), scopes.of(other)))
-                throw new CompilationException("An error branch of node " + id + " depends on " + other + ", which runs in a stream that the node isn't in, and has no single value for it: accumulate it first, or join both before the node, as with Window.soFar(…), and use a condition on what the node is given");
+                throw new CompilationException("An error branch of node " + id + " depends on the value of " + other + ", which runs in another stream and can have several values: accumulate it first, or join the two streams before the node, e.g. with Window.soFar(…), and use a condition on the value the node is given");
         }
     }
 

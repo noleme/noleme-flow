@@ -31,9 +31,9 @@ public interface Watch
     /**
      * As {@link StepExecution#execute}, then {@link StepExecution#absorb}.
      *
-     * @param onError what becomes of the step's failures, if they don't all fail the run
+     * @param onError how the failures of the step are handled, empty if they all fail the run
      * @param readyAt when nothing but the runtime kept the step from running, as {@link #now} gives it; empty if nothing waits
-     * @param isStopped whether the step was told to stop: what it throws then isn't a failure of its own
+     * @param isStopped whether the step was asked to stop, in which case an exception that it throws doesn't count as a failure
      */
     default Outcome execute(
         Step step,

@@ -9,8 +9,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 
 /**
- * A run on a thread of its own. That's a platform thread, which keeps the JVM alive as long as the run goes on: a pipeline
- * computes on it, and would keep a carrier from every other virtual thread.
+ * A run that executes on its own thread. This is a platform thread, so the JVM keeps running until the run is over. A virtual
+ * thread wouldn't be suited for this: a pipeline runs all of its steps on this thread, and their computations would prevent other
+ * virtual threads from using its carrier.
  */
 public final class StartedRun implements RunningFlow
 {
@@ -21,12 +22,12 @@ public final class StartedRun implements RunningFlow
     private StartedRun(Body body)
     {
         this.task = new FutureTask<>(() -> body.run(this.signal));
-        /* It would be a daemon if what starts it is one, such as a virtual thread */
+        /* By default, this thread would be a daemon if it was created by one, such as a virtual thread */
         this.thread = Thread.ofPlatform().name("flow-run").daemon(false).unstarted(this.task);
     }
 
     /**
-     * What a runtime does on the thread of the run.
+     * The code of a runtime, which is executed by the thread of the run.
      */
     @FunctionalInterface
     public interface Body
@@ -67,7 +68,7 @@ public final class StartedRun implements RunningFlow
             try {
                 this.thread.join();
             }
-            /* For a step that forgot the one before */
+            /* The run is interrupted again, as a step may have ignored the previous interrupt */
             catch (InterruptedException _) {
                 isInterrupted = true;
                 this.interrupt();
@@ -103,11 +104,12 @@ public final class StartedRun implements RunningFlow
     }
 
     /**
-     * A step of the run would wait for itself, and an interrupt wouldn't help: {@link #end(Duration)} waits for all of them.
+     * A step can't wait for its own run, as it would be waiting for itself. Interrupting it wouldn't help, since
+     * {@link #end(Duration)} waits until every step has returned.
      */
     private void checkCanWait()
     {
         if (Thread.currentThread() == this.thread || this.signal.isRunBy(Thread.currentThread()))
-            throw new IllegalStateException("A step can't wait for its own run to be over. It can call end(), without a limit");
+            throw new IllegalStateException("A step can't wait for the end of its own run, as it would be waiting for itself: call end() instead, which returns immediately");
     }
 }

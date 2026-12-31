@@ -24,7 +24,7 @@ import java.util.Set;
  * @param requirements for each step, those it waits for
  * @param dependents for each step, those that wait for it
  * @param stops for each step that ends a stream, that stream's generator
- * @param onErrors for each step whose failures aren't all fatal, what becomes of them
+ * @param onErrors for each step whose failures don't all fail the run, how they are handled
  */
 record StepGraph(
     List<NodeId> order,
@@ -117,8 +117,9 @@ record StepGraph(
     }
 
     /**
-     * @return how many steps consume each value, for those that have any, those that only look at it if they fail included. A match
-     *         reads its values as windows do, and an error branch only starts for want of one
+     * @return how many steps consume each value, for the values that are consumed at all. This includes the steps that only use a
+     *         value in the condition of an error branch. It doesn't include a {@link Step.Match}, which reads its values as windows
+     *         do, nor a {@link Step.Caught}, which doesn't use the value of the step before it
      */
     Map<NodeId, Integer> consumers()
     {

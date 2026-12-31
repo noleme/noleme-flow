@@ -12,11 +12,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 
 /**
- * A step that is only cut, because its run is interrupted, didn't fail: nobody should be told that its item is a bad one.
+ * A step that gets interrupted because the run is stopping didn't fail, so its item must not be reported as a failure.
  */
 class CutIsNotFailedTest
 {
-    /* As much code does: the interrupt becomes an exception of its own, and the flag isn't set again */
+    /* Like a lot of code does, this turns the interrupt into another exception, without setting the interrupt flag again */
     private static int send(int order, CountDownLatch isSending) throws IOException
     {
         isSending.countDown();
@@ -43,7 +43,7 @@ class CutIsNotFailedTest
         Assertions.assertEquals(Set.of(), refused);
     }
 
-    /* The parallel runtimes stop what runs next to a step that fails. A pipeline has nothing that runs next to another */
+    /* When a step fails, the parallel runtimes interrupt the other steps that are running. A pipeline only runs one step at a time */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAnotherStepFails(Runtimes runtime) throws Exception

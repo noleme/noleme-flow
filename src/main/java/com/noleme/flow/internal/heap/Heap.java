@@ -228,9 +228,9 @@ public final class Heap implements AutoCloseable
     }
 
     /**
-     * As {@link #consume}, for several steps at once, some of which may have been skipped.
+     * Same as {@link #consume}, for several steps at once, some of which may have been skipped.
      *
-     * @return the values of those that weren't
+     * @return the values of the steps that weren't skipped
      */
     public Map<NodeId, Object> consumePresent(List<NodeId> steps, Scope scope)
     {

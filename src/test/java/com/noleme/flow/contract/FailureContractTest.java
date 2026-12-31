@@ -234,7 +234,7 @@ class FailureContractTest
         Assertions.assertEquals(List.of(), absorbed);
     }
 
-    /* A step that only computes doesn't look at the flag, so it goes on to its end */
+    /* This step only computes and never checks the interrupt flag, so it runs until it's done, but the next ones don't start */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAnInterruptedRunStartsNoOtherStep(Runtimes runtime) throws Exception
@@ -267,7 +267,7 @@ class FailureContractTest
         Assertions.assertEquals(List.of(), next);
     }
 
-    /* Such as one that takes the first interrupt for a failure like any other, and tries again */
+    /* E.g. a step that handles the first interrupt like any other failure, and tries again */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testEveryInterruptReachesTheStepThatRuns(Runtimes runtime) throws Exception

@@ -110,13 +110,13 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     /**
      * Calls this node's step through {@code wrapper}, around those it already has.
      *
-     * @throws IllegalStateException if it isn't clear which step that is about, or if it has nothing to call
+     * @throws IllegalStateException if this node only passes a value on, or if other nodes already follow it
      */
     protected void wrap(Wrapper wrapper)
     {
         Objects.requireNonNull(wrapper, "wrapper cannot be null");
         if (!this.canBeWrapped())
-            throw new IllegalStateException("with(…) is about a step that runs something, and " + NodeId.of(this) + " only passes a value on: say it right after the step it's about");
+            throw new IllegalStateException("with(…) can't be called on " + NodeId.of(this) + ", which only passes a value on and has nothing to wrap: call it right after the step you want to wrap");
         this.requireLast("with(…)");
         this.wrapper = Optional.of(this.wrapper.map(inner -> inner.andThen(wrapper)).orElse(wrapper));
     }
@@ -133,49 +133,52 @@ public abstract sealed class AbstractNode implements Node permits SimpleNode, Bi
     /**
      * Makes the failures of this node's step not fatal.
      *
-     * @throws IllegalStateException if it isn't clear which step that is about, or if it never fails
+     * @throws IllegalStateException if this node only passes a value on, if other nodes already follow it, or if
+     *                               {@code nonFatal(…)} was already called on it
      */
     @SuppressWarnings("unchecked")
     protected void absorb(Loader<? extends DeadLetter<?>> letters)
     {
         Objects.requireNonNull(letters, "letters cannot be null");
         if (!this.canFail())
-            throw new IllegalStateException("nonFatal(…) is about a step that can fail, and " + NodeId.of(this) + " only passes a value on: say it right after the step it's about");
+            throw new IllegalStateException("nonFatal(…) can't be called on " + NodeId.of(this) + ", which only passes a value on and never fails: call it right after the step whose failures you want to handle");
         this.requireLast("nonFatal(…)");
         if (this.letters.isPresent())
-            throw new IllegalStateException("nonFatal(…) was already said of " + NodeId.of(this));
+            throw new IllegalStateException("nonFatal(…) was already called on " + NodeId.of(this));
         this.letters = Optional.of((Loader<DeadLetter<Object>>) letters);
     }
 
     /**
-     * @return the start of a branch, with the failures of this node's step that it takes, and that none before it does
-     * @throws IllegalStateException if it isn't clear which step that is about, if it never fails, if it would never take any, or if
-     *                               it depends on the value of this node
+     * Adds an error branch to this node, which handles the failures that match and that the previous branches don't handle.
+     *
+     * @return the first node of the branch
+     * @throws IllegalStateException if this node only passes a value on, if other nodes already follow it, if the branch would
+     *                               never be used, or if it depends on the value of this same node
      */
     <I> FlowOut<DeadLetter<I>> branch(Marker.Caught<I> caught)
     {
         if (!this.canFail())
-            throw new IllegalStateException("An error branch is about a step that can fail, and " + NodeId.of(this) + " only passes a value on: say it right after the step it's about");
+            throw new IllegalStateException("An error branch can't be added to " + NodeId.of(this) + ", which only passes a value on and never fails: call onError(…) or failures(…) right after the step whose failures you want to handle");
         this.requireLast("An error branch");
         if (this.letters.isPresent() || this.requiredBy.stream().anyMatch(other -> other instanceof Pipe<?, ?> pipe && pipe.getActor() instanceof Marker.Caught<?> earlier && earlier.covers(caught)))
-            throw new IllegalStateException("No failure of " + NodeId.of(this) + " would get to this error branch: what is said before it takes them all");
+            throw new IllegalStateException("This error branch of " + NodeId.of(this) + " would never be used: the previous ones, or nonFatal(…), already handle all the failures it could receive");
         if (caught.other().filter(this::equals).isPresent())
-            throw new IllegalStateException("An error branch of " + NodeId.of(this) + " can't depend on the value of that same node: it has none when it fails");
+            throw new IllegalStateException("An error branch of " + NodeId.of(this) + " can't depend on the value of this same node, which doesn't have one when it fails");
 
-        /* Not one of those downstream: what is said next is still about this node */
+        /* The branch isn't added to the downstream nodes, so that onError(…) and nonFatal(…) can still be called on this node */
         var start = new Pipe<>(caught);
         ((SimpleNode<?>) start).upstream = this;
         base(start).require(this);
-        /* The condition runs as this node's step fails, which has to have its value by then */
+        /* The condition is checked when the step of this node fails, so the other value has to be available by then */
         caught.other().ifPresent(this::require);
         return start;
     }
 
-    /* driftSink(…) returns the node it's called on: what is said next would be about that one */
+    /* driftSink(…) returns the node it was called on, so the next call would apply to that node and not to the sink */
     private void requireLast(String said)
     {
         if (!this.downstream.isEmpty())
-            throw new IllegalStateException(said + " is about " + NodeId.of(this) + ", which others follow already: say it right after the step it's about, and use sink(…) instead of driftSink(…) if it's about a sink");
+            throw new IllegalStateException(said + " has to come right after the step it applies to, but " + NodeId.of(this) + " is already followed by other nodes. If it applies to a sink, use sink(…) instead of driftSink(…)");
     }
 
     private boolean canFail()

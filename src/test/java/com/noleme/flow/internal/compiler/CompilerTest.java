@@ -76,7 +76,7 @@ class CompilerTest
         assertRespectsRequirements(flow);
     }
 
-    /* What tells whether a step runs doesn't grow with how many ways there are to get there: 2^30 of them here */
+    /* The branches that a step depends on must not be listed as all of their possible combinations: there would be 2^30 of them here */
     @Test
     void testStackedBranchesCompileInLinearTime()
     {
@@ -88,7 +88,7 @@ class CompilerTest
 
         var flow = Assertions.assertTimeoutPreemptively(Duration.ofSeconds(1), () -> Compiler.compile(List.of(last)));
 
-        /* One of the two branches of each level */
+        /* Each of the 30 levels counts as a single branch, which is used if either of the two branches that it merges is */
         Assertions.assertEquals(List.of(30), flow.branches().get(id(flow, "last")).stream().map(Set::size).toList());
         assertRespectsRequirements(flow);
     }

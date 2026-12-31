@@ -95,7 +95,7 @@ final class ParallelRun
             this.dispatch();
             while (this.failures.isEmpty() && (!this.inFlight.isEmpty() || this.closings.running() > 0))
             {
-                /* What runs on this thread, such as an onDone, may have caught it */
+                /* The thread's interrupt flag isn't enough: an onDone callback that ran on this thread may have cleared the flag */
                 if (this.signal.isInterrupted())
                     throw new InterruptedException();
                 var report = this.nextReport();
@@ -138,7 +138,8 @@ final class ParallelRun
         if (!this.failures.isEmpty())
             return;
 
-        /* Nothing has to wake the loop up for it: a slot only waits here if as many as allowed are in flight, and one of them reports */
+        /* Calling end() doesn't wake this loop up, and doesn't need to: slots are only left to dispatch when the concurrency cap
+           is reached, and the loop comes back here as soon as one of the running slots reports */
         if (this.signal.isEnding() && !this.isEnding)
         {
             this.isEnding = true;
@@ -371,9 +372,9 @@ final class ParallelRun
     }
 
     /**
-     * Waits for a report for a while, without being interruptible: an interrupt that arrives meanwhile is set again on the
-     * way out, keeps the run from waiting for the executor, and goes to the steps that still run, which may have forgotten the
-     * one before.
+     * Waits for a report for a while, without being interruptible. If the thread is interrupted in the meantime, its flag is set
+     * again at the end of the run, the run stops waiting for the executor, and the steps that are still running are interrupted
+     * again, as they may have ignored the previous interrupt.
      */
     private void awaitReport()
     {

@@ -437,7 +437,7 @@ class TimedStreamsCompilationTest
         });
     }
 
-    /* An error branch can depend on a node that is made later: two streams could then wait for each other */
+    /* An error branch can depend on a node that was created after its step, in which case two streams could wait for each other */
     @Test
     void testStreamsThatWaitForEachOtherAreRejected()
     {

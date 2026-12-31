@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 /**
- * What a run that was started does when it's told to end, or interrupted.
+ * Ending and interrupting a run from the outside.
  */
 class RunningFlowContractTest
 {
@@ -53,14 +53,14 @@ class RunningFlowContractTest
         queue.await(10);
         run.end();
 
-        /* An item may still come from the call that was going on */
+        /* The call to next() that was in progress may still provide an item */
         int counted = run.output().get(count);
         Assertions.assertEquals(queue.given.get(), counted);
         Assertions.assertEquals(queue.given.get(), saved.size());
         queue.assertAllDone();
     }
 
-    /* Cut in the middle, it would give a result that looks like a whole one */
+    /* Only reading a part of this stream would give an incomplete result, which would look like a complete one */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testAStreamThatHasAnEndGoesOnToIt(Runtimes runtimes) throws Exception
@@ -88,7 +88,7 @@ class RunningFlowContractTest
         Assertions.assertEquals(1_000, run.output().get(count));
     }
 
-    /* A file of the queue is read to its end, then what came from the queue is gathered and sent one by one: nothing is lost on the way */
+    /* Files that come from the queue are read entirely, then their sizes are accumulated and sent one by one: none of them is lost */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testWhatComesFromAnItemIsNeverCut(Runtimes runtimes) throws Exception
@@ -124,7 +124,7 @@ class RunningFlowContractTest
         queue.assertAllDone();
     }
 
-    /* It took them from a queue that forgets them at once: nobody else can give them */
+    /* The queue forgets the items as soon as they are received, so the generator has to provide the ones it holds before it stops */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testWhatAGeneratorAlreadyTookIsGiven(Runtimes runtimes) throws Exception
@@ -170,7 +170,7 @@ class RunningFlowContractTest
         batches.assertAllDone();
     }
 
-    /* Nobody will ever give what follows, so it says so: the window that is open is given as it is */
+    /* Next.end() means that there won't be any other items, even in a later run, so the open window is closed with the ones it has */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testAGeneratorCanHaveItsLastWindowGiven(Runtimes runtimes) throws Exception
@@ -238,7 +238,7 @@ class RunningFlowContractTest
         slow.assertAllDone();
     }
 
-    /* As with Next.stop(): what a window holds is left to another run */
+    /* With Next.stop(), the items of a window that is still open are left for another run */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testAWindowThatIsNotOverIsNotGiven(Runtimes runtimes) throws Exception
@@ -262,7 +262,7 @@ class RunningFlowContractTest
         Assertions.assertTrue(queue.done.size() <= queue.given.get());
     }
 
-    /* One is far ahead of the other, which holds it back: it isn't asked for anything when the run is told to end */
+    /* One of the streams is far ahead of the other and waits for it, so its generator isn't being called when the run has to end */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testStreamsThatWaitForEachOtherEndTogether(Runtimes runtimes) throws Exception
@@ -285,7 +285,7 @@ class RunningFlowContractTest
         run.output();
 
         Assertions.assertTrue(matched.size() >= 5, matched::toString);
-        /* The last ones may come again, as their window isn't over, but none is acknowledged without a match */
+        /* The last items may be read again by another run, as their window isn't over, but none of them is acknowledged without a match */
         Assertions.assertTrue(matched.containsAll(orders.done));
         Assertions.assertEquals(List.of(1, 1), List.of(orders.closings.get(), payments.closings.get()));
     }
@@ -341,7 +341,7 @@ class RunningFlowContractTest
         Assertions.assertTrue(queue.done.size() < queue.given.get());
     }
 
-    /* Nothing in it waits, so nothing in it throws an InterruptedException */
+    /* None of its steps ever wait, so none of them throws an InterruptedException */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testAFlowThatOnlyComputesCanBeInterrupted(Runtimes runtimes) throws Exception
@@ -355,7 +355,7 @@ class RunningFlowContractTest
         assertInterrupted(run);
     }
 
-    /* As a driver or a loop of retries may */
+    /* E.g. a driver or a retry loop, which may ignore the first interrupt */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testAStepThatForgetsAnInterruptionGetsTheNextOne(Runtimes runtimes) throws Exception
@@ -381,7 +381,7 @@ class RunningFlowContractTest
         assertInterrupted(run);
     }
 
-    /* As one that logs whatever it catches: the run would go on as if nothing had happened */
+    /* E.g. a step that logs every exception it catches: without a specific check, the run would continue as if nothing had happened */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testAStepThatHidesAnInterruptionDoesNotKeepTheRunGoing(Runtimes runtimes) throws Exception
@@ -406,7 +406,7 @@ class RunningFlowContractTest
         assertInterrupted(late);
     }
 
-    /* It runs on the thread of the run, on every runtime */
+    /* onDone callbacks run on the thread of the run, with every runtime */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testNeitherDoesAnAcknowledgement(Runtimes runtimes) throws Exception
@@ -444,7 +444,7 @@ class RunningFlowContractTest
         Assertions.assertEquals(1, queue.closings.get());
     }
 
-    /* As a pool that is shut down while it closes what it runs */
+    /* E.g. a thread pool that is shut down while one of its threads is ending a run */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testWhoeverIsInterruptedWhileARunEndsLeavesNothingBehind(Runtimes runtimes) throws Exception
@@ -493,7 +493,7 @@ class RunningFlowContractTest
         queue.assertAllDone();
     }
 
-    /* What comes before it had started. The generator is created, as nothing says it's endless before, and gives nothing */
+    /* The step before the generator had already started, so the generator is created, but it doesn't provide any item */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testAGeneratorCreatedAfterTheEndGivesNothing(Runtimes runtimes) throws Exception
@@ -515,7 +515,7 @@ class RunningFlowContractTest
         queue.assertAllDone();
     }
 
-    /* Imports that have nothing to do with each other: each is whole, or left out, its total included */
+    /* Independent imports: each of them is either complete, or entirely skipped, including its total */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testWhatHasNotStartedDoesNotStart(Runtimes runtimes) throws Exception
@@ -573,7 +573,7 @@ class RunningFlowContractTest
         Assertions.assertEquals(1, queue.closings.get());
     }
 
-    /* The next run would learn nothing if it had the trainer of the first */
+    /* Each run has its own trainer: the second one would stop immediately if it used the trainer of the first one */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testAStepThatTakesLongGivesWhatItHas(Runtimes runtimes) throws Exception
@@ -605,7 +605,7 @@ class RunningFlowContractTest
         }
     }
 
-    /* The generator itself is only told between two calls to next() */
+    /* The generator itself is only notified between two calls to next(), but the connection it waits on can be notified at any time */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testWhatAGeneratorWaitsOnCanWakeItUp(Runtimes runtimes) throws Exception
@@ -662,7 +662,7 @@ class RunningFlowContractTest
         second.output();
     }
 
-    /* What comes before it had started, so it's opened. Nothing uses it before it knows */
+    /* The step before it had already started, so the resource is opened, but it's notified before any step uses it */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testWhatIsOpenedAfterTheEndIsToldFirst(Runtimes runtimes) throws Exception
@@ -686,7 +686,7 @@ class RunningFlowContractTest
         Assertions.assertEquals(0, run.output().get(epochs));
     }
 
-    /* By then, it may serve someone else, as the connections of a pool do */
+    /* Once closed, a resource may be used by something else, e.g. a connection that went back to its pool */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testNothingIsToldOnceItIsClosed(Runtimes runtimes) throws Exception
@@ -737,7 +737,8 @@ class RunningFlowContractTest
         queue.assertAllDone();
     }
 
-    /* Unlike a generator, a step has an end of its own: the run doesn't need this one, and the others are told */
+    /* Unlike a generator, a step always ends by itself, so a resource that fails to end doesn't fail the run. The others are still
+       notified */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testWhatFailsToEndFailsNothingElse(Runtimes runtimes) throws Exception
@@ -768,7 +769,7 @@ class RunningFlowContractTest
         }
     }
 
-    /* Its end waits for what it should stop. That's its own doing, and the limit still has to hold */
+    /* The end() of this resource waits for the step that it should stop, which must not prevent the time limit from working */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testALimitHoldsForAnEndThatIsStuck(Runtimes runtimes) throws Exception
@@ -858,7 +859,7 @@ class RunningFlowContractTest
         ended.join().output();
         queue.assertAllDone();
 
-        /* It would wait for itself, and nothing could stop it any more */
+        /* The step would be waiting for itself, and nothing could stop it */
         for (Loader<RunningFlow> waiting : List.<Loader<RunningFlow>>of(RunningFlow::output, run -> run.end(Duration.ofMillis(50))))
         {
             var waited = new CompletableFuture<RunningFlow>();
@@ -871,13 +872,13 @@ class RunningFlowContractTest
         }
     }
 
-    /* A virtual thread is a daemon, and what it starts would be one too */
+    /* A virtual thread is a daemon, and the threads it creates are daemons by default */
     @ParameterizedTest
     @EnumSource(Runtimes.class)
     void testTheJvmWaitsForARunWhateverStartsIt(Runtimes runtimes) throws Exception
     {
         var isDaemon = new CompletableFuture<Boolean>();
-        /* An item is acknowledged on the thread of the run */
+        /* onDone is called on the thread of the run */
         var runtime = runtimes.compile(Flow.stream(() -> () -> Next.item(1).onDone(() -> isDaemon.complete(Thread.currentThread().isDaemon()))).sink(_ -> {}));
         var run = new CompletableFuture<RunningFlow>();
         Thread.startVirtualThread(() -> run.complete(runtime.start()));
@@ -901,7 +902,7 @@ class RunningFlowContractTest
     }
 
     /**
-     * A queue that always has something, and knows what was done.
+     * A queue that is never empty, and keeps track of the items that are done.
      */
     private static class Queue implements Generator<Integer>, Endable, AutoCloseable
     {
@@ -952,7 +953,7 @@ class RunningFlowContractTest
     }
 
     /**
-     * Learns for as long as it isn't told to end, and gives what it has learnt by then.
+     * Trains until it's asked to end, then returns the partial result.
      */
     private static class Trainer implements AutoCloseable, Endable
     {

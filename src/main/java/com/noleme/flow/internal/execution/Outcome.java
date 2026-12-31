@@ -61,11 +61,11 @@ public sealed interface Outcome
     }
 
     /**
-     * The actor failed, and an error branch takes that. The slot's dependents are blocked as for an interruption, its other
-     * branches included.
+     * The actor failed, and an error branch handles the failure. The slots that depend on this one are blocked as they would be
+     * after an interruption, including its other error branches.
      *
-     * @param start the {@link Step.Caught} that starts the branch
-     * @param letter what that one gives
+     * @param start the {@link Step.Caught} at the start of the branch
+     * @param letter the value of this first step
      */
     record Caught(Slot slot, NodeId start, DeadLetter<Object> letter) implements Outcome
     {
@@ -77,7 +77,7 @@ public sealed interface Outcome
         }
 
         /**
-         * @return the slot of the branch's start, which is where the step ran
+         * @return the slot of the branch's first step, which is in the same scope as the step that failed
          */
         public Slot branch()
         {

@@ -9,10 +9,10 @@ import java.util.Optional;
  * step that waits. A generator waits in the scope its stream runs within, since its requirements are met before its
  * stream starts.
  * <p>
- * The required step is one of the waiting step's inputs, a step it waits for through {@code waitFor(…)} and whose
- * value it ignores, or one whose value the conditions of its error branches look at. Either way, a required step of the same
- * scope or of an enclosing one that ends without completing blocks the waiting step, unless that
- * {@linkplain CompiledFlow#goesOnWithout goes on without it}.
+ * The required step is either one of the waiting step's inputs, a step it waits for through {@code waitFor(…)} and whose value it
+ * ignores, or a step whose value is used by the conditions of its error branches. In all cases, if a required step of the same
+ * scope or of an enclosing one ends without completing, the waiting step is blocked, unless it
+ * {@linkplain CompiledFlow#goesOnWithout can run without it}.
  */
 public sealed interface Requirement
 {

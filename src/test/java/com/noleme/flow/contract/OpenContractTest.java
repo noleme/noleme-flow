@@ -378,7 +378,7 @@ class OpenContractTest
         }
     }
 
-    /* One run that ends would end the others */
+    /* Ending one run would also end the others */
     @Test
     void testWhatCanEndIsNeverSharedByRuns()
     {

@@ -57,12 +57,12 @@ public sealed interface Marker<O> extends Transformer<O, O>
     record Held<O>(Duration distance) implements Marker<O> {}
 
     /**
-     * Starts a branch with what the step before it failed on, if that branch takes the failure.
+     * Starts an error branch. Its value is the failure of the step before it, if the branch handles this failure.
      *
-     * @param type the failures it takes
-     * @param condition tells which ones of those, from what the step was given, or from the value of {@code other} if there is
-     *                  one; all of them without it
-     * @param other the node whose value the condition looks at
+     * @param type the type of the exceptions that the branch handles
+     * @param condition checks whether the branch handles an exception of this type, based on the value of {@code other} if there
+     *                  is one, or on the value the step was given otherwise; if empty, the branch handles all of them
+     * @param other the node whose value is given to the condition
      */
     record Caught<I>(Class<? extends Exception> type, Optional<BiTransformer<?, Exception, Boolean>> condition, Optional<FlowOut<?>> other) implements Marker<DeadLetter<I>>
     {
@@ -72,7 +72,7 @@ public sealed interface Marker<O> extends Transformer<O, O>
         }
 
         /**
-         * @return whether nothing is left for a branch that comes after this one
+         * @return whether this branch handles all the failures that the next one would
          */
         public boolean covers(Caught<?> next)
         {

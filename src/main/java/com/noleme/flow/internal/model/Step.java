@@ -123,11 +123,11 @@ public sealed interface Step
     record Combine(NodeId id, BiTransformer<Object, Object, Object> actor, NodeId left, NodeId right) implements Step {}
 
     /**
-     * Starts an error branch. It never runs: a step that fails gives its letter to the branch that takes the failure, and
-     * skips the others. If the step doesn't fail, it skips them all.
+     * The first step of an error branch. It is never executed: if the step before it fails and this branch handles the failure, it
+     * completes with the {@code DeadLetter} as its value, otherwise it is skipped.
      *
      * @param id the step's id
-     * @param from the step whose failures the branch may take. Its value isn't read
+     * @param from the step whose failures can be handled by the branch. Its value isn't used
      */
     record Caught(NodeId id, NodeId from) implements Step {}
 

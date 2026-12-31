@@ -12,11 +12,11 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Which steps have something to do with each other.
+ * Splitting a flow into independent parts.
  */
 class PartsTest
 {
-    /* Nothing waits for a signal, nor for a value that is read as it is: only their streams are related */
+    /* No step waits for the streams given to until(…) and soFar(…): they only belong to the same part because they are related */
     @Test
     void testStreamsThatOnlyEndOrReadOthersAreInTheirPart()
     {

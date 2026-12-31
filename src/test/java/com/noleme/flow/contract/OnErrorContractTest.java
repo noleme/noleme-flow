@@ -51,15 +51,16 @@ import java.util.stream.IntStream;
 import static com.noleme.flow.interruption.InterruptionException.interrupt;
 
 /**
- * Failures that go to a branch of their own: the first one that matches takes them, and nothing else in the others runs.
+ * Error branches: the first one that matches handles the failure, and none of the nodes of the others run.
  */
 class OnErrorContractTest
 {
-    /* What each branch got, as "branch value: cause", and what went through the main one */
+    /* The failures that each branch received, as "branch value: cause", and the values that went through the main flow */
     private final Set<String> told = ConcurrentHashMap.newKeySet();
     private final Set<Object> written = ConcurrentHashMap.newKeySet();
 
-    /* The four forms at once: any failure, a type, a condition on the failure, and one on what the step was given */
+    /* The four forms of onError at once: for all failures, for a type of exception, with a condition on the exception, and with a
+       condition on the value the step was given */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testTheFirstBranchThatMatchesTakesAFailure(Runtimes runtime) throws Exception
@@ -82,7 +83,7 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of(orders.get(0)), this.written);
         Assertions.assertEquals(Set.of(
             "io " + orders.get(1) + ": missing",
-            /* The first one that matches, although it's urgent too */
+            /* It's also urgent, but the branch for IOException comes first */
             "io " + orders.get(2) + ": missing",
             "late " + orders.get(3) + ": late",
             "urgent " + orders.get(4) + ": late",
@@ -90,7 +91,7 @@ class OnErrorContractTest
         ), this.told);
     }
 
-    /* The same branches, had as nodes: both forms can be mixed, and what is taken doesn't change */
+    /* The same branches with failures(…), which can be mixed with onError(…) and follows the same rules */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testBranchesAsNodes(Runtimes runtime) throws Exception
@@ -116,13 +117,13 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of("passed 0", "io 1", "urgent 2", "backup 4", "backup 5"), this.written);
         Assertions.assertEquals(Set.of("late " + orders.get(3) + ": late"), this.told);
 
-        /* As for the forms that take a function */
-        this.assertRefused("before it takes them all", () -> {
+        /* A branch that would never be used is refused, as with onError(…) */
+        this.assertRefused("would never be used", () -> {
             var any = one().pipe(i -> i);
             any.failures();
             any.failures(IOException.class);
         });
-        /* The kind of the node may not be known */
+        /* These methods can be called without knowing the type of the node */
         for (Fallible<?, ?> any : List.<Fallible<?, ?>>of(one().pipe(_ -> fail()), one().sink(_ -> fail())))
         {
             this.told.clear();
@@ -147,7 +148,7 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of("any 1: refused"), this.told);
     }
 
-    /* As without a branch: nonFatal takes what is left, and the run fails without it */
+    /* Failures that no branch handles go to nonFatal, or fail the run without it */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testWhatNoBranchTakes(Runtimes runtime) throws Exception
@@ -165,14 +166,14 @@ class OnErrorContractTest
         Assertions.assertEquals("refused", error.getCause().getMessage());
         Assertions.assertEquals(Set.of(), this.told);
 
-        /* An Error isn't a failure of the step, as for nonFatal */
+        /* An Error isn't handled by error branches, nor by nonFatal */
         Assertions.assertThrows(StackOverflowError.class, () -> runtime.run(one().pipe(_ -> { throw new StackOverflowError(); }).onError(errors -> errors.sink(this.tell("any")))));
-        /* Neither is an interruption */
+        /* An interruption isn't a failure either */
         runtime.run(one().pipe(_ -> { throw interrupt(); }).onError(errors -> errors.sink(this.tell("any"))));
         Assertions.assertEquals(Set.of(), this.told);
     }
 
-    /* A backup is only used if it's up, which one step tells for the whole run. That takes longer than the first failure */
+    /* The backup is only used if it's up, which is checked once per run, and this check takes longer than the first failure */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testABranchThatDependsOnAnotherNode(Runtimes runtime) throws Exception
@@ -198,7 +199,7 @@ class OnErrorContractTest
         }
     }
 
-    /* The other node was skipped for some items: they go to the next branch if they fail, and through the step if they don't */
+    /* If the other node was skipped for an item, the step still runs, and the branches that depend on this node are ignored */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAConditionWithoutAValue(Runtimes runtime) throws Exception
@@ -213,7 +214,7 @@ class OnErrorContractTest
         ;
         runtime.run(orders);
 
-        /* A null value is one: 6 has it, whereas 0, 4 and 8 have none */
+        /* null is a value like any other: 6 has a null grade, whereas 0, 4 and 8 don't have a grade */
         Assertions.assertEquals(Set.of("ungraded 6: refused", "high 10: refused", "other 0: refused", "other 2: refused", "other 4: refused", "other 8: refused"), this.told);
         Assertions.assertEquals(Set.of(1, 3, 5, 7, 9, 11), this.written);
 
@@ -223,11 +224,11 @@ class OnErrorContractTest
         Assertions.assertEquals(2, runtime.run(one).get(one));
         Assertions.assertEquals(Set.of("other 1: refused"), this.told);
 
-        /* No branch is left to take it */
+        /* There is no other branch to handle the failure, so the run fails */
         Assertions.assertThrows(RunException.class, () -> runtime.run(one().pipe(_ -> fail()).onError(Flow.from(() -> 1).interrupt(), _ -> true, errors -> errors.sink(this.tell("never")))));
     }
 
-    /* What the step is given is still needed, even if a condition looks at it too */
+    /* When a condition uses the step's own input, the step is still skipped if this input is */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAConditionOnItsOwnInput(Runtimes runtime) throws Exception
@@ -244,7 +245,7 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of(1, 3, 5, 7), this.written);
     }
 
-    /* The item that started the stream, what comes of it, and a branch of another step: what both failed on */
+    /* The other node can run for the item that started the stream, or belong to an error branch of another step of the same item */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testWhereTheOtherNodeCanBe(Runtimes runtime) throws Exception
@@ -285,7 +286,7 @@ class OnErrorContractTest
         this.assertDepends(runtime, "1", () -> one().join(Flow.from(() -> 2), (_, _) -> fail()));
         this.assertDepends(runtime, "null", () -> one().interrupt().orElse(() -> fail()));
         this.assertDepends(runtime, "1", () -> one().sink(_ -> fail()));
-        /* The one that tells the time, and those whose items are made from other streams */
+        /* The step that gives items their time, and the ones that create items from other streams */
         this.assertDepends(runtime, "1", () -> Flow.stream(() -> new IterableGenerator<>(List.of(1))).timed(_ -> fail(), Watermarks.bounded(Duration.ZERO)));
         this.assertDepends(runtime, "1", () -> timed(List.of(1)).join(Window.within(Duration.ZERO, timed(List.of(1))).on(i -> i, i -> i), (_, _) -> fail()));
         this.assertDepends(runtime, "[1]", () -> timed(List.of(1)).accumulate(Window.tumbling(Duration.ofSeconds(5)), (_, _) -> fail()));
@@ -295,30 +296,30 @@ class OnErrorContractTest
     @EnumSource(Runtimes.class)
     void testWhatABranchCantDependOn(Runtimes runtime)
     {
-        this.assertRefused("it has none when it fails", () -> {
+        this.assertRefused("which doesn't have one when it fails", () -> {
             var price = one().pipe(i -> i);
             price.onError(price, _ -> true, errors -> errors.sink(this.tell("any")));
         });
 
-        /* There is no telling which value of another stream an item would get, nor of those that it's made from */
-        this.assertDoesntCompile(runtime, "has no single value for it", one().pipe(i -> i).onError(Flow.stream(() -> new IterableGenerator<>(List.of(1))), _ -> true, errors -> errors.sink(this.tell("any"))));
+        /* A node of another stream has several values, and so do the streams that a window join takes its items from */
+        this.assertDoesntCompile(runtime, "can have several values", one().pipe(i -> i).onError(Flow.stream(() -> new IterableGenerator<>(List.of(1))), _ -> true, errors -> errors.sink(this.tell("any"))));
         var left = timed(List.of(1));
-        this.assertDoesntCompile(runtime, "has no single value for it", left.join(Window.within(Duration.ZERO, timed(List.of(1))).on(i -> i, i -> i), Integer::sum).onError(left, _ -> true, errors -> errors.sink(this.tell("any"))));
+        this.assertDoesntCompile(runtime, "can have several values", left.join(Window.within(Duration.ZERO, timed(List.of(1))).on(i -> i, i -> i), Integer::sum).onError(left, _ -> true, errors -> errors.sink(this.tell("any"))));
 
-        /* It would wait for its own failure */
+        /* The step would be waiting for its own failure */
         var price = one().pipe(i -> i);
         List<FlowOut<Integer>> asked = new ArrayList<>();
         price.onError(IOException.class, errors -> asked.add(errors.pipe(DeadLetter::value)));
         this.assertDoesntCompile(runtime, "circular", price.onError(asked.getFirst(), _ -> true, errors -> errors.sink(this.tell("any"))));
     }
 
-    /* What goes on after a skip does so on the main path, and not in a branch that isn't taken */
+    /* Accumulators, orElse and or run after an interruption, but not in an error branch that isn't used */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testNothingRunsInABranchThatIsntTaken(Runtimes runtime) throws Exception
     {
         var items = Flow.stream(() -> new IterableGenerator<>(range(0, 60))).setMaxParallelism(8);
-        /* Left out before the step: no branch of it is taken either */
+        /* These items are interrupted before the step, so none of its branches are used */
         items.interruptIf(i -> i % 2 == 0)
             .pipe(failingOn(3))
             .onError(errors -> {
@@ -344,7 +345,7 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.copyOf(range(0, 60).stream().filter(i -> i % 2 != 0 && i % 3 != 0).toList()), this.written);
     }
 
-    /* The same outside of a stream, where the steps of a branch aren't cleared by the end of an item */
+    /* The same outside of a stream, where the state of a branch isn't cleared at the end of an item */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testABranchOutsideOfAStream(Runtimes runtime) throws Exception
@@ -362,7 +363,7 @@ class OnErrorContractTest
         }
     }
 
-    /* A fallback that knows what failed, and only runs if something did */
+    /* The fallback receives the failure, and only runs if there is one */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testComingBack(Runtimes runtime) throws Exception
@@ -379,7 +380,7 @@ class OnErrorContractTest
         Assertions.assertEquals(10, asked.get());
     }
 
-    /* Steps that share a branch: what goes on after both only does if one of them is taken */
+    /* Two steps share an error branch, in which orElse only runs if one of them fails */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testBranchesThatMeet(Runtimes runtime) throws Exception
@@ -400,7 +401,8 @@ class OnErrorContractTest
         Assertions.assertEquals(range(1, 40).stream().filter(i -> i % 3 != 0 && i % 5 != 0).collect(Collectors.toSet()), this.written);
     }
 
-    /* What needs something of a branch is in it, whichever way it takes it: there is no fallback for the items that didn't fail */
+    /* A node that joins or waits for a node of an error branch belongs to this branch, on either side of the join: an orElse after
+       it doesn't run for the items that didn't fail */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testWhatJoinsABranch(Runtimes runtime) throws Exception
@@ -425,7 +427,7 @@ class OnErrorContractTest
         }
     }
 
-    /* What needs two branches is only there if both are taken, and what needs any of two if one is */
+    /* A node that needs two branches only runs if both are used, and a node that needs either of them runs if one of them is */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testWhatNeedsSeveralBranches(Runtimes runtime) throws Exception
@@ -444,7 +446,7 @@ class OnErrorContractTest
         Assertions.assertEquals(expected, new TreeSet<>(this.told));
     }
 
-    /* Waiting for a whole stream isn't needing what is in it, so it isn't being in the branch that opens it */
+    /* A node that waits for a whole stream doesn't use its items, so it doesn't belong to the branch in which the stream was started */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testWaitingForAStreamOfABranch(Runtimes runtime) throws Exception
@@ -458,7 +460,8 @@ class OnErrorContractTest
         Assertions.assertEquals(20, fallbacks.get());
     }
 
-    /* The other side of a join is skipped long before the step fails: what goes on after that waits to know */
+    /* The other side of the join is interrupted long before the step fails: the nodes that can run after an interruption have to
+       wait until the step is over */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testASkipBeforeTheFailure(Runtimes runtime) throws Exception
@@ -479,7 +482,7 @@ class OnErrorContractTest
         Assertions.assertEquals(3, sizes.get());
     }
 
-    /* A branch is a part of the flow as any other: it can fail, and say what to do then */
+    /* The steps of an error branch can fail as well, and have their own error branches */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testABranchOfABranch(Runtimes runtime) throws Exception
@@ -511,7 +514,7 @@ class OnErrorContractTest
         Assertions.assertSame(wrong, error.getCause());
         Assertions.assertEquals("refused", wrong.getSuppressed()[0].getMessage());
 
-        /* One that interrupts leaves the item out, as any step does */
+        /* A condition can interrupt the item, like any actor */
         runtime.run(one().pipe(_ -> fail())
             .onError(_ -> { throw interrupt(); }, errors -> errors.sink(this.tell("first")))
             .onError(errors -> errors.sink(this.tell("second")))
@@ -519,7 +522,7 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of(), this.told);
     }
 
-    /* A value that isn't what it should be: a step that checks it is given that value, and so is its branch */
+    /* In order to handle unexpected values, a step can check them and throw an exception: its error branch then receives the value */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAValueThatCountsAsAFailure(Runtimes runtime) throws Exception
@@ -540,7 +543,8 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of(200), this.written);
     }
 
-    /* A step that is only cut didn't fail, even if it hides the interrupt: neither a condition nor a branch hears of it */
+    /* A step that gets interrupted because the run is stopping didn't fail, even if it throws another exception: its conditions
+       aren't checked, and no branch is used */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testWhatIsCutDidntFail(Runtimes runtime) throws Exception
@@ -566,7 +570,7 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of(), this.told);
     }
 
-    /* An item isn't done before its branch is: a source can count on it to acknowledge what it read */
+    /* An item isn't done until its error branch has run, so a source can safely acknowledge it */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAnItemWaitsForItsBranch(Runtimes runtime) throws Exception
@@ -586,7 +590,7 @@ class OnErrorContractTest
         Assertions.assertEquals(10, log.stream().filter(line -> line.startsWith("done")).count());
     }
 
-    /* Within a run, as for anything a stream has: the report comes even if nothing failed */
+    /* An accumulator gathers the failures of the whole stream, and runs even if there are none */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAReportOfTheFailuresOfAStream(Runtimes runtime) throws Exception
@@ -606,7 +610,7 @@ class OnErrorContractTest
         }
     }
 
-    /* The branch can go back to what the item had before the step, which a loader of letters can't */
+    /* Unlike the loader of nonFatal, an error branch can use the values that the item had before the step */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testJoiningWithWhatCameBefore(Runtimes runtime) throws Exception
@@ -623,7 +627,7 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of(1, 3), this.written);
     }
 
-    /* A branch is taken once its wrappers have given up */
+    /* A failure is only handled once the wrappers have given up */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAfterTheWrappers(Runtimes runtime) throws Exception
@@ -646,7 +650,7 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of("any 1: refused"), this.told);
     }
 
-    /* A letter has the time of its item, unless it's the time that failed */
+    /* A failure has the same time as its item, unless the step that failed is the one that gives this time */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testWindowsOfFailures(Runtimes runtime) throws Exception
@@ -682,7 +686,7 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of("[5, 6, 7, 8, 9]: refused"), this.told);
     }
 
-    /* A stream that only serves another ends with it, whatever is told of its failures: this one never would */
+    /* A stream that only serves another one ends along with it, even if its failures are handled: this one would never end otherwise */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAStreamThatOnlyServesAnother(Runtimes runtime) throws Exception
@@ -719,8 +723,7 @@ class OnErrorContractTest
         Assertions.assertEquals(this.told.size(), output.get("failures", Object.class));
     }
 
-    /* What depends on a failure outside of the stream isn't about its failures: it keeps the stream going, as anything else done with
-       its items */
+    /* A stream keeps running if its items are joined with a failure that occurred outside of it, as with any other use of its items */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAStreamAndAFailureOutsideOfIt(Runtimes runtime) throws Exception
@@ -746,7 +749,7 @@ class OnErrorContractTest
         }
     }
 
-    /* The other way around: an endless stream that only serves a branch ends once no more failures can come */
+    /* An endless stream that only serves an error branch ends once there can't be any more failures */
     @Timeout(5)
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
@@ -766,7 +769,7 @@ class OnErrorContractTest
         Assertions.assertEquals(Set.of(1, 2, 3, 5, 6, 7, 9), this.written);
     }
 
-    /* A stream made from failures goes on as long as they can come, even if another one that reads it is over */
+    /* A stream made from failures runs for as long as there can be failures, even if another stream that reads it is over */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAStreamMadeFromFailures(Runtimes runtime) throws Exception
@@ -802,12 +805,12 @@ class OnErrorContractTest
                 closed.add(i);
             }
         });
-        /* It's still open in the branch, and closed after it */
+        /* The resource is still open in the error branch, and is closed afterwards */
         runtime.run(files.pipe(_ -> fail()).onError(errors -> errors.pipe(letter -> letter.value().read()).pipe(i -> i).sink(i -> this.told.add(i + " " + closed.contains(i)))));
         Assertions.assertEquals(range(0, 6).stream().map(i -> i + " false").collect(Collectors.toSet()), this.told);
         Assertions.assertEquals(Set.copyOf(range(0, 6)), closed);
 
-        /* A letter has what was opened: it can't outlive its item either */
+        /* The DeadLetter holds the opened resource, so it can't be kept after the end of the item either */
         var error = Assertions.assertThrows(CompilationException.class, () -> runtime.compile(Flow.stream(() -> new IterableGenerator<>(range(0, 6)))
             .open(_ -> new ByteArrayInputStream(new byte[0]))
             .pipe(_ -> fail()).onError(errors -> errors.accumulate())
@@ -815,7 +818,7 @@ class OnErrorContractTest
         Assertions.assertTrue(error.getMessage().contains("closed before it can be read"), error.getMessage());
     }
 
-    /* The branch of an item that was taken is run to its end, as the rest of it */
+    /* When the run has to end, the error branches of the items that were already read still run */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testEndingARun(Runtimes runtime) throws Exception
@@ -859,14 +862,14 @@ class OnErrorContractTest
     @EnumSource(Runtimes.class)
     void testWhatIsRefused(Runtimes runtime)
     {
-        this.assertRefused("before it takes them all", () -> one().pipe(i -> i).nonFatal().onError(errors -> errors.sink(this.tell("any"))));
-        this.assertRefused("before it takes them all", () -> one().pipe(i -> i).onError(errors -> errors.sink(this.tell("any"))).onError(IOException.class, errors -> errors.sink(this.tell("io"))));
-        this.assertRefused("before it takes them all", () -> one().pipe(i -> i).onError(IOException.class, errors -> errors.sink(this.tell("io"))).onError(FileNotFoundException.class, errors -> errors.sink(this.tell("file"))));
-        this.assertRefused("which others follow already", () -> one().pipe(i -> i).driftSink(_ -> {}).onError(errors -> errors.sink(this.tell("any"))));
+        this.assertRefused("would never be used", () -> one().pipe(i -> i).nonFatal().onError(errors -> errors.sink(this.tell("any"))));
+        this.assertRefused("would never be used", () -> one().pipe(i -> i).onError(errors -> errors.sink(this.tell("any"))).onError(IOException.class, errors -> errors.sink(this.tell("io"))));
+        this.assertRefused("would never be used", () -> one().pipe(i -> i).onError(IOException.class, errors -> errors.sink(this.tell("io"))).onError(FileNotFoundException.class, errors -> errors.sink(this.tell("file"))));
+        this.assertRefused("is already followed by other nodes", () -> one().pipe(i -> i).driftSink(_ -> {}).onError(errors -> errors.sink(this.tell("any"))));
         this.assertRefused("only passes a value on", () -> one().waitFor(one()).onError(errors -> errors.sink(this.tell("any"))));
         this.assertRefused("only passes a value on", () -> one().collect().onError(errors -> errors.sink(this.tell("any"))));
 
-        /* Neither covers the other */
+        /* None of these branches handles all the failures of a later one */
         Assertions.assertDoesNotThrow(() -> runtime.compile(one().pipe(i -> i)
             .onError(e -> e instanceof IOException, errors -> errors.sink(this.tell("io")))
             .onError(FileNotFoundException.class, errors -> errors.sink(this.tell("file")))
@@ -876,7 +879,7 @@ class OnErrorContractTest
         ));
     }
 
-    /* A run may last, and what it no longer needs goes away meanwhile: a branch doesn't count as someone who will read it */
+    /* Values are released as soon as they are no longer needed, and an error branch that isn't used doesn't keep them any longer */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAValueIsntKeptForABranch(Runtimes runtime) throws Exception
@@ -894,7 +897,7 @@ class OnErrorContractTest
         Assertions.assertTrue(runtime.run(isGone).get(isGone));
     }
 
-    /* What a condition looks at goes away as soon as the step ran, although nothing failed */
+    /* The value used by a condition is released as soon as the step has run, even if the step didn't fail */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testAValueIsntKeptForACondition(Runtimes runtime) throws Exception
@@ -914,7 +917,7 @@ class OnErrorContractTest
         Assertions.assertTrue(runtime.run(isGone).get(isGone));
     }
 
-    /* A slice is a branch, and the same one can be that of several steps */
+    /* A slice can be used as an error branch, and the same one can be used for several steps */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testASliceAsABranch(Runtimes runtime) throws Exception
@@ -931,7 +934,7 @@ class OnErrorContractTest
     }
 
     /**
-     * The branch takes the failure, and what follows the step goes on without it.
+     * Checks that the error branch handles the failure, and that the main flow continues without a value for this step.
      */
     private void assertTaken(Runtimes runtime, String letter, Failing failing) throws Exception
     {
@@ -945,10 +948,10 @@ class OnErrorContractTest
     }
 
     /**
-     * A step that fails waits for another node, which takes a while: its value sends the failure to the first branch, and the second
-     * one takes it if there is none.
+     * Checks that a step waits for the node that its first error branch depends on, which takes a while. This branch handles the
+     * failure if the node has a value, and the second one does if the node was skipped.
      *
-     * @param given what the step was given
+     * @param given the value the step was given, as a string
      */
     private <I, N extends Fallible<I, N>> void assertDepends(Runtimes runtime, String given, Supplier<Fallible<I, N>> step) throws Exception
     {
@@ -984,7 +987,7 @@ class OnErrorContractTest
         return letter -> this.told.add(branch + " " + letter.value() + ": " + letter.cause().getMessage());
     }
 
-    /* A graph of its own each time */
+    /* Creates a new source each time, so that the flows of a test aren't connected to each other */
     private static FlowOut<Integer> one()
     {
         return Flow.from(() -> 1);

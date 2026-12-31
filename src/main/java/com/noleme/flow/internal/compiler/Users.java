@@ -61,7 +61,7 @@ final class Users
     {
         var sources = this.relations.sources();
         Map<NodeId, Set<NodeId>> users = new HashMap<>();
-        /* A stream made from the failures of another doesn't keep it going */
+        /* A stream that is made from the failures of another one doesn't keep this other stream running */
         sources.forEach((stream, from) -> from.stream()
             .skip(this.isMadeFromFailures(stream) ? 1 : 0)
             .forEach(source -> users.computeIfAbsent(source, _ -> new HashSet<>()).add(stream))
@@ -80,7 +80,7 @@ final class Users
     }
 
     /**
-     * @return whether a stream is made from what another one failed on, which is then the first of its sources
+     * @return whether a stream is made from the failures of another one, which is then the first of its sources
      */
     private boolean isMadeFromFailures(NodeId stream)
     {
@@ -107,8 +107,8 @@ final class Users
     }
 
     /**
-     * @return the streams with a step whose value goes to no other stream. Those of an error branch don't count: what is done
-     *         with its failures gives a stream no life of its own
+     * @return the streams with a step whose value isn't used by another stream. The steps that only run for the items that failed
+     *         are ignored, as handling the failures of a stream isn't a reason to keep it running
      */
     private Set<NodeId> withEnds()
     {

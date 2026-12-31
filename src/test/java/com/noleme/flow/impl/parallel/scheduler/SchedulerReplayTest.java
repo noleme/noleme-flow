@@ -329,7 +329,7 @@ class SchedulerReplayTest
         }
     }
 
-    /* Whenever it is told to end, a run leaves out the parts of which nothing was dispatched, and the others are whole */
+    /* Whenever the run is asked to end, the parts in which nothing was dispatched are skipped, and the others are complete */
     @Test
     void testEndingAtAnyMoment() throws Exception
     {
@@ -339,7 +339,7 @@ class SchedulerReplayTest
         int whole = 0;
         for (OptionalInt maxConcurrency : List.of(OptionalInt.empty(), OptionalInt.of(1), OptionalInt.of(3)))
         {
-            /* Each part gets to be among the first ones */
+            /* Every part is among the first ones at some point */
             for (int turn = 0; turn < parts.size(); turn += 4)
             {
                 Collections.rotate(parts, 4);
@@ -361,10 +361,10 @@ class SchedulerReplayTest
                 }
             }
         }
-        Assertions.assertTrue(leftOut > 1_000 && whole > 1_000, leftOut + " parts were left out, and " + whole + " were whole");
+        Assertions.assertTrue(leftOut > 1_000 && whole > 1_000, leftOut + " parts were skipped, and " + whole + " were complete");
     }
 
-    /* The same on the real pipeline, which has nothing to replay: its listener has it end after a given step */
+    /* The same with the actual pipeline runtime, which has a single order: a listener asks the run to end after a given step */
     @Test
     void testEndingThePipelineAtAnyMoment() throws Exception
     {
@@ -377,7 +377,7 @@ class SchedulerReplayTest
                 Collections.rotate(parts, 4);
                 var all = Case.of("all", OptionalInt.empty(), parts.toArray(Part[]::new));
                 var nodes = parts.stream().flatMap(part -> part.nodes().stream()).toArray(Node[]::new);
-                /* What each part of the flow collects */
+                /* The names of the values that each part of the flow collects */
                 var collected = all.flow().steps().values().stream()
                     .flatMap(step -> step instanceof Step.Collect(var id, var name, _) && all.expected().has(name) ? Stream.of(Map.entry(all.flow().parts().get(id), name)) : Stream.empty())
                     .collect(Collectors.groupingBy(Map.Entry::getKey, Collectors.mapping(Map.Entry::getValue, Collectors.toSet())))
@@ -396,16 +396,16 @@ class SchedulerReplayTest
                     for (var names : collected.values())
                     {
                         var present = names.stream().filter(output::has).collect(Collectors.toSet());
-                        Assertions.assertTrue(present.isEmpty() || present.equals(names), () -> present + " only, of " + names + ", ending after " + last + " steps");
+                        Assertions.assertTrue(present.isEmpty() || present.equals(names), () -> "only " + present + " of " + names + " when the run ends after " + last + " steps");
                         for (String name : present)
-                            Assertions.assertEquals(all.expected().get(name), output.get(name), () -> name + ", ending after " + last + " steps");
+                            Assertions.assertEquals(all.expected().get(name), output.get(name), () -> name + " when the run ends after " + last + " steps");
                         leftOut += present.isEmpty() ? 1 : 0;
                         whole += present.isEmpty() ? 0 : 1;
                     }
                 }
             }
         }
-        Assertions.assertTrue(leftOut > 1_000 && whole > 1_000, leftOut + " parts were left out, and " + whole + " were whole");
+        Assertions.assertTrue(leftOut > 1_000 && whole > 1_000, leftOut + " parts were skipped, and " + whole + " were complete");
     }
 
     private static List<Part> partsToEnd()
@@ -687,8 +687,9 @@ class SchedulerReplayTest
     }
 
     /**
-     * Items of a single lane whose failures depend on a step that waits for another stream. The one that skips that step still comes
-     * in its turn, although nothing after it goes on after a skip. What the time of an item depends on doesn't wait for that turn.
+     * Items of a single lane, whose failures depend on a step that waits for another stream. An item for which this step is skipped
+     * still has to wait for its turn, even though none of the following steps can run after an interruption. The steps that the time
+     * of an item depends on don't wait for this turn.
      */
     private static Part lanesConditions(int items, int parallelism)
     {
@@ -1188,8 +1189,9 @@ class SchedulerReplayTest
     }
 
     /**
-     * Items that fail in two ways, each of which has a branch. Both go on after skips of their own, start a stream or come
-     * back, and none of that is there for an item that doesn't fail, or that fails in the other way.
+     * Items that can fail in two ways, each of which has its own error branch. These branches have steps that run after an
+     * interruption, start a stream or merge back into the main flow. None of them run for an item that doesn't fail, or that fails
+     * the other way.
      */
     private static Part errorBranches(int items, int parallelism)
     {
@@ -1212,7 +1214,7 @@ class SchedulerReplayTest
     }
 
     /**
-     * The same out of a stream, where nothing would clear a branch that isn't taken: one step fails, and another doesn't.
+     * The same outside of a stream, where nothing clears the state of a branch that isn't used: one step fails, and another doesn't.
      */
     private static Part errorBranchesOnce()
     {
@@ -1233,8 +1235,8 @@ class SchedulerReplayTest
     }
 
     /**
-     * Failures joined with something else of their item, that is skipped, maybe long before the step fails. What goes on after that
-     * is only there for the items that failed, whichever side of the join they are on.
+     * Failures that are joined with another value of their item, which is skipped, possibly long before the step fails. The steps
+     * that can run after this interruption only do so for the items that failed, on either side of the join.
      */
     private static Part errorJoins(int items, int parallelism)
     {
@@ -1253,7 +1255,7 @@ class SchedulerReplayTest
     }
 
     /**
-     * Failures that have the time of their item, and windows of their own.
+     * Failures that keep the time of their item, and have their own windows.
      */
     private static Part timedErrorBranches(int items, int parallelism)
     {
@@ -1266,8 +1268,8 @@ class SchedulerReplayTest
     }
 
     /**
-     * Failures whose branch depends on other nodes: one that never has a value, and one of the same item, that some don't have. Each
-     * item goes through the step all the same.
+     * Error branches that depend on other nodes: one that never has a value, and one of the same item, which only has a value for
+     * some of the items. The step runs for all the items regardless.
      */
     private static Part errorConditions(int items, int parallelism)
     {
@@ -1288,7 +1290,7 @@ class SchedulerReplayTest
     }
 
     /**
-     * The same for items made from those of two streams, which are there before what they wait for is.
+     * The same for items that are created from two streams, possibly before the values they wait for are available.
      */
     private static Part matchConditions(int items, int parallelism)
     {
@@ -1848,7 +1850,7 @@ class SchedulerReplayTest
         int batches;
         private boolean failed;
         private int restarts;
-        /* After how many events the run is told to end, if it is, and the parts of the flow of which something was dispatched */
+        /* The number of events after which the run is asked to end, if any, and the parts of the flow in which something was dispatched */
         int endsAfter = -1;
         private int events;
         private boolean isEnding;
@@ -2294,7 +2296,7 @@ class SchedulerReplayTest
         }
 
         /**
-         * Runs a step as a worker does: with what becomes of its failures, and the values that this depends on.
+         * Runs a step like a worker does, including the handling of its failures, with the values that its conditions need.
          */
         private Outcome execute(Step step, Slot slot, List<Object> inputs)
         {

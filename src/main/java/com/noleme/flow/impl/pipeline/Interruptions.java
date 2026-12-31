@@ -32,9 +32,9 @@ final class Interruptions
     }
 
     /**
-     * Does the same for a step that failed, apart from the branch that takes the failure.
+     * Same as {@link #block(int, int, int)}, for a step that failed: the error branch that handles the failure isn't blocked.
      *
-     * @param taken what starts it
+     * @param taken the index of the first step of this branch
      */
     void blockAllBut(int taken, int failed, int from, int to)
     {
@@ -51,7 +51,7 @@ final class Interruptions
     }
 
     /**
-     * Blocks a step that is out of its branch, along with those that wait for it.
+     * Blocks a step whose error branch isn't used, along with the steps that wait for it.
      */
     void leaveOut(int index, int from, int to)
     {
@@ -59,8 +59,8 @@ final class Interruptions
     }
 
     /**
-     * @param first the steps to block, along with those that wait for them
-     * @param ended the step they waited for
+     * @param first the steps to block, along with the ones that wait for them
+     * @param ended the step that has ended: the others are only blocked within its scope
      */
     private void block(int[] first, int ended, int from, int to)
     {
@@ -80,7 +80,7 @@ final class Interruptions
     }
 
     /**
-     * @return whether the step would go on after a skip, but is in error branches that aren't taken
+     * @return whether the step can run after an interruption, but belongs to error branches that aren't used
      */
     boolean isOutOfBranch(int index)
     {

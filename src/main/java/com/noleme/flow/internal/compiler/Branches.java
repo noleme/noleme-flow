@@ -12,23 +12,23 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * Tells which steps are in an error branch: those that need something that is, whichever way they take it, and have nothing to
- * do if the branch isn't taken. An accumulation only needs what started its stream, and a step that takes the first value of
- * several only needs one of them.
+ * Determines which steps belong to an error branch, and only run if this branch is used. A step belongs to a branch if one of
+ * the steps it needs does, with two exceptions: an accumulator only needs the step that started its stream, and a
+ * {@link Step.FirstOf} only needs one of its candidates, so all of them have to belong to a branch.
  */
 final class Branches
 {
     private final StepGraph graph;
     private final Scopes scopes;
-    /* For each step, the starts of the branches it's in: it needs all of them. Where branches meet, the step that takes the first
-       value of several is the start of what follows */
+    /* For each step, the first steps of the branches it belongs to, all of which have to be used for it to run. When several
+       branches merge, the FirstOf that merges them counts as the first step of a new branch */
     private final Map<NodeId, Set<NodeId>> starts = new HashMap<>();
-    /* The starts that are only taken for the items of their stream that failed */
+    /* The ones among these first steps that are only used for the items of their stream that failed */
     private final Set<NodeId> ofFailures = new HashSet<>();
 
     /**
-     * @throws CompilationException if some steps wait on each other, in different streams or not: an error branch may depend on a
-     *                              node that was made after its step
+     * @throws CompilationException if some steps wait for each other, whether they are in the same stream or not: this can happen
+     *                              with an error branch, as it may depend on a node that was created after its step
      */
     Branches(StepGraph graph, Scopes scopes)
     {
@@ -52,18 +52,18 @@ final class Branches
     }
 
     /**
-     * @return the steps that this one has nothing to do without
+     * @return the steps that this one needs in order to run
      */
     private Stream<NodeId> neededBy(Step step)
     {
         return switch (step) {
             case Step.Accumulate(_, _, var input) -> Stream.of(this.scopes.of(input).getLast());
-            /* Its items are its own, and only exist if there is something in them */
+            /* These create their own items, and only when there is something to put in them, so they don't belong to a branch */
             case Step.Match _, Step.AccumulateWindow _ -> Stream.empty();
             default -> {
                 var onError = this.graph.onErrors().get(step.id());
                 yield this.graph.requirements().get(step.id()).stream()
-                    /* The end of a stream is waited for, whatever its items gave */
+                    /* A step that waits for a whole stream doesn't need any of its items: it runs even if they were all interrupted */
                     .filter(required -> Scopes.startsWith(this.scopes.of(step.id()), this.scopes.of(required)))
                     .filter(required -> onError == null || !onError.isOnlyFor(required, step))
                 ;
@@ -72,8 +72,8 @@ final class Branches
     }
 
     /**
-     * @return whether a step only has something to do for the items of its stream that failed. One that depends on a failure outside
-     *         of the stream may have for all of them
+     * @return whether the step only runs for the items of its stream that failed. This isn't the case if it depends on a failure
+     *         that occurs outside of the stream, as it can then run for all of the items
      */
     boolean isOfFailures(NodeId step)
     {
@@ -81,8 +81,8 @@ final class Branches
     }
 
     /**
-     * @return for each step that goes on after skips, and is in error branches, the starts of those: it only runs if all of those
-     *         of one set are taken
+     * @return for each step that can run after an interruption and belongs to error branches, one or several sets of branches,
+     *         identified by their first steps: the step only runs if all the branches of at least one set are used
      */
     Map<NodeId, Set<Set<NodeId>>> ofThoseThatGoOn()
     {

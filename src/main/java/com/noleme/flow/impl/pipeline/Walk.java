@@ -50,7 +50,7 @@ final class Walk
     private final Watch watch;
     private final RunSignal signal;
     private final BooleanSupplier isStopped;
-    /* The parts of the flow of which something ran */
+    /* The parts of the flow that have started */
     private final BitSet started = new BitSet();
     /*
      * For each generator, how many items its latest stream generated, whether it won't generate more, and its instance: the
@@ -102,7 +102,8 @@ final class Walk
     {
         for (int i = from; i < to; i++)
         {
-            /* The steps that an item can't run yet, or already ran, and those that have nothing to do with a run that has to end */
+            /* Skips the steps that the item can't run yet or has already run, and, when the run has to end, the parts of the flow
+               that haven't started */
             if (this.turns != null && this.turns.isSkipped(i) || scope instanceof Scope.Root && this.isLeftOut(i))
                 i += this.layout.segmentSizes[i];
             else if (this.layout.groups[i] != null)
@@ -123,7 +124,8 @@ final class Walk
     }
 
     /**
-     * @return whether the run has to end, and the step belongs to a part of the flow of which nothing ran
+     * @return whether the step has to be skipped, because the run has to end and its part of the flow hasn't started. Otherwise,
+     *         this part counts as started from then on
      */
     private boolean isLeftOut(int index)
     {
@@ -141,7 +143,7 @@ final class Walk
             return;
         if (this.layout.starts[index] != null)
         {
-            /* What starts a branch never runs */
+            /* The first step of an error branch is never executed */
             if (this.layout.steps[index] instanceof Step.Caught)
                 return;
             if (this.interruptions.isOutOfBranch(index))
@@ -157,7 +159,7 @@ final class Walk
     }
 
     /**
-     * An actor that only computes doesn't look at the flag: without this, nothing would stop the run before its end.
+     * Actors that only compute never check the interrupt flag of their thread: without this, the run would continue until its end.
      */
     private void checkInterrupted(Slot slot) throws StepFailure
     {
@@ -173,7 +175,8 @@ final class Walk
     }
 
     /**
-     * @return what becomes of a step's failures, if they don't all fail the run, with the values that it depends on
+     * @return how the failures of the step are handled, along with the values that its conditions need; empty if they all
+     *         fail the run
      */
     private Optional<OnError> onError(int index, Scope scope)
     {

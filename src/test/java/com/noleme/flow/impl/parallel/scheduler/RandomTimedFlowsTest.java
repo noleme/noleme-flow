@@ -88,7 +88,7 @@ class RandomTimedFlowsTest
         END,
         /* Each ends or stops, long after the items that count. One without a life of its own may also go on for ever */
         END_OR_STOP,
-        /* Each is read over several runs, which stop, are halted, told to end or fail anywhere, but for the last one */
+        /* Each is read over several runs: all but the last one stop, are halted, are asked to end or fail, at a random point */
         RESTART,
         /* Each may be quiet for so long that the others don't wait for it */
         GO_QUIET,
@@ -252,10 +252,10 @@ class RandomTimedFlowsTest
             /* The harness reports failures its own way */
             boolean fails = !isLast && loop != Loop.SCHEDULER_IN_RANDOM_ORDER && random.nextInt(2) == 0;
             graph.writesLeft.set(fails ? random.nextInt(12) : Integer.MAX_VALUE);
-            /* The replays have a test of their own for it */
+            /* The replays of the scheduler aren't asked to end here, as another test covers this */
             boolean isToldToEnd = !isLast && loop != Loop.SCHEDULER_IN_RANDOM_ORDER && ends.nextInt(3) == 0;
             int endsAt = isToldToEnd ? ends.nextInt(40) : Integer.MAX_VALUE;
-            graph.text.add("run " + run + (fails ? ", which fails" : "") + (isToldToEnd ? ", told to end at call " + endsAt : "") + ": " + graph.sources.stream().map(source -> source.name + " from " + source.from + " to " + source.stopsAt).toList());
+            graph.text.add("run " + run + (fails ? ", which fails" : "") + (isToldToEnd ? ", asked to end at call " + endsAt : "") + ": " + graph.sources.stream().map(source -> source.name + " from " + source.from + " to " + source.stopsAt).toList());
             try {
                 if (isToldToEnd)
                     runUntilTold(graph, loop, endsAt, ends);
@@ -287,9 +287,9 @@ class RandomTimedFlowsTest
     }
 
     /**
-     * Runs the flow as whoever uses the library does, as the loops alone can't be told to end.
+     * Runs the flow through the public API, as the internal loops can't be asked to end.
      *
-     * @param endsAt how many calls to the generators of the flow come before that
+     * @param endsAt the number of calls to the generators of the flow after which the run is asked to end
      */
     private static void runUntilTold(Graph graph, Loop loop, int endsAt, Random random) throws Exception
     {
@@ -426,7 +426,7 @@ class RandomTimedFlowsTest
         private final List<Runnable> orders = new ArrayList<>();
         private final List<Runnable> laneOrders = new ArrayList<>();
         private final AtomicInteger writesLeft = new AtomicInteger(Integer.MAX_VALUE);
-        /* How many times generators are called before the run is told to end, and how it's told */
+        /* The number of calls to the generators before the run is asked to end, and the function that asks it to */
         private final AtomicInteger callsLeft = new AtomicInteger(Integer.MAX_VALUE);
         private volatile Runnable end = () -> {};
 
@@ -599,7 +599,8 @@ class RandomTimedFlowsTest
                     this.tell(name, node, step.items.stream().filter(isLeftOut.negate()).toList(), step, step.name + " but a fifth, or a fallback, left out next");
                 }
                 case 12, 13 -> {
-                    /* A quarter fails, and goes on in a branch, where some are skipped and go on again. Nothing of it is there for the others */
+                    /* A quarter of the items fail and go through an error branch, in which some are interrupted and replaced by
+                       another value. None of this runs for the other items */
                     int left = this.random.nextInt(4);
                     Predicate<Item> fails = item -> Math.floorMod(item.id.hashCode(), 4) == left;
                     List<FlowOut<DeadLetter<Item>>> errors = new ArrayList<>();
@@ -616,17 +617,17 @@ class RandomTimedFlowsTest
                         .interruptIf(letter -> letter.value().key == 0).orElse(() -> new DeadLetter<>(null, null))
                         .join(step.node, (_, item) -> {
                             if (!fails.test(item))
-                                this.problems.add("the branch of " + name + " goes on for " + item + ", which didn't fail");
+                                this.problems.add("the error branch of " + name + " runs for " + item + ", which didn't fail");
                             return item;
                         })
                     ;
                     this.tell(name, node, step.items.stream().filter(fails.negate()).toList(), step, step.name + " but a quarter, which fails");
-                    /* What a branch does with the failures of a stream doesn't keep that one going */
+                    /* Handling the failures of a stream doesn't keep this stream running, so the main flow needs a sink */
                     this.ends.add(this.sink("sink of what passes " + name, this.told.getLast()));
                     this.tell(name + "e", branch, step.items.stream().filter(fails).toList(), step, "the quarter of " + step.name + " that fails in " + name);
                 }
                 case 14, 15 -> {
-                    /* A quarter fails, and goes where another step of the stream tells, if it has something for them */
+                    /* A quarter of the items fail. Another step of the stream determines which branch handles them, if it has a value */
                     var same = this.told.stream().filter(one -> one.stream == step.stream).toList();
                     var second = same.get(this.random.nextInt(same.size()));
                     int left = this.random.nextInt(4);
@@ -645,13 +646,13 @@ class RandomTimedFlowsTest
                     boolean isAggregate = step.isAggregate || second.isAggregate;
                     this.told.add(new Told(name, node, step.items.stream().filter(fails.negate()).toList(), step.stream, isAggregate));
                     this.text.add(name + " = " + step.name + " but a quarter, which fails");
-                    /* As above */
+                    /* The main flow needs a sink, as above */
                     this.ends.add(this.sink("sink of what passes " + name, this.told.getLast()));
                     for (boolean is : List.of(true, false))
                     {
                         var items = step.items.stream().filter(fails).filter(item -> isTold.test(item) == is).toList();
                         this.told.add(new Told(name + (is ? "t" : "o"), errors.removeFirst().pipe(DeadLetter::value), items, step.stream, isAggregate));
-                        this.text.add(name + (is ? "t = those that fail in " + name + ", and that " + second.name + " tells of" : "o = the others that fail in " + name));
+                        this.text.add(name + (is ? "t = the failures of " + name + " for which " + second.name + " has a value whose key isn't 0" : "o = the other failures of " + name));
                     }
                 }
                 default -> {
@@ -817,7 +818,7 @@ class RandomTimedFlowsTest
     }
 
     /**
-     * Gives nothing more once the run has to end.
+     * Stops providing items once the run has to end.
      */
     private static final class Reading implements Generator<Item>, Endable
     {
@@ -855,7 +856,7 @@ class RandomTimedFlowsTest
         private final String name;
         private final Random random;
         private final Streams streams;
-        /* Told of each call to its generator */
+        /* Runs each time the generator is called */
         private final Runnable called;
         private final List<Item> items = new ArrayList<>();
         private final long lateness;
