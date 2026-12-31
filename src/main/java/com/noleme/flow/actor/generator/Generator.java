@@ -1,5 +1,7 @@
 package com.noleme.flow.actor.generator;
 
+import com.noleme.flow.Endable;
+
 /**
  * Yields the items of one stream instance, one per call to {@link #next()}: a stream's supplier creates one generator
  * per value upstream.
@@ -17,7 +19,8 @@ package com.noleme.flow.actor.generator;
  * isn't interrupted, and the run waits for it. If it fails, so does the run; if the run failed already, its exception is
  * suppressed.
  * <p>
- * One that is also {@link Rewindable} may ask for its stream to start over within the run.
+ * One that is also {@link Rewindable} may ask for its stream to start over within the run, and one that is also {@link Endable}
+ * is told when its run has to end.
  */
 @FunctionalInterface
 public interface Generator<O>

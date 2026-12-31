@@ -7,6 +7,7 @@ import com.noleme.flow.internal.execution.Closing;
 import com.noleme.flow.internal.execution.Generators;
 import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Resources;
+import com.noleme.flow.internal.execution.RunSignal;
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.execution.StepFailure;
@@ -22,6 +23,7 @@ import com.noleme.flow.io.output.WriteableOutput;
 
 import java.time.InstantSource;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -44,6 +46,9 @@ final class Walk
     private final InstantSource clock;
     private final Interruptions interruptions;
     private final Watch watch;
+    private final RunSignal signal;
+    /* The parts of the flow of which something ran */
+    private final BitSet started = new BitSet();
     /*
      * For each generator, how many items its latest stream generated, whether it won't generate more, and its instance: the
      * run's Generators only know those to close, since most have nothing to
@@ -57,9 +62,10 @@ final class Walk
     /* The related streams that run, null outside of a group */
     private Turns turns;
 
-    Walk(Layout layout, Input input, WriteableOutput output, Heap heap, Resources resources, Generators generators, Optional<Predicate<NodeId>> chosenTurns, InstantSource clock, Watch watch)
+    Walk(Layout layout, Input input, WriteableOutput output, Heap heap, Resources resources, Generators generators, Optional<Predicate<NodeId>> chosenTurns, InstantSource clock, Watch watch, RunSignal signal)
     {
         this.watch = watch;
+        this.signal = signal;
         this.layout = layout;
         this.input = input;
         this.output = output;
@@ -92,8 +98,8 @@ final class Walk
     {
         for (int i = from; i < to; i++)
         {
-            /* The steps that an item can't run yet, or already ran */
-            if (this.turns != null && this.turns.isSkipped(i))
+            /* The steps that an item can't run yet, or already ran, and those that have nothing to do with a run that has to end */
+            if (this.turns != null && this.turns.isSkipped(i) || scope instanceof Scope.Root && this.isLeftOut(i))
                 i += this.layout.segmentSizes[i];
             else if (this.layout.groups[i] != null)
             {
@@ -112,6 +118,18 @@ final class Walk
         }
     }
 
+    /**
+     * @return whether the run has to end, and the step belongs to a part of the flow of which nothing ran
+     */
+    private boolean isLeftOut(int index)
+    {
+        int part = this.layout.parts[index];
+        if (this.signal.isEnding() && !this.started.get(part))
+            return true;
+        this.started.set(part);
+        return false;
+    }
+
     private void runStep(int index, Scope scope, int from, int to) throws StepFailure
     {
         boolean isBlocked = this.interruptions.isBlocked(index);
@@ -123,10 +141,20 @@ final class Walk
         this.apply(index, outcome, from, to);
     }
 
-    private Outcome execute(int index, Slot slot, List<Object> inputs)
+    /**
+     * An actor that only computes doesn't look at the flag: without this, nothing would stop the run before its end.
+     */
+    private void checkInterrupted(Slot slot) throws StepFailure
     {
+        if (Thread.currentThread().isInterrupted() || this.signal.isInterrupted())
+            throw StepFailure.interrupted(slot);
+    }
+
+    private Outcome execute(int index, Slot slot, List<Object> inputs) throws StepFailure
+    {
+        this.checkInterrupted(slot);
         var step = this.layout.steps[index];
-        return this.watch.execute(step, slot, inputs, this.input, Optional.empty(), this.layout.flow.letters(), OptionalLong.empty());
+        return this.watch.execute(step, slot, inputs, this.input, Optional.empty(), this.signal, this.layout.flow.letters(), OptionalLong.empty());
     }
 
     private List<Object> inputs(int index, Scope scope)
@@ -192,7 +220,8 @@ final class Walk
 
         var scope = new Scope.Item(parent, id, this.items[index]);
         var slot = new Slot(id, scope);
-        switch (this.watch.execute(this.layout.steps[index], slot, inputs, this.input, generator, this.layout.flow.letters(), OptionalLong.empty())) {
+        this.checkInterrupted(slot);
+        switch (this.watch.execute(this.layout.steps[index], slot, inputs, this.input, generator, this.signal, this.layout.flow.letters(), OptionalLong.empty())) {
             case Outcome.Failed(_, var error) -> throw new StepFailure(slot, error);
             /* The supplier itself interrupted: the stream doesn't start */
             case Outcome.Interrupted _ -> this.stopped(index);

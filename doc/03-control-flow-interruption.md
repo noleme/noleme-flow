@@ -204,7 +204,7 @@ var prices = Flow
 | `from`, `orElse` | `null`, these aren't given anything |
 
 An exception thrown by a `Generator` or an `Accumulator` always stops the run.
-So does interrupting the thread that called `run` while a step is waiting for something: stopping a run isn't a failure of that step, and the loader isn't called.
+So does interrupting the run while a step is waiting for something, whether through [`interrupt`](/doc/04-runtime-management.md#starting-a-run-experimental) or the thread that called `run`: stopping a run isn't a failure of that step, and the loader isn't called.
 It isn't called either when an actor interrupts its branch on purpose.
 
 > 🚨 `nonFatal` is about a single step, the one right before it, whereas `orElse` is about everything that comes before.

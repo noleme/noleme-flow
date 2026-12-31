@@ -4,6 +4,7 @@ import com.noleme.flow.internal.execution.Closing;
 import com.noleme.flow.internal.execution.Generators;
 import com.noleme.flow.internal.execution.Resources;
 import com.noleme.flow.internal.execution.Restarts;
+import com.noleme.flow.internal.execution.RunSignal;
 import com.noleme.flow.internal.execution.StepFailure;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.heap.StorageFailure;
@@ -86,16 +87,19 @@ final class SerialLoop
      */
     void run(Input input, WriteableOutput output) throws StepFailure
     {
-        this.run(input, output, Watch.NONE);
+        this.run(input, output, Watch.NONE, new RunSignal());
     }
 
-    void run(Input input, WriteableOutput output, Watch watch) throws StepFailure
+    /**
+     * @param signal what the run is told from the outside
+     */
+    void run(Input input, WriteableOutput output, Watch watch, RunSignal signal) throws StepFailure
     {
-        var resources = new Resources();
+        var resources = new Resources(signal);
         var generators = new Generators(this.followers, this.restarts);
         try (var heap = this.heaps.get().watchedBy(watch)) {
             try {
-                new Walk(this.layout, input, output, heap, resources, generators, this.turns, this.clock, watch).run();
+                new Walk(this.layout, input, output, heap, resources, generators, this.turns, this.clock, watch, signal).run();
 
                 if (heap.holdsItemValues())
                     throw new IllegalStateException("the run ended with values of stream items left");

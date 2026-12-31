@@ -6,6 +6,7 @@ import com.noleme.flow.internal.stream.progress.RelatedItem;
 import com.noleme.flow.internal.watch.Watch;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -143,6 +144,11 @@ final class Streams
                 this.get(StreamKey.of(item.scope())).leavePlace(item);
         }
         this.resting.clear();
+    }
+
+    Collection<OpenStream> all()
+    {
+        return this.streams.values();
     }
 
     boolean isAllClosed()

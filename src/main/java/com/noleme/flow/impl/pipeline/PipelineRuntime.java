@@ -3,6 +3,9 @@ package com.noleme.flow.impl.pipeline;
 import com.noleme.flow.PipelineOptions;
 import com.noleme.flow.compiler.FlowRuntime;
 import com.noleme.flow.compiler.RunException;
+import com.noleme.flow.compiler.RunningFlow;
+import com.noleme.flow.internal.execution.RunSignal;
+import com.noleme.flow.internal.execution.StartedRun;
 import com.noleme.flow.internal.execution.StepFailure;
 import com.noleme.flow.internal.heap.Heap;
 import com.noleme.flow.internal.heap.StorageFailure;
@@ -41,12 +44,23 @@ public final class PipelineRuntime implements FlowRuntime
     @Override
     public Output run(Input input) throws RunException
     {
+        return this.run(input, new RunSignal());
+    }
+
+    @Override
+    public RunningFlow start(Input input)
+    {
+        return StartedRun.of(signal -> this.run(input, signal));
+    }
+
+    private Output run(Input input, RunSignal signal) throws RunException
+    {
         var output = new OutputMap();
         output.setStartTime(Instant.now());
 
         var watch = this.watches.get();
         try {
-            this.watched(input, output, watch);
+            this.watched(input, output, watch, signal);
             output.setEndTime(Instant.now());
             logger.info("Ran pipeline in {}", output.elapsedTimeString());
             return output;
@@ -59,10 +73,10 @@ public final class PipelineRuntime implements FlowRuntime
         }
     }
 
-    private void watched(Input input, OutputMap output, Watch watch) throws StepFailure
+    private void watched(Input input, OutputMap output, Watch watch, RunSignal signal) throws StepFailure
     {
         try {
-            this.loop.run(input, output, watch);
+            this.loop.run(input, output, watch, signal);
             watch.ended(Optional.empty());
         }
         catch (Throwable e) {

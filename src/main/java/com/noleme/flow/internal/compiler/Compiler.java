@@ -1,5 +1,6 @@
 package com.noleme.flow.internal.compiler;
 
+import com.noleme.flow.Endable;
 import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.internal.model.CompiledFlow;
 import com.noleme.flow.node.Node;
@@ -20,6 +21,7 @@ public final class Compiler
      * @throws CompilationException if the graph has a requirement cycle, or uses a node where its operation means
      *                              nothing: accumulating a node outside of any stream, collecting one inside a stream,
      *                              keeping what a node opens for longer than its item or its run,
+     *                              having every run share an {@link Endable} actor,
      *                              joining or waiting for a node that runs neither in the same item, nor in an item that
      *                              contains it, nor once per run, relating what aren't two streams started once per
      *                              run through {@code until(…)} or a window, or using a window on a

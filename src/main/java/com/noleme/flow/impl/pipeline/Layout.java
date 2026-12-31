@@ -66,6 +66,9 @@ final class Layout
     /* How many levels the flow's scopes have, the root one included */
     final int depth;
 
+    /* For each step, the first one of its part of the flow */
+    final int[] parts;
+
     private final Map<NodeId, Integer> index = new HashMap<>();
 
     Layout(CompiledFlow flow)
@@ -88,6 +91,8 @@ final class Layout
         this.levels = order.stream().mapToInt(levels::get).toArray();
         this.segmentSizes = order.stream().mapToInt(id -> sizes.getOrDefault(id, 0)).toArray();
         this.stops = order.stream().mapToInt(id -> Optional.ofNullable(flow.stops().get(id)).map(this.index::get).orElse(-1)).toArray();
+        var parts = flow.parts();
+        this.parts = order.stream().mapToInt(id -> this.index.get(parts.get(id))).toArray();
         var windows = flow.windows();
         this.windows = order.stream().mapToInt(id -> windows.getOrDefault(id, 0)).toArray();
         this.depth = 1 + IntStream.range(0, this.ids.length).map(i -> this.levels[i] + (this.steps[i].startsStream() ? 1 : 0)).max().orElse(0);

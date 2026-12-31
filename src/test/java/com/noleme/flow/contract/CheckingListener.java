@@ -1,11 +1,16 @@
 package com.noleme.flow.contract;
 
 import com.noleme.flow.compiler.FlowRuntime;
+import com.noleme.flow.compiler.RunException;
+import com.noleme.flow.compiler.RunningFlow;
+import com.noleme.flow.io.input.Input;
+import com.noleme.flow.io.output.Output;
 import com.noleme.flow.listener.FlowEvent;
 import com.noleme.flow.listener.FlowListener;
 import com.noleme.flow.listener.FlowRun;
 import org.junit.jupiter.api.Assertions;
 
+import java.time.Duration;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
@@ -34,14 +39,61 @@ final class CheckingListener implements FlowListener
     {
         var listener = new CheckingListener(isParallel);
         var runtime = create.apply(listener);
-        return input -> {
-            try {
-                return runtime.run(input);
+        return new FlowRuntime() {
+            @Override
+            public Output run(Input input) throws RunException
+            {
+                try {
+                    return runtime.run(input);
+                }
+                finally {
+                    listener.assertNoProblem();
+                }
             }
-            finally {
-                Assertions.assertEquals("[]", listener.problems.toString());
+
+            @Override
+            public RunningFlow start(Input input)
+            {
+                return new Checked(runtime.start(input), listener);
             }
         };
+    }
+
+    private void assertNoProblem()
+    {
+        Assertions.assertEquals("[]", this.problems.toString());
+    }
+
+    private record Checked(RunningFlow run, CheckingListener listener) implements RunningFlow
+    {
+        @Override
+        public void end()
+        {
+            this.run.end();
+        }
+
+        @Override
+        public boolean end(Duration atMost)
+        {
+            return this.run.end(atMost);
+        }
+
+        @Override
+        public void interrupt()
+        {
+            this.run.interrupt();
+        }
+
+        @Override
+        public Output output() throws RunException, InterruptedException
+        {
+            try {
+                return this.run.output();
+            }
+            finally {
+                this.listener.assertNoProblem();
+            }
+        }
     }
 
     @Override

@@ -6,6 +6,7 @@ import com.noleme.flow.actor.generator.Next;
 import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.internal.definition.Folding;
 import com.noleme.flow.internal.definition.Marker;
+import com.noleme.flow.internal.execution.RunSignal;
 import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.model.CompiledFlow;
@@ -97,16 +98,17 @@ public final class RunWatch implements Watch, FlowRun
         List<Object> inputs,
         Input input,
         Optional<Generator<?>> generator,
+        RunSignal signal,
         Map<NodeId, Loader<DeadLetter<Object>>> letters,
         OptionalLong readyAt
     )
     {
         if (!runsAnActor(step, inputs))
-            return Watch.super.execute(step, slot, inputs, input, generator, letters, readyAt);
+            return Watch.super.execute(step, slot, inputs, input, generator, signal, letters, readyAt);
 
         long begun = System.nanoTime();
         try {
-            var outcome = Watch.super.execute(step, slot, inputs, input, generator, letters, readyAt);
+            var outcome = Watch.super.execute(step, slot, inputs, input, generator, signal, letters, readyAt);
             if (!isStart(step, inputs) || outcome instanceof Outcome.Failed)
                 this.ran(step, begun, readyAt, ending(outcome), error(outcome));
             return outcome;

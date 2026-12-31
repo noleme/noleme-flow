@@ -1,5 +1,6 @@
 package com.noleme.flow.internal.compiler;
 
+import com.noleme.flow.Endable;
 import com.noleme.flow.Join;
 import com.noleme.flow.Pipe;
 import com.noleme.flow.Sink;
@@ -7,6 +8,7 @@ import com.noleme.flow.Source;
 import com.noleme.flow.Window;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
+import com.noleme.flow.compiler.CompilationException;
 import com.noleme.flow.internal.definition.Either;
 import com.noleme.flow.internal.definition.Marker;
 import com.noleme.flow.internal.model.EventTime;
@@ -35,9 +37,13 @@ final class Steps
 
     /**
      * @param ids gives the id of each node of the graph
+     * @throws CompilationException if the node's actor is {@link Endable}: runs share it, and would end each other
      */
     static Step of(Node node, NodeId id, Function<Node, NodeId> ids)
     {
+        if (Names.actorOf(node).filter(Endable.class::isInstance).isPresent())
+            throw new CompilationException("Node " + id + " is Endable, but every run would share it: ending one would end the others. Create it with open(…) instead, so that each run has its own");
+
         var step = unwrapped(node, id, ids);
         return node.getWrapper().map(wrapper -> new Wrapping(wrapper).around(step)).orElse(step);
     }

@@ -311,6 +311,47 @@ This only loses nothing if everything that was dropped comes again, which is why
 
 > 💡 Most generators don't need any of this: a run that ends and [starts again](/doc/09-time-and-windows.md#stopping-and-starting-again) does the same thing, if it is fine for the whole flow to stop each time.
 
+### Ending Early (Experimental)
+
+A generator that reads a queue goes on until someone [ends the run](/doc/04-runtime-management.md#starting-a-run-experimental).
+It is told about it if it implements `Endable`, and decides what comes next:
+
+```java
+public class QueueGenerator implements Generator<Message>, Endable, AutoCloseable
+{
+    private boolean isEnding;
+
+    // ...
+
+    @Override
+    public void end()
+    {
+        this.isEnding = true;
+    }
+
+    @Override
+    public Next<Message> next()
+    {
+        this.acknowledge();
+        if (this.isEnding)
+            return Next.stop();
+        Message message = this.queue.receive(Duration.ofMillis(200));
+        return message == null ? Next.skip() : Next.item(message).onDone(() -> this.done.add(message));
+    }
+}
+```
+
+`end` is called once at most, right before `next` and by the same thread, so there is nothing to synchronize.
+
+A few things to keep in mind:
+* if the generator took something that it can't give back, e.g. a batch of messages, it should provide the rest of it before it stops
+* `Next.stop()` leaves [the windows that are still open](/doc/09-time-and-windows.md#stopping-and-starting-again) to the next run, whereas `Next.end()` gives them as they are
+* a generator that isn't `Endable` goes on to its own end, which is what you want for a file ; if it has no end, only an interrupt can stop the run
+* nothing is told while `next` waits, so its timeout should be short ; if there can't be one, have it read from a connection that was [opened](/doc/02-dag-building.md#ending-a-long-step-experimental) and is `Endable`, as that one is told at any time and can wake it up
+* if `end` throws, the run fails
+
+> 💡 A generator that wraps another one has to pass the call on, and should only be `Endable` if the other one is.
+
 ### Streams Within Streams
 
 A stream can be started from the items of another stream, in which case there is one such stream per item:
@@ -397,8 +438,13 @@ There are a few things to keep in mind:
 * with the `PipelineRuntime` they take turns, an item at a time, so a generator waiting for its next item delays the others and its timeout should be short
 * a run ends once the calls to its generators have returned, so a generator that waits for a minute may delay the end of the run by as much
 
-To stop a run from the outside, you can interrupt the thread that called `run`: it will throw a `RunException` once everything is closed, and the interrupt flag of the thread will be set again.
-With the `PipelineRuntime`, this requires an actor or a generator that reacts to the interruption and lets the `InterruptedException` through, which is typically the case of those that wait for something.
+To stop a run from the outside without losing anything, [start it](/doc/04-runtime-management.md#starting-a-run-experimental) and call `end`.
+
+You can also interrupt the thread that called `run`: the nodes that are running are interrupted, and no other one starts.
+It will throw a `RunException` once everything is closed, and the interrupt flag of the thread will be set again.
+
+An actor that catches the `InterruptedException`, e.g. in order to log it or to try again, has to set the flag again with `Thread.currentThread().interrupt()`: otherwise the `PipelineRuntime` doesn't know about it, and goes on with the next node.
+The run also has to wait for that actor to return: interrupting the thread again will interrupt it again.
 
 ## Parallel Runtime
 

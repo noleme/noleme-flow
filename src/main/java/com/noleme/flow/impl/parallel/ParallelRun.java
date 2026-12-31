@@ -8,6 +8,7 @@ import com.noleme.flow.impl.parallel.scheduler.Scheduler;
 import com.noleme.flow.internal.execution.Generators;
 import com.noleme.flow.internal.execution.Outcome;
 import com.noleme.flow.internal.execution.Resources;
+import com.noleme.flow.internal.execution.RunSignal;
 import com.noleme.flow.internal.execution.Scope;
 import com.noleme.flow.internal.execution.Slot;
 import com.noleme.flow.internal.execution.StepFailure;
@@ -41,7 +42,7 @@ final class ParallelRun
     private final Scheduler scheduler;
     private final Heap heap;
     private final RunValues values;
-    private final Resources resources = new Resources();
+    private final Resources resources;
     private final Generators generators;
     private final Closings closings;
     private final int maxConcurrency;
@@ -53,6 +54,8 @@ final class ParallelRun
     private boolean interrupted;
     private final Failures failures = new Failures();
     private final Watch watch;
+    private final RunSignal signal;
+    private boolean isEnding;
 
     /**
      * @param maxConcurrency how many slots may run at once; empty for no cap
@@ -66,10 +69,13 @@ final class ParallelRun
         Generators generators,
         OptionalInt maxConcurrency,
         InstantSource clock,
-        Watch watch
+        Watch watch,
+        RunSignal signal
     )
     {
         this.watch = watch;
+        this.signal = signal;
+        this.resources = new Resources(signal);
         this.uses = uses;
         this.input = input;
         this.executor = executor;
@@ -89,6 +95,9 @@ final class ParallelRun
             this.dispatch();
             while (this.failures.isEmpty() && (!this.inFlight.isEmpty() || this.closings.running() > 0))
             {
+                /* What runs on this thread, such as an onDone, may have caught it */
+                if (this.signal.isInterrupted())
+                    throw new InterruptedException();
                 var report = this.nextReport();
                 if (report.isPresent())
                     this.take(report.get());
@@ -124,11 +133,17 @@ final class ParallelRun
      * Hands what there is to close, then every slot the scheduler allows, to the executor, each slot with its inputs
      * read from the heap. Nothing goes out once the run failed.
      */
-    private void dispatch()
+    private void dispatch() throws StepFailure
     {
         if (!this.failures.isEmpty())
             return;
 
+        /* Nothing has to wake the loop up for it: a slot only waits here if as many as allowed are in flight, and one of them reports */
+        if (this.signal.isEnding() && !this.isEnding)
+        {
+            this.isEnding = true;
+            this.follow(this.scheduler.end());
+        }
         this.dispatchClosings();
         List<Worker> workers = this.scheduler.poll(this.room()).stream()
             .map(this::worker)
@@ -163,7 +178,8 @@ final class ParallelRun
 
     private Worker worker(Command.Dispatch dispatch)
     {
-        return new Worker(dispatch.slot(), this.task(dispatch), this.reports, this.watch);
+        var task = this.task(dispatch);
+        return new Worker(dispatch.slot(), isStopped -> this.signal.within(() -> task.run(isStopped)), this.reports, this.watch);
     }
 
     /**
@@ -193,7 +209,7 @@ final class ParallelRun
 
     private Worker.Task task(Slot slot, Step step, List<Object> inputs, Optional<Generator<?>> generator, long readyAt)
     {
-        return _ -> this.watch.execute(step, slot, inputs, this.input, generator, this.uses.flow().letters(), OptionalLong.of(readyAt));
+        return _ -> this.watch.execute(step, slot, inputs, this.input, generator, this.signal, this.uses.flow().letters(), OptionalLong.of(readyAt));
     }
 
     private Step stepOf(Slot slot)
@@ -355,7 +371,8 @@ final class ParallelRun
 
     /**
      * Waits for a report for a while, without being interruptible: an interrupt that arrives meanwhile is set again on the
-     * way out, and only keeps the run from waiting for the executor.
+     * way out, keeps the run from waiting for the executor, and goes to the steps that still run, which may have forgotten the
+     * one before.
      */
     private void awaitReport()
     {
@@ -368,6 +385,7 @@ final class ParallelRun
         catch (InterruptedException _) {
             this.interrupted = true;
             this.closings.leaveExecutor();
+            this.inFlight.values().forEach(Worker::stop);
         }
     }
 

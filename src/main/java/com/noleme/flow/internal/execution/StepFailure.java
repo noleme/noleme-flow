@@ -9,11 +9,24 @@ public final class StepFailure extends Exception
 
     public StepFailure(Slot slot, Exception cause)
     {
-        super(message(slot, cause), cause);
+        this(slot, message(slot, cause), cause);
+    }
+
+    private StepFailure(Slot slot, String message, Exception cause)
+    {
+        super(message, cause);
         this.slot = slot;
         /* Its flag was cleared as this was thrown, and nobody would know that the thread was asked to stop */
         if (cause instanceof InterruptedException)
             Thread.currentThread().interrupt();
+    }
+
+    /**
+     * @param slot what would have run next, and has thrown nothing
+     */
+    public static StepFailure interrupted(Slot slot)
+    {
+        return new StepFailure(slot, "The run was interrupted", new InterruptedException("interrupted before " + slot.step()));
     }
 
     /**

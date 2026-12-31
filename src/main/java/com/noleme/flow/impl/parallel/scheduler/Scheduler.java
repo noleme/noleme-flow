@@ -12,9 +12,12 @@ import com.noleme.flow.internal.watch.Watch;
 
 import java.time.InstantSource;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -58,6 +61,9 @@ public final class Scheduler
     /* What applying one event produced */
     private final List<Command> commands = new ArrayList<>();
     private boolean started;
+    /* For each step, its part of the flow, and those of which something was dispatched */
+    private final Map<NodeId, NodeId> parts;
+    private final Set<NodeId> startedParts = new HashSet<>();
 
     /* A dispatch costs about as much as a whole item of a stream with trivial steps, and what waits is in memory */
     private static final int BATCH = 16;
@@ -81,6 +87,7 @@ public final class Scheduler
         Objects.requireNonNull(clock, "clock cannot be null");
 
         this.topology = new Topology(flow);
+        this.parts = flow.parts();
         this.streams = new Streams(this.topology, batch, watch);
         this.groups = new Groups(this.topology, this.streams, clock, watch);
         this.dispatches = new Dispatches();
@@ -109,6 +116,30 @@ public final class Scheduler
 
         this.lifecycle.open(this.topology.flow().order(), Scope.ROOT);
         return this.conclude();
+    }
+
+    /**
+     * The run has to end: each part of the flow of which nothing was dispatched is left out, its accumulators included. The
+     * others go on.
+     *
+     * @return the commands that follow
+     */
+    public List<Command> end()
+    {
+        this.streams.all().stream().filter(stream -> this.isLeftOut(stream.key().generator())).forEach(OpenStream::abandon);
+        for (Slot slot : this.dispatches.ready())
+        {
+            if (!this.isLeftOut(slot.step()))
+                continue;
+            this.dispatches.cancel(slot);
+            this.slots.end(slot, Ending.ABANDONED);
+        }
+        return this.conclude();
+    }
+
+    private boolean isLeftOut(NodeId step)
+    {
+        return !this.startedParts.contains(this.parts.get(step));
     }
 
     /**
@@ -156,6 +187,7 @@ public final class Scheduler
         {
             var next = this.dispatches.next();
             var slot = next.slot();
+            this.startedParts.add(this.parts.get(slot.step()));
             if (this.topology.isActivation(slot))
                 this.groups.of(StreamKey.of(slot)).ifPresent(group -> group.reading(slot.step()));
             polled.add(new Command.Dispatch(slot, this.reads(slot), next.since()));

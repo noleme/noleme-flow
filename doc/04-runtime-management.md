@@ -41,6 +41,44 @@ runtime.run(Input.of(name, "Bob"));
 Each run has its own state, so a runtime can be used by several threads at the same time.
 Actors, on the other hand, are shared between runs: if you wrote a stateful actor, its state will carry over.
 
+### Starting a Run (Experimental)
+
+`run` returns once the flow is over, which can take a while, or never happen if it reads a queue.
+`start` returns at once: the run goes on by itself, and you get a `RunningFlow` for ending it.
+
+```java
+var run = Flow.createParallel(Concurrency.of(8), orders).start();
+
+/* When the process has to stop, the orders that were read are handled, and no other one is read */
+Runtime.getRuntime().addShutdownHook(new Thread(() -> run.end(Duration.ofSeconds(20))));
+```
+
+| | Nodes that are running | Nodes that haven't started | The run |
+|---|---|---|---|
+| `end()` | are told, and finish their work | don't start, unless they are needed for finishing that work | succeeds |
+| `interrupt()` | are interrupted | don't start | fails with a `RunException` |
+| `end(Duration)` | as with `end()`, then as with `interrupt()` if the run isn't over in time | the same | succeeds, or fails if it was interrupted |
+
+`end()` and `interrupt()` return at once.
+`end(Duration)` returns once the run is over, and tells whether it ended by itself.
+`output()` waits for the run to be over as well, then returns its [`Output`](#output) or throws its `RunException`.
+
+What a running node does once it's told depends on what it is:
+* a generator that is `Endable` [stops reading](/doc/05-streams-parallelism.md#ending-early-experimental)
+* a long step can [return what it has](/doc/02-dag-building.md#ending-a-long-step-experimental), if what it uses was opened and is `Endable`
+* anything else goes on to its own end: a file is read to its last line, as the total of half a file would look like a complete one
+
+Items that were already read then go through all of their steps, and accumulators run with them.
+A flow can also have several parts that have nothing to do with each other, e.g. two imports: if one of them hasn't started, nothing of it runs, and `output.has(…)` is `false` for what it collects.
+
+There are a few things to keep in mind:
+* a generator that waits in `next` is waited for, so its timeout should be short
+* a node still has to return once it's interrupted, and what is open has to be closed, so `end(Duration)` can take longer than its limit
+* a node can end its own run with `end()`, but it can't wait for it: `end(Duration)` and `output()` throw an `IllegalStateException`
+* the JVM doesn't exit before the run is over
+* if nobody calls `output()`, the log only has the message of a failure, without its stack trace
+* the run has a thread of its own, so it doesn't see what yours keeps in a `ThreadLocal`, e.g. the context of its logs
+
 ## Input
 
 The `Input` is a container for values that are only known when running the flow.

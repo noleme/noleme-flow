@@ -1,5 +1,7 @@
 package com.noleme.flow.impl.parallel.scheduler;
 
+import com.noleme.flow.Concurrency;
+import com.noleme.flow.Endable;
 import com.noleme.flow.Flow;
 import com.noleme.flow.FlowOut;
 import com.noleme.flow.Watermarks;
@@ -7,6 +9,7 @@ import com.noleme.flow.Window;
 import com.noleme.flow.actor.accumulator.Accumulator;
 import com.noleme.flow.actor.generator.Generator;
 import com.noleme.flow.actor.generator.Next;
+import com.noleme.flow.compiler.RunningFlow;
 import com.noleme.flow.impl.parallel.LoopRun;
 import com.noleme.flow.impl.pipeline.SerialRun;
 import com.noleme.flow.internal.compiler.Compiler;
@@ -41,6 +44,8 @@ import java.util.OptionalInt;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -82,7 +87,7 @@ class RandomTimedFlowsTest
         END,
         /* Each ends or stops, long after the items that count. One without a life of its own may also go on for ever */
         END_OR_STOP,
-        /* Each is read over several runs, which stop, are halted or fail anywhere, but for the last one */
+        /* Each is read over several runs, which stop, are halted, told to end or fail anywhere, but for the last one */
         RESTART,
         /* Each may be quiet for so long that the others don't wait for it */
         GO_QUIET,
@@ -236,6 +241,7 @@ class RandomTimedFlowsTest
     private static void checkRestarts(Graph graph, CompiledFlow flow, Loop loop, int seed) throws Exception
     {
         var random = new Random(seed ^ 0x5bd1e995);
+        var ends = new Random(seed ^ 0x3c6ef372);
         int runs = 2 + random.nextInt(3);
         for (int run = 0; run < runs; run++)
         {
@@ -245,9 +251,15 @@ class RandomTimedFlowsTest
             /* The harness reports failures its own way */
             boolean fails = !isLast && loop != Loop.SCHEDULER_IN_RANDOM_ORDER && random.nextInt(2) == 0;
             graph.writesLeft.set(fails ? random.nextInt(12) : Integer.MAX_VALUE);
-            graph.text.add("run " + run + (fails ? ", which fails: " : ": ") + graph.sources.stream().map(source -> source.name + " from " + source.from + " to " + source.stopsAt).toList());
+            /* The replays have a test of their own for it */
+            boolean isToldToEnd = !isLast && loop != Loop.SCHEDULER_IN_RANDOM_ORDER && ends.nextInt(3) == 0;
+            int endsAt = isToldToEnd ? ends.nextInt(40) : Integer.MAX_VALUE;
+            graph.text.add("run " + run + (fails ? ", which fails" : "") + (isToldToEnd ? ", told to end at call " + endsAt : "") + ": " + graph.sources.stream().map(source -> source.name + " from " + source.from + " to " + source.stopsAt).toList());
             try {
-                run(flow, loop, seed + run);
+                if (isToldToEnd)
+                    runUntilTold(graph, loop, endsAt, ends);
+                else
+                    run(flow, loop, seed + run);
             }
             catch (StepFailure | com.noleme.flow.compiler.RunException e) {
                 if (!fails || !(root(e) instanceof IOException))
@@ -273,11 +285,33 @@ class RandomTimedFlowsTest
         }
     }
 
+    /**
+     * Runs the flow as whoever uses the library does, as the loops alone can't be told to end.
+     *
+     * @param endsAt how many calls to the generators of the flow come before that
+     */
+    private static void runUntilTold(Graph graph, Loop loop, int endsAt, Random random) throws Exception
+    {
+        var nodes = graph.ends.toArray(Node[]::new);
+        var concurrency = random.nextBoolean() ? Concurrency.Strategy.UNBOUNDED : Concurrency.of(1 + random.nextInt(3));
+        var runtime = loop == Loop.PARALLEL ? Flow.createParallel(concurrency, nodes) : Flow.createPipeline(nodes);
+        var run = new CompletableFuture<RunningFlow>();
+        graph.end = () -> run.join().end();
+        graph.callsLeft.set(endsAt);
+        run.complete(runtime.start());
+        try {
+            inTime(run.join()::output);
+        }
+        finally {
+            graph.callsLeft.set(Integer.MAX_VALUE);
+        }
+    }
+
     static void run(CompiledFlow flow, Loop loop, int seed) throws Exception
     {
         var random = new Random(seed * 31L + 7);
         var maxConcurrency = random.nextBoolean() ? OptionalInt.empty() : OptionalInt.of(1 + random.nextInt(3));
-        var run = new FutureTask<Void>(() -> {
+        inTime(() -> {
             switch (loop) {
                 case SERIAL -> SerialRun.of(flow);
                 case SERIAL_IN_RANDOM_TURNS -> SerialRun.of(flow, Heap::new, Optional.of(_ -> random.nextBoolean()), InstantSource.system());
@@ -289,6 +323,11 @@ class RandomTimedFlowsTest
             }
             return null;
         });
+    }
+
+    private static void inTime(Callable<?> body) throws Exception
+    {
+        var run = new FutureTask<>(body);
         var thread = Thread.ofPlatform().daemon().start(run);
         try {
             run.get(HANGS.toMillis(), TimeUnit.MILLISECONDS);
@@ -386,6 +425,9 @@ class RandomTimedFlowsTest
         private final List<Runnable> orders = new ArrayList<>();
         private final List<Runnable> laneOrders = new ArrayList<>();
         private final AtomicInteger writesLeft = new AtomicInteger(Integer.MAX_VALUE);
+        /* How many times generators are called before the run is told to end, and how it's told */
+        private final AtomicInteger callsLeft = new AtomicInteger(Integer.MAX_VALUE);
+        private volatile Runnable end = () -> {};
 
         Graph(Random random, Streams streams)
         {
@@ -394,7 +436,7 @@ class RandomTimedFlowsTest
 
             for (String name : List.of("a", "b", "c").subList(0, 2 + random.nextInt(2)))
             {
-                var source = new Source(name, random, streams);
+                var source = new Source(name, random, streams, this::called);
                 this.sources.add(source);
                 this.tell(name, source.stream(), source.items, true, false, source.toString());
             }
@@ -428,6 +470,12 @@ class RandomTimedFlowsTest
                 all.add(item);
                 return all;
             }).sink(all -> all.forEach(item -> this.log.add(name + ": " + item.id)));
+        }
+
+        private void called()
+        {
+            if (this.callsLeft.getAndDecrement() == 0)
+                this.end.run();
         }
 
         private void addStep(String name)
@@ -712,6 +760,37 @@ class RandomTimedFlowsTest
     }
 
     /**
+     * Gives nothing more once the run has to end.
+     */
+    private static final class Reading implements Generator<Item>, Endable
+    {
+        private final Generator<Item> items;
+        private final Runnable called;
+        private boolean isEnding;
+
+        Reading(Generator<Item> items, Runnable called)
+        {
+            this.items = items;
+            this.called = called;
+        }
+
+        @Override
+        public void end()
+        {
+            this.isEnding = true;
+        }
+
+        @Override
+        public Next<Item> next() throws Exception
+        {
+            if (this.isEnding)
+                return Next.stop();
+            this.called.run();
+            return this.items.next();
+        }
+    }
+
+    /**
      * A stream of random items, more or less in order.
      */
     private static final class Source
@@ -719,6 +798,8 @@ class RandomTimedFlowsTest
         private final String name;
         private final Random random;
         private final Streams streams;
+        /* Told of each call to its generator */
+        private final Runnable called;
         private final List<Item> items = new ArrayList<>();
         private final long lateness;
         private final int parallelism;
@@ -740,11 +821,12 @@ class RandomTimedFlowsTest
         /* How many times each item was done */
         private final Map<Integer, Integer> done = new ConcurrentHashMap<>();
 
-        Source(String name, Random random, Streams streams)
+        Source(String name, Random random, Streams streams, Runnable called)
         {
             this.name = name;
             this.random = new Random(random.nextLong());
             this.streams = streams;
+            this.called = called;
             this.lateness = random.nextInt(3);
             this.parallelism = 1 + random.nextInt(3);
             this.hasSignal = streams == Streams.RESTART && random.nextBoolean();
@@ -776,7 +858,7 @@ class RandomTimedFlowsTest
 
         FlowOut<Item> stream()
         {
-            var stream = Flow.stream(this::open).setMaxParallelism(this.parallelism).name(this.name);
+            var stream = Flow.stream(() -> new Reading(this.open(), this.called)).setMaxParallelism(this.parallelism).name(this.name);
             switch (this.lanes) {
                 case NONE -> {}
                 case ONE -> stream.setMaxParallelism(this.parallelism, _ -> "one");

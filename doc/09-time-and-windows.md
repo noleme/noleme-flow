@@ -275,7 +275,21 @@ Also, a lookup kept in memory by your own actors starts empty again, while the i
 
 ### Stopping from the Outside
 
-An endless stream that has a sink or an accumulator goes on until its own end, so each of them needs its own [`until`](/doc/05-streams-parallelism.md#until).
+If you [start](/doc/04-runtime-management.md#starting-a-run-experimental) the run, you can end it at any time:
+
+```java
+var run = Flow.createParallel(Concurrency.of(8), totals, alerts).start();
+
+Runtime.getRuntime().addShutdownHook(new Thread(() -> run.end(Duration.ofSeconds(20))));
+```
+
+Every generator that is [`Endable`](/doc/05-streams-parallelism.md#ending-early-experimental) is told, and typically returns `Next.stop()`: what it gave is handled, apart from what is dropped as described above, which the next run reads again.
+
+> 🚨 This doesn't hold for a file, or anything else that is read from its first line each time.
+> If its lines wait for a stream that stops, those that were still waiting are dropped, and the run succeeds with a result that looks complete.
+> [`soFar`](/doc/05-streams-parallelism.md#sofar) never waits, so it doesn't drop any of them.
+
+An endless stream whose generator isn't `Endable` still goes on, so each of them needs its own [`until`](/doc/05-streams-parallelism.md#until).
 A typical signal is a small stream around a `CountDownLatch`:
 
 ```java
