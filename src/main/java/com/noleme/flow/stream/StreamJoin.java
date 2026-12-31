@@ -150,6 +150,7 @@ public final class StreamJoin<I1, I2, O> extends BiNode implements FlowOut<O>, F
      *
      * @return this node
      */
+    @Override
     public StreamJoin<I1, I2, O> nonFatal()
     {
         return this.nonFatal(_ -> {});
@@ -162,6 +163,7 @@ public final class StreamJoin<I1, I2, O> extends BiNode implements FlowOut<O>, F
      *                it can throw the {@linkplain DeadLetter#cause() cause} it's given, if that one has to stop everything
      * @return this node
      */
+    @Override
     public StreamJoin<I1, I2, O> nonFatal(Loader<DeadLetter<I1>> letters)
     {
         this.absorb(letters);

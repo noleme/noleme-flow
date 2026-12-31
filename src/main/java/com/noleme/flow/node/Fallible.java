@@ -6,6 +6,7 @@ import com.noleme.flow.Join;
 import com.noleme.flow.Pipe;
 import com.noleme.flow.Sink;
 import com.noleme.flow.Source;
+import com.noleme.flow.actor.loader.Loader;
 import com.noleme.flow.actor.transformer.BiTransformer;
 import com.noleme.flow.actor.transformer.Transformer;
 import com.noleme.flow.annotation.Experimental;
@@ -23,6 +24,10 @@ import java.util.function.Consumer;
  * Each {@code onError(…)} adds a branch, for some failures or for all. They are tried in the order they are said, and the
  * first one that matches takes the failure. If none does, {@code nonFatal(…)} does, if the node has it: otherwise, the run
  * fails.
+ * <p>
+ * Each has a {@code failures(…)} that adds the same branch, and gives its first node instead. That's for going on from several
+ * branches at once, or for coming back from one:
+ * {@code price.or(price.failures().pipe(letter -> catalogue.find(letter.value())))}.
  * <p>
  * The branch starts from what the step was given, and why it failed. It runs where the step does: once per item, in a stream,
  * and the item isn't over before its branch is. What depends on the step is skipped, as for an interruption:
@@ -48,7 +53,7 @@ public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permi
      */
     default N onError(Consumer<? super FlowOut<DeadLetter<I>>> branch)
     {
-        return this.onError(Exception.class, branch);
+        return this.bind(this.failures(), branch);
     }
 
     /**
@@ -59,7 +64,7 @@ public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permi
      */
     default N onError(Class<? extends Exception> type, Consumer<? super FlowOut<DeadLetter<I>>> branch)
     {
-        return this.branch(new Marker.Caught<>(type, Optional.empty(), Optional.empty()), branch);
+        return this.bind(this.failures(type), branch);
     }
 
     /**
@@ -70,8 +75,7 @@ public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permi
      */
     default N onError(Transformer<Exception, Boolean> condition, Consumer<? super FlowOut<DeadLetter<I>>> branch)
     {
-        Objects.requireNonNull(condition, "condition cannot be null");
-        return this.onError((_, cause) -> condition.transform(cause), branch);
+        return this.bind(this.failures(condition), branch);
     }
 
     /**
@@ -82,7 +86,7 @@ public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permi
      */
     default N onError(BiTransformer<I, Exception, Boolean> condition, Consumer<? super FlowOut<DeadLetter<I>>> branch)
     {
-        return this.branch(new Marker.Caught<>(Exception.class, Optional.of(condition), Optional.empty()), branch);
+        return this.bind(this.failures(condition), branch);
     }
 
     /**
@@ -97,29 +101,82 @@ public sealed interface Fallible<I, N extends Fallible<I, N>> extends Node permi
      */
     default <C> N onError(FlowOut<C> other, Transformer<C, Boolean> condition, Consumer<? super FlowOut<DeadLetter<I>>> branch)
     {
-        Objects.requireNonNull(other, "other cannot be null");
-        Objects.requireNonNull(condition, "condition cannot be null");
-        BiTransformer<C, Exception, Boolean> matches = (value, _) -> condition.transform(value);
-        return this.branch(new Marker.Caught<>(Exception.class, Optional.of(matches), Optional.of(other)), branch);
+        return this.bind(this.failures(other, condition), branch);
     }
 
     /**
-     * Sends every failure that no branch before this one takes to a branch, as {@link #onError(Consumer)} does, and gives its
-     * start. That's for going on from several branches at once, or for coming back from one:
-     * {@code price.or(price.failures().pipe(letter -> catalogue.find(letter.value())))}.
+     * Adds the same branch as {@link #onError(Consumer)}.
      *
      * @return the first node of the branch
      */
     default FlowOut<DeadLetter<I>> failures()
     {
-        return AbstractNode.base(this).branch(new Marker.Caught<>(Exception.class, Optional.empty(), Optional.empty()));
+        return this.failures(Exception.class);
     }
 
+    /**
+     * Adds the same branch as {@link #onError(Class, Consumer)}.
+     *
+     * @return the first node of the branch
+     */
+    default FlowOut<DeadLetter<I>> failures(Class<? extends Exception> type)
+    {
+        return AbstractNode.base(this).branch(new Marker.Caught<>(type, Optional.empty(), Optional.empty()));
+    }
+
+    /**
+     * Adds the same branch as {@link #onError(Transformer, Consumer)}.
+     *
+     * @return the first node of the branch
+     */
+    default FlowOut<DeadLetter<I>> failures(Transformer<Exception, Boolean> condition)
+    {
+        Objects.requireNonNull(condition, "condition cannot be null");
+        return this.failures((_, cause) -> condition.transform(cause));
+    }
+
+    /**
+     * Adds the same branch as {@link #onError(BiTransformer, Consumer)}.
+     *
+     * @return the first node of the branch
+     */
+    default FlowOut<DeadLetter<I>> failures(BiTransformer<I, Exception, Boolean> condition)
+    {
+        return AbstractNode.base(this).branch(new Marker.Caught<>(Exception.class, Optional.of(condition), Optional.empty()));
+    }
+
+    /**
+     * Adds the same branch as {@link #onError(FlowOut, Transformer, Consumer)}.
+     *
+     * @return the first node of the branch
+     */
+    default <C> FlowOut<DeadLetter<I>> failures(FlowOut<C> other, Transformer<C, Boolean> condition)
+    {
+        Objects.requireNonNull(other, "other cannot be null");
+        Objects.requireNonNull(condition, "condition cannot be null");
+        BiTransformer<C, Exception, Boolean> matches = (value, _) -> condition.transform(value);
+        return AbstractNode.base(this).branch(new Marker.Caught<>(Exception.class, Optional.of(matches), Optional.of(other)));
+    }
+
+    /**
+     * Has the failures that no branch takes skip what depends on this step, instead of failing the run.
+     *
+     * @return this node
+     */
+    N nonFatal();
+
+    /**
+     * Does the same, and tells of each failure.
+     *
+     * @return this node
+     */
+    N nonFatal(Loader<DeadLetter<I>> letters);
+
     @SuppressWarnings("unchecked")
-    private N branch(Marker.Caught<I> caught, Consumer<? super FlowOut<DeadLetter<I>>> branch)
+    private N bind(FlowOut<DeadLetter<I>> start, Consumer<? super FlowOut<DeadLetter<I>>> branch)
     {
         Objects.requireNonNull(branch, "branch cannot be null");
-        branch.accept(AbstractNode.base(this).branch(caught));
+        branch.accept(start);
         return (N) this;
     }
 }

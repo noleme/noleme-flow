@@ -90,6 +90,48 @@ class OnErrorContractTest
         ), this.told);
     }
 
+    /* The same branches, had as nodes: both forms can be mixed, and what is taken doesn't change */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Runtimes.class)
+    void testBranchesAsNodes(Runtimes runtime) throws Exception
+    {
+        var orders = List.of(new Order(0, false), new Order(1, false), new Order(2, true), new Order(3, false), new Order(4, false), new Order(5, false));
+        var isUp = Flow.from(() -> true);
+        var step = Flow.stream(() -> new IterableGenerator<>(orders)).setMaxParallelism(4)
+            .pipe(order -> switch (order.id()) {
+                case 0 -> order;
+                case 1 -> throw new FileNotFoundException("missing");
+                case 2, 3 -> throw new TimeoutException("late");
+                default -> throw new IllegalStateException("odd");
+            })
+        ;
+        var io = step.failures(IOException.class).pipe(letter -> "io " + letter.value().id());
+        var urgent = step.failures((order, _) -> order.isUrgent()).pipe(letter -> "urgent " + letter.value().id());
+        step.onError(e -> e.getMessage().equals("late"), errors -> errors.sink(this.tell("late")));
+        var never = step.failures(e -> e.getMessage().equals("late")).pipe(letter -> "never " + letter.value().id());
+        var backup = step.failures(isUp, up -> up).pipe(letter -> "backup " + letter.value().id());
+        var rest = step.failures().pipe(letter -> "rest " + letter.value().id());
+        runtime.run(step.pipe(order -> "passed " + order.id()).or(io).or(urgent).or(never).or(backup).or(rest).sink(this.written::add));
+
+        Assertions.assertEquals(Set.of("passed 0", "io 1", "urgent 2", "backup 4", "backup 5"), this.written);
+        Assertions.assertEquals(Set.of("late " + orders.get(3) + ": late"), this.told);
+
+        /* As for the forms that take a function */
+        this.assertRefused("before it takes them all", () -> {
+            var any = one().pipe(i -> i);
+            any.failures();
+            any.failures(IOException.class);
+        });
+        /* The kind of the node may not be known */
+        for (Fallible<?, ?> any : List.<Fallible<?, ?>>of(one().pipe(_ -> fail()), one().sink(_ -> fail())))
+        {
+            this.told.clear();
+            any.failures(TimeoutException.class);
+            runtime.run(any.nonFatal(letter -> this.told.add("left " + letter.value())));
+            Assertions.assertEquals(Set.of("left 1"), this.told);
+        }
+    }
+
     @ParameterizedTest(name = "{0}")
     @EnumSource(Runtimes.class)
     void testEveryStepThatCanFail(Runtimes runtime) throws Exception

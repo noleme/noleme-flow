@@ -54,6 +54,7 @@ public sealed class Sink<I> extends SimpleNode<Loader<I>> implements FlowIn<I>, 
      *
      * @return this node
      */
+    @Override
     public Sink<I> nonFatal()
     {
         return this.nonFatal(_ -> {});
@@ -66,6 +67,7 @@ public sealed class Sink<I> extends SimpleNode<Loader<I>> implements FlowIn<I>, 
      *                it can throw the {@linkplain DeadLetter#cause() cause} it's given, if that one has to stop everything
      * @return this node
      */
+    @Override
     public Sink<I> nonFatal(Loader<DeadLetter<I>> letters)
     {
         this.absorb(letters);
