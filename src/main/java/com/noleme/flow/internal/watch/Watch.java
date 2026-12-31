@@ -34,6 +34,7 @@ public interface Watch
      * As {@link StepExecution#execute}, then {@link StepExecution#absorb}.
      *
      * @param readyAt when nothing but the runtime kept the step from running, as {@link #now} gives it; empty if nothing waits
+     * @param isStopped whether the step was told to stop: what it throws then isn't a failure of its own
      */
     default Outcome execute(
         Step step,
@@ -43,10 +44,11 @@ public interface Watch
         Optional<Generator<?>> generator,
         RunSignal signal,
         Map<NodeId, Loader<DeadLetter<Object>>> letters,
-        OptionalLong readyAt
+        OptionalLong readyAt,
+        BooleanSupplier isStopped
     )
     {
-        return StepExecution.absorb(StepExecution.execute(step, slot, inputs, input, generator, signal), step, inputs, letters);
+        return StepExecution.absorb(StepExecution.execute(step, slot, inputs, input, generator, signal), step, inputs, letters, isStopped);
     }
 
     /**
@@ -63,7 +65,7 @@ public interface Watch
         if (soFar.isPresent())
             state = soFar.get().state();
         else {
-            var started = this.execute(step, slot, List.of(), readyAt);
+            var started = this.execute(step, slot, List.of(), readyAt, isStopped);
             if (!(started instanceof Outcome.Completed(_, var initial)))
                 return started;
             state = initial;
@@ -73,7 +75,7 @@ public interface Watch
         {
             if (isStopped.getAsBoolean())
                 break;
-            var outcome = this.execute(step, slot, Arrays.asList(state, item), readyAt);
+            var outcome = this.execute(step, slot, Arrays.asList(state, item), readyAt, isStopped);
             if (outcome instanceof Outcome.Failed)
                 return outcome;
             /* An interruption leaves that item out */
@@ -83,9 +85,9 @@ public interface Watch
         return new Outcome.Folded(slot, state);
     }
 
-    private Outcome execute(Step step, Slot slot, List<Object> inputs, OptionalLong readyAt)
+    private Outcome execute(Step step, Slot slot, List<Object> inputs, OptionalLong readyAt, BooleanSupplier isStopped)
     {
-        return this.execute(step, slot, inputs, Input.empty(), Optional.empty(), new RunSignal(), Map.of(), readyAt);
+        return this.execute(step, slot, inputs, Input.empty(), Optional.empty(), new RunSignal(), Map.of(), readyAt, isStopped);
     }
 
     /**

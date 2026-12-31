@@ -19,6 +19,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 
 /**
  * Executes one step in one slot, given everything it needs. It never touches runtime state, so any runtime can call it
@@ -94,14 +95,15 @@ public final class StepExecution
      *
      * @param inputs what the step was given
      * @param letters what is told of the failures of each step, for those that aren't fatal
+     * @param isStopped whether the step was told to stop: it may have hidden the interrupt, and thrown something else
      * @return the same outcome for any other
      */
-    public static Outcome absorb(Outcome outcome, Step step, List<Object> inputs, Map<NodeId, Loader<DeadLetter<Object>>> letters)
+    public static Outcome absorb(Outcome outcome, Step step, List<Object> inputs, Map<NodeId, Loader<DeadLetter<Object>>> letters, BooleanSupplier isStopped)
     {
         if (!(outcome instanceof Outcome.Failed(var slot, var error)) || !letters.containsKey(step.id()))
             return outcome;
         /* The run is being stopped, which isn't a failure of the step */
-        if (error instanceof InterruptedException || Thread.currentThread().isInterrupted())
+        if (error instanceof InterruptedException || Thread.currentThread().isInterrupted() || isStopped.getAsBoolean())
             return outcome;
 
         logger.debug("{} failed, which isn't fatal", step.id(), error);
