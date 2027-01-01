@@ -44,7 +44,7 @@
         <jacoco.version>0.8.16</jacoco.version>
         <maven-checkstyle.version>3.6.0</maven-checkstyle.version>
         <!-- The version that the plugin comes with can't read record patterns -->
-        <checkstyle.version>14.5.0</checkstyle.version>
+        <checkstyle.version>14.6.0</checkstyle.version>
     </properties>
 
     <dependencies>
